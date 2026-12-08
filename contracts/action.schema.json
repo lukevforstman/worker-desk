@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/contracts/action.schema.json",
+  "title": "Proposed action",
+  "description": "FROZEN v1.0 (2026-12-08). One proposed next step for an inbound event, from the fixed rules or (stage 2) a model. Code validates it before anything happens. See states.md section 6 and ADR-002.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "action_id",
+    "event_id",
+    "conversation_id",
+    "source",
+    "kind",
+    "validation",
+    "created_at"
+  ],
+  "properties": {
+    "action_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "source": {
+      "enum": [
+        "rules",
+        "model"
+      ],
+      "description": "rules = fixed deterministic router (stage 1, and always for safety and human requests). model = swappable model suggestion (stage 2)."
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "name"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "e.g. fixed-test, ollama"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "kind": {
+      "enum": [
+        "answer_faq",
+        "ask_follow_up",
+        "create_case",
+        "handoff_human",
+        "safety_route",
+        "no_action"
+      ]
+    },
+    "faq_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "card_id",
+        "version",
+        "locale"
+      ],
+      "properties": {
+        "card_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "locale": {
+          "type": "string"
+        }
+      }
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Proposed worker-facing text (FAQ answer or follow-up question). Stored via text_ref after acceptance; never logged."
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sup_id",
+        "queue",
+        "severity",
+        "summary"
+      ],
+      "properties": {
+        "sup_id": {
+          "type": "string",
+          "pattern": "^SUP-(0[1-9]|1[0-3])$"
+        },
+        "queue": {
+          "enum": [
+            "intake",
+            "operations",
+            "payroll",
+            "safety",
+            "restricted_welfare"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "routine",
+            "time_sensitive",
+            "urgent"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 280
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "reasons"
+      ],
+      "properties": {
+        "result": {
+          "enum": [
+            "pending",
+            "accepted",
+            "rejected"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "const": "model"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": true
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "answer_faq"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "faq_ref",
+          "text"
+        ],
+        "properties": {
+          "faq_ref": true,
+          "text": true
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "ask_follow_up"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": true
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "create_case"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "case"
+        ],
+        "properties": {
+          "case": true
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "safety_route"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source": {
+            "const": "rules"
+          }
+        }
+      }
+    }
+  ]
+}

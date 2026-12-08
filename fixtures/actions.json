@@ -1,0 +1,44 @@
+[
+  {
+    "action_id": "a0000000-0000-4000-8000-000000000001",
+    "event_id": "e0000000-0000-4000-8000-000000000001",
+    "conversation_id": "conv-SYNTH-W1",
+    "source": "rules",
+    "kind": "answer_faq",
+    "faq_ref": { "card_id": "FAQ-PAYSLIP-LOCATION", "version": 1, "locale": "en" },
+    "text": "Demo policy: open your worker portal and look under Payslips.",
+    "validation": { "result": "accepted", "reasons": [] },
+    "created_at": "2026-12-08T10:00:01Z"
+  },
+  {
+    "action_id": "a0000000-0000-4000-8000-000000000002",
+    "event_id": "e0000000-0000-4000-8000-000000000002",
+    "conversation_id": "conv-SYNTH-W2",
+    "source": "rules",
+    "kind": "create_case",
+    "case": { "sup_id": "SUP-02", "queue": "payroll", "severity": "routine", "summary": "Worker reports missing hours for one pay period." },
+    "validation": { "result": "accepted", "reasons": [] },
+    "created_at": "2026-12-08T10:01:01Z"
+  },
+  {
+    "action_id": "a0000000-0000-4000-8000-000000000003",
+    "event_id": "e0000000-0000-4000-8000-000000000003",
+    "conversation_id": "conv-SYNTH-W1",
+    "source": "model",
+    "model": { "provider": "fixed-test", "name": "fixed-responses", "version": "1" },
+    "kind": "ask_follow_up",
+    "text": "Which day was the pickup missed?",
+    "validation": { "result": "accepted", "reasons": [] },
+    "created_at": "2026-12-08T10:02:01Z"
+  },
+  {
+    "action_id": "a0000000-0000-4000-8000-000000000004",
+    "event_id": "e0000000-0000-4000-8000-000000000004",
+    "conversation_id": "conv-SYNTH-W2",
+    "source": "rules",
+    "kind": "safety_route",
+    "case": { "sup_id": "SUP-12", "queue": "safety", "severity": "urgent", "summary": "Worker reports an unsafe situation." },
+    "validation": { "result": "accepted", "reasons": [] },
+    "created_at": "2026-12-08T10:03:01Z"
+  }
+]

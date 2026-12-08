@@ -8,7 +8,7 @@ The Flextalent4U Worker Desk is the smallest real service that does three things
 
 - Decision record and ticket status: Notion page "Flextalent4U • Worker Help Center Pilot" and its subpages 01 to 05.
 - Process, phases and gates: the "Worker Desk: how we build it" doc.
-- Architecture: `docs/adr/ADR-001-own-core-official-transport.md`.
+- Architecture: `docs/adr/` (ADR-001 core and transport, ADR-002 staged assistant, ADR-003 stack, hosting and login). Contracts in `contracts/` are frozen v1.0.
 
 ## Truth order
 
@@ -54,7 +54,7 @@ Node version: see `.nvmrc`. Type stripping lets `node --test` run `.ts` files di
 ## Engineering standards
 
 - TypeScript strict. No `any` in `contracts/` types or `src/core/`.
-- Branches: short-lived, from `main`, named `eng-02/outbox-states`. `main` is protected and changes only by PR.
+- Branches: short-lived, from `main`, named `eng-02/outbox-states`. Agents never push to `main` directly; every change goes through a PR that Luke reviews and merges after the `test` check passes (ADR-003).
 - Commits: Conventional Commits with the ticket, e.g. `feat(core): ENG-02 suppress pending FAQ on claim`.
 - PRs: one slice each, about 400 changed lines or fewer where possible. Use the PR template.
 - Tests: a bug fix starts with a failing test. Integration tests use a real Postgres, not mocks.

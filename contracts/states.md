@@ -1,8 +1,10 @@
-# ENG-00 contract: states, ownership and invariants (DRAFT, not frozen)
+# ENG-00 contract: states, ownership and invariants (FROZEN v1.0)
 
-Schemas in this folder: `inbound-event`, `conversation`, `case`, `reply`, `faq-card` (`*.schema.json`, JSON Schema 2020-12).
-Nothing here is frozen until Luke approves it at ENG-00 contract review. After freeze, changes go through the integrator only.
+Schemas in this folder: `inbound-event`, `conversation`, `case`, `reply`, `faq-card`, `action` (`*.schema.json`, JSON Schema 2020-12).
 
+**Frozen 2026-12-08** after Luke's answers 1 and 2 (approve the staged flow; freeze the shared message, case, FAQ and action contracts). From now on only the ENG-00 integrator changes these files, through a PR that bumps the version and says why. Details that are still unknown are listed in section 7, not invented.
+
+Mapping to Luke's wording: "message" = `inbound-event` + `reply`; "case" = `case` + `conversation`; "FAQ" = `faq-card`; "action" = `action`.
 ## 1. Ingress classification (adapter, ENG-01)
 
 For every POST from Meta:
@@ -73,7 +75,40 @@ Automatic replies are never shown as delivered without a status event.
 - **I8 Minimal data:** events hold a `text_ref` into protected transcript storage, not the body. Logs hold no message text, phone numbers, BSUIDs or tokens.
 - **I9 Worker identity:** key on Meta's BSUID (`from_user_id`), stored as a salted hash in `worker_ref`. Do not key on the phone number.
 
-## 6. File ownership after freeze (from page 04)
+## 6. Proposed actions and validation (stage 1 rules, stage 2 model)
+
+Every inbound worker message produces exactly one `action` record before anything is sent or opened.
+
+Order for each inbound event:
+
+1. Fixed checks, never skipped and never sent to a model: signature and scope (section 1), dedupe (I1), the kill switch, safety words (`safety_route`, I6) and an explicit request for a person (`handoff_human`).
+2. Stage 1 (now): the fixed rules router proposes `answer_faq`, `create_case` or `handoff_human`.
+3. Stage 2 (after the fixed flow works, ADR-002): a swappable model may propose `answer_faq`, `ask_follow_up` or `create_case`. A model can never propose `safety_route`.
+4. Code validates the proposal and sets `validation.result`:
+   - `answer_faq` needs exactly one approved card for the intent, locale and environment (I5), and `text` must be that card's approved text in v1. The conversation must be `auto` (I4).
+   - `ask_follow_up` is stage 2 only: at most one open follow-up per conversation, max 1000 characters, inside the 24-hour window, conversation `auto`.
+   - `create_case` needs a known queue and SUP ID; a second open case for the same conversation and SUP is merged, not duplicated.
+   - Any text with a BSN, bank account or ID-number pattern is rejected.
+   - A model proposal about pay, shifts, contracts or worker scores is rejected and becomes `create_case` in the right queue for a person.
+5. Rejected or invalid proposal, model timeout or model offline: fall back to `create_case` in `intake` (or the rules result). The desk and human handoff never depend on the model.
+6. Accepted actions create the reply intent (outbox) and/or case in the same transaction as the event (I2).
+
+The action log is reviewable: unanswered or rejected questions are counted per topic for FAQ review. Nothing changes the live FAQ without a person approving a new card version.
+
+## 7. Open items (recorded, not invented)
+
+| Item | Owner | Effect until decided |
+| --- | --- | --- |
+| Real FAQ policy owner and approvers | Client (later) | Only `synthetic: true` cards exist |
+| Real teams, hours, duty backup per queue | Client (later) | Queues exist as roles; the demo uses one receiver per queue |
+| Real urgent route and contact | Client (later) | `safety_route` creates an urgent case plus a fixed "call 112" text |
+| Retention periods | Privacy owner (later) | Synthetic data only, purge on reset |
+| Worker languages beyond English | Luke | Worker-facing text is `en` only; desk UI is `en` and `nl` |
+| Model choice and VPS capacity | Luke, after the speed and memory check | Stage 2 uses the `fixed-test` provider in tests |
+| Billing name for trial accounts | Luke | No paid services |
+| Meta test identity | Luke (ENG-01, later) | Fixtures only |
+
+## 8. File ownership after freeze (from page 04)
 
 | Area | Owner |
 | --- | --- |

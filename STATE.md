@@ -1,22 +1,25 @@
 # STATE
 
-_Updated 2026-12-08 by Claude (ENG-00 integrator)._
+_Updated 2026-12-08 19:20 CET by Claude (ENG-00 integrator)._
 
-**Phase:** P0 Setup. Ticket ENG-00, baseline and contract.
+**Phase:** P1 → P2. ENG-00 contract freeze is on PR. Luke's 11 answers are recorded in ADR-002 and ADR-003.
 
 **Last verified result:**
-- VERIFIED: the repo was created with this skeleton, and contract tests pass locally (schemas compile, FAQ cards and Meta fixtures validate).
-- VERIFIED: v0.3 imported unchanged to `baseline/v0.3/`, and its 15 checks pass (Node 22.23.5).
-- VERIFIED: "Failed to fetch" reproduces when index.html is opened as a file, or when the server isn't running. Luke's exact case is still unconfirmed. See `ops/sessions/2026-12-08-ENG-00-baseline.md`.
+- VERIFIED: contract tests pass, 21/21 (`npm test`), typecheck clean (`npm run check`), Node 22.23.5.
+- VERIFIED: the original v0.3 ZIP (SHA-256 04fb7840…3dcd) passes 15/15 with `node --test` in a fresh folder. The repo copy on `eng-00/baseline-v0.3` is byte-identical.
+- VERIFIED: "Failed to fetch" reproduces when `index.html` is opened as a file (CORS on `file:///api/…`). Served at http://127.0.0.1:8787 the flows work. With the server stopped, the page cannot load. Luke's exact case is still UNKNOWN.
 
-**Next smallest step:** Luke reviews and freezes `contracts/`. Then the integrator writes the ENG-01 and ENG-02 work orders.
+**Frozen:** `contracts/` v1.0 (inbound-event, conversation, case, reply, faq-card, action). Open items are listed in `contracts/states.md` section 7.
 
-**Blocked on:**
+**Next smallest step:** after Luke merges the two ENG-00 PRs, write the ENG-02 work order (stage 1 fixed flow: core, migrations, outbox, rules router) and the ENG-03 desk mock-ups.
+
+**Blocked on / waiting for:**
 | What | Owner |
 | --- | --- |
-| Confirm the "Failed to fetch" case: address bar URL, `node --version`, terminal output | Luke |
-| Enable branch protection on `main` (can't be set from the agent proxy) | Luke |
-| Contract review and freeze of `contracts/` | Luke |
+| Review and merge PRs `eng-00/baseline-v0.3` and `eng-00/contract-freeze` | Luke |
+| Desk mock-ups approval (K06) before ENG-03 | Luke |
+| Billing name for trial accounts | Luke |
+| VPS speed/memory check for Qwen, and deployment approval | Luke, later |
+| Meta test identity (ENG-01) | Luke, later |
 
-**Open conflicts:**
-- Parts of Notion still describe the older Chatwoot-first plan: the parent page's "Next decision" and "Technical boundaries", page 01's decisions, the lower half of 04, and 02's systems table. ADR-001 follows the 8 December brief.
+**Open conflicts:** none new. Old Chatwoot-first sections in Notion are labelled historical.
