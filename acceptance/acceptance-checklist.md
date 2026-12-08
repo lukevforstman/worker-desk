@@ -1,11 +1,12 @@
-# Acceptance checklist: A1–A9 (DRAFT)
+# Stage 1 acceptance checklist · A1–A10
 
-Source: Notion page 04 (A1–A8) plus the pickup scenario from the pilot page (added here as A9).
-Each case runs at two levels:
-- **Fixture level** (ENG-02, local): POST the fixture to the real ingress handler with a locally computed signature.
-- **Phone level** (ENG-04, staging): the same scenario from the authorized tester phone.
+Source: [approved K02](../docs/requirements.md) and [Notion page 04](https://app.notion.com/p/43085cf96b7e81f29ab5fb0eb6ae88d0). A9 remains missed pickup. A10 is the 24-hour reply window, which older Notion text called A9.
 
-A fixture pass never counts as a phone pass.
+- **Core fixture level:** ENG-02 tests normalized synthetic events with local PostgreSQL. [Slice 1](../docs/work-orders/ENG-02-slice-1-persistence.md) is independent of ENG-01 and live Meta services.
+- **Adapter fixture level:** ENG-01 tests locally signed fictional provider fixtures against its ingress handler. ENG-03 owns staff access and desk checks. ENG-04 independently verifies integrated fixture behavior.
+- **Phone level:** ENG-04 needs a separately authorized tester and test identity. Fixture results are distinct from phone evidence.
+
+All unchecked boxes and `Pending` statuses require execution evidence. Historical IDs and their scenarios are retained.
 
 Fixtures live in `../fixtures/meta/`, and FAQ cards in `../fixtures/faq-cards.json`. Invariants I1–I9 are defined in `../contracts/states.md`.
 
@@ -30,4 +31,37 @@ Fixtures live in `../fixtures/meta/`, and FAQ cards in `../fixtures/faq-cards.js
 | A8d | Operator outside the queue | A2 case, intake-only operator | Cannot see details or claim (403). | I7 | ☐ | ☐ |
 | A9 | Missed pickup | 09 | One operations case (SUP-04, time_sensitive) with `next_update_due`. Closed only after a person confirms the worker got an outcome. | I3 | ☐ | ☐ |
 
-**Integrated pass (ENG-04)** needs the real tester phone, the authenticated operator desk and a persisted receipt for A1, A2 and A4, reproduced from the pinned build in a second environment.
+Existing cases are assigned to ENG-01 for A8a–c and adapter portions of A3/A5d, ENG-02 for core routing and persistence behavior, and ENG-03 for desk and staff access behavior in A2/A8d. ENG-04 owns the independent integrated acceptance verdict.
+
+## Slice 1 persistence
+
+The fixture coverage and checkpoint boundaries are defined in the [work order](../docs/work-orders/ENG-02-slice-1-persistence.md#acceptance-and-fixture-coverage). ENG-02 owns the suite. A reviewer independent of the author runs it at the exact candidate SHA.
+
+| ID | Scenario | Expected result | Owner | Status |
+| --- | --- | --- | --- | --- |
+| A3c | Atomic normalized intake | Each valid fixture commits one event, one decision and its single supplied case or pending reply intent. Success is returned only after commit. | ENG-02 | Pending |
+| A3d | Forced rollback and retry | Failure after the event, decision or effect write and before commit leaves zero new rows for the attempt. A later retry commits exactly one complete result. | ENG-02 | Pending |
+| A3e | Concurrent duplicate | Two independent DB connections race on the same canonical key. Exactly one complete result exists and both callers resolve to its IDs. | ENG-02 | Pending |
+| A3f | Durable replay after restart | Reopen the core with a new process and DB pool after a committed result, including a simulated lost receipt. Replay returns the original IDs and outcome without adding rows. | ENG-02 | Pending |
+| A3g | Worker, environment and inbox isolation | Two workers stay separate. Reusing the same provider message ID in a different environment or configured inbox resolves only to that scope. A mismatched worker or scope reference cannot retrieve or attach another scope's result. | ENG-02 | Pending |
+
+## Additional Stage 1 scenarios
+
+These scenarios retain their IDs for work orders and review. Their implementation is outside Slice 1.
+
+| ID | Scenario | Expected result | Owner | Status |
+| --- | --- | --- | --- | --- |
+| A1a | First-contact disclosure | Approved first FAQ or case acknowledgment uses the exact approved English wording with disclosure and a way to ask for a person. Exactly one reply intent is created for the message. | ENG-02, ENG-04 verifies | Pending |
+| A2a | Concurrent inputs for the same issue | Two distinct inbound events for the same conversation and SUP converge on one open case. Exactly one queue owns it. | ENG-02, ENG-04 verifies | Pending |
+| A4a | Competing claims | Concurrent claims with the same expected revision produce one assignee, one case transition and one takeover. | ENG-02, ENG-04 verifies | Pending |
+| A4b | No implicit or unauthorized handback | A resolved case alone or a restart leaves automation in `human`. Reject handback with unresolved cases, a stale revision, or missing permission. | ENG-02, ENG-04 verifies | Pending |
+| A4c | Authorized handback | With all cases resolved, an explicit authorized handback records one actor/time transition. Only future eligible input can create an FAQ reply. Suppressed work and replay stay inert. | ENG-02, ENG-04 verifies | Pending |
+| A4d | Reopen and repeated handback races | A reopen that commits before the eligibility check prevents handback. Repeating a completed handback produces no second transition. | ENG-02, ENG-04 verifies | Pending |
+| A5e | Explicit human request | A synthetic request for private help or a person bypasses FAQ, requires no explanation, and routes the fixture to authorized staff without details in shared alerts. | ENG-02 and ENG-03, ENG-04 verifies | Pending |
+| A7d | Durable kill switch | A committed off state beats automatic dispatch and survives restart. Durable intake and safety case routing continue. An otherwise-eligible staff reply remains possible. Re-enable rechecks eligibility and leaves `unknown` and suppressed intents unsent. | ENG-02, ENG-04 verifies | Pending |
+| A8e | Invite and MFA | Reject uninvited staff and password-only access. An invited staff member gains only their assigned access after authenticator MFA. | ENG-03, ENG-04 verifies | Pending |
+| A8f | Authentication recovery | Deny unverified or unauthorized recovery. An approved recovery revokes the old factor and sessions, requires re-enrollment, preserves roles, and leaves a redacted audit trail. | ENG-03, ENG-04 verifies | Pending |
+| A8g | Queue scope and notices | Unauthorized staff cannot list, read or mutate restricted cases. Browser notices reach only assigned or on-duty staff without case details. | ENG-03 and ENG-02, ENG-04 verifies | Pending |
+| A10 | 24-hour reply window | A fixed clock proves eligibility before expiry and blocks free-form dispatch at and after it, including previously queued intents. Later valid inbound can advance the window. Replay and status events do not. | ENG-02 and ENG-03, ENG-04 verifies | Pending |
+
+**Integrated phone pass (ENG-04)** requires separate authorization, the authenticated operator desk, and persisted evidence for A1, A2 and A4 reproduced from the pinned build in a second environment.

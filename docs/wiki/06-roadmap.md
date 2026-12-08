@@ -7,7 +7,7 @@ Stages per item: Not started → Researching → Drafted → Approved → Built 
 | Code | Item | Status 2026-12-08 |
 | --- | --- | --- |
 | K01 | Scope: staged flow, then model suggestions | Approved |
-| K02 | Requirements (Notion page 07) | Drafted, waiting on Luke |
+| K02 | [Stage 1 requirements](../requirements.md) | Approved by Luke |
 | K03 | ADR-001 | Approved |
 | K04 | Tech stack (ADR-003) | Approved |
 | K05 | Data design, contracts frozen v1.0 | Approved |
@@ -21,7 +21,7 @@ Stages per item: Not started → Researching → Drafted → Approved → Built 
 | --- | --- | --- | --- |
 | ENG-00 | Repo, rules, baseline, contracts | Integrator | Baseline, contract freeze and wiki merged in PRs 1–3 |
 | ENG-00b | Local environment on Luke's machine | Assigned execution owner | Local checks recorded in PR #5 |
-| ENG-02 | Core: persistence, rules router, cases, outbox | Assigned execution owner | After the fixture implementation gate below |
+| ENG-02 | Core · [Slice 1 persistence](../work-orders/ENG-02-slice-1-persistence.md) | Assigned execution owner | Slice 1 waits for the fixture implementation gate below |
 | ENG-01 | Meta adapter against fixtures; real test number later | Assigned execution owner | After the fixture implementation gate below |
 | ENG-03 | Desk | Assigned execution owner | K06 mock-ups approved |
 | ENG-04 | End-to-end, VPS readiness runbook | Independent reviewer | After ENG-01–03 |
