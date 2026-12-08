@@ -1,0 +1,41 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "900000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550000000",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "Synthetic Worker One"
+                },
+                "wa_id": "15550000101",
+                "user_id": "SYNTH-BSUID-W1"
+              }
+            ],
+            "messages": [
+              {
+                "from": "15550000101",
+                "from_user_id": "SYNTH-BSUID-W1",
+                "id": "wamid.SYNTH-IN-0008",
+                "timestamp": "1765206360",
+                "type": "text",
+                "text": {
+                  "body": "Someone is hurt at work, it's not safe here"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+[
+  {
+    "card_id": "FAQ-PAYSLIP-LOCATION",
+    "sup_id": "SUP-01",
+    "intent": "payslip_location",
+    "version": 1,
+    "locale": "en",
+    "status": "approved",
+    "environment": "local",
+    "text": "[SYNTHETIC] You can find your payslips in the worker portal under 'Documents'. If you can't log in, reply 'HELP' and a colleague will contact you.",
+    "aliases": [
+      "where can i get my payslip",
+      "where is my payslip",
+      "payslip download"
+    ],
+    "policy_owner": "SYNTH-OWNER-PAYROLL",
+    "approved_by": "SYNTH-OWNER-PAYROLL",
+    "source_ref": "notion:03#SUP-01 (synthetic example only)",
+    "effective_from": "2026-12-08",
+    "review_by": "2027-03-08",
+    "fallback_queue": "payroll",
+    "synthetic": true
+  },
+  {
+    "card_id": "FAQ-PAYSLIP-LOCATION",
+    "sup_id": "SUP-01",
+    "intent": "payslip_location",
+    "version": 1,
+    "locale": "lv",
+    "status": "draft",
+    "environment": "local",
+    "text": "[SYNTHETIC DRAFT] Latvian wording not approved.",
+    "aliases": [
+      "algas lapiņa"
+    ],
+    "policy_owner": "SYNTH-OWNER-PAYROLL",
+    "approved_by": null,
+    "source_ref": "notion:03#SUP-01 (synthetic example only)",
+    "effective_from": "2026-12-08",
+    "review_by": "2027-03-08",
+    "fallback_queue": "payroll",
+    "synthetic": true
+  },
+  {
+    "card_id": "FAQ-HOUSING-CHECKIN-A",
+    "sup_id": "SUP-05",
+    "intent": "housing_checkin_time",
+    "version": 1,
+    "locale": "en",
+    "status": "approved",
+    "environment": "local",
+    "text": "[SYNTHETIC CONFLICT A] Check-in is from 14:00.",
+    "aliases": [
+      "when can i get into the house"
+    ],
+    "policy_owner": "SYNTH-OWNER-OPS",
+    "approved_by": "SYNTH-OWNER-OPS",
+    "source_ref": "notion:03 reconciled FAQ conflict (synthetic)",
+    "effective_from": "2026-12-08",
+    "review_by": "2027-03-08",
+    "fallback_queue": "operations",
+    "synthetic": true
+  },
+  {
+    "card_id": "FAQ-HOUSING-CHECKIN-B",
+    "sup_id": "SUP-05",
+    "intent": "housing_checkin_time",
+    "version": 1,
+    "locale": "en",
+    "status": "approved",
+    "environment": "local",
+    "text": "[SYNTHETIC CONFLICT B] Check-in is from 17:00.",
+    "aliases": [
+      "when can i get into the house"
+    ],
+    "policy_owner": "SYNTH-OWNER-OPS",
+    "approved_by": "SYNTH-OWNER-OPS",
+    "source_ref": "notion:03 reconciled FAQ conflict (synthetic)",
+    "effective_from": "2026-12-08",
+    "review_by": "2027-03-08",
+    "fallback_queue": "operations",
+    "synthetic": true
+  }
+]

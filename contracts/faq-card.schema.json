@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/contracts/faq-card.schema.json",
+  "title": "Approved FAQ answer card (one locale, one version)",
+  "description": "DRAFT ENG-00 contract, not frozen. See states.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "card_id": {
+      "type": "string",
+      "pattern": "^FAQ-[A-Z0-9-]+$"
+    },
+    "sup_id": {
+      "type": "string",
+      "pattern": "^SUP-(0[1-9]|1[0-3])$"
+    },
+    "intent": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "locale": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "approved",
+        "retired"
+      ]
+    },
+    "environment": {
+      "enum": [
+        "local",
+        "staging"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "aliases": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "policy_owner": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "approved_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": "string"
+    },
+    "effective_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "review_by": {
+      "type": "string",
+      "format": "date"
+    },
+    "fallback_queue": {
+      "enum": [
+        "intake",
+        "operations",
+        "payroll",
+        "safety",
+        "restricted_welfare"
+      ]
+    },
+    "synthetic": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "card_id",
+    "sup_id",
+    "intent",
+    "version",
+    "locale",
+    "status",
+    "environment",
+    "text",
+    "policy_owner",
+    "approved_by",
+    "source_ref",
+    "effective_from",
+    "review_by",
+    "fallback_queue",
+    "synthetic"
+  ],
+  "if": {
+    "properties": {
+      "status": {
+        "const": "approved"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "approved_by": {
+        "type": "string"
+      },
+      "policy_owner": {
+        "type": "string"
+      }
+    }
+  }
+}

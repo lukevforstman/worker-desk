@@ -1,0 +1,41 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "900000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550000000",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "Synthetic Worker One"
+                },
+                "wa_id": "15550000101",
+                "user_id": "SYNTH-BSUID-W1"
+              }
+            ],
+            "messages": [
+              {
+                "from": "15550000101",
+                "from_user_id": "SYNTH-BSUID-W1",
+                "id": "wamid.SYNTH-IN-0001",
+                "timestamp": "1765206000",
+                "type": "text",
+                "text": {
+                  "body": "Where can I get my payslip?"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

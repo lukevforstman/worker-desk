@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/contracts/reply.schema.json",
+  "title": "Outbound reply intent and receipt",
+  "description": "DRAFT ENG-00 contract, not frozen. See states.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "reply_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "description": "<source dedupe_key>:<reply kind> for automatic replies; unique"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "source_event_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "case_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "faq",
+        "acknowledgment",
+        "human"
+      ]
+    },
+    "faq": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "card_id",
+        "version",
+        "locale"
+      ],
+      "properties": {
+        "card_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "locale": {
+          "type": "string"
+        }
+      }
+    },
+    "actor": {
+      "type": "string",
+      "description": "staff id for human replies, 'system' otherwise"
+    },
+    "state": {
+      "enum": [
+        "pending",
+        "suppressed",
+        "sending",
+        "accepted",
+        "sent",
+        "delivered",
+        "read",
+        "failed",
+        "unknown"
+      ]
+    },
+    "provider_message_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^wamid\\."
+    },
+    "retry_of": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "error_code": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "at",
+          "source"
+        ],
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "enum": [
+              "core",
+              "provider_response",
+              "status_webhook",
+              "reconciliation",
+              "staff"
+            ]
+          }
+        }
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "reply_id",
+    "idempotency_key",
+    "conversation_id",
+    "kind",
+    "actor",
+    "state",
+    "provider_message_id",
+    "history",
+    "created_at"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "faq"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "faq": {
+            "type": "object"
+          },
+          "source_event_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "faq",
+          "source_event_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "human"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "case_id"
+        ],
+        "properties": {
+          "case_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

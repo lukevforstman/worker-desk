@@ -1,0 +1,39 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "900000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550000000",
+              "phone_number_id": "100000000000001"
+            },
+            "statuses": [
+              {
+                "id": "wamid.SYNTH-OUT-0002",
+                "status": "failed",
+                "timestamp": "1765206009",
+                "recipient_id": "15550000101",
+                "recipient_user_id": "SYNTH-BSUID-W1",
+                "errors": [
+                  {
+                    "code": 131047,
+                    "title": "SYNTHETIC failure for test only",
+                    "message": "SYNTHETIC",
+                    "error_data": {
+                      "details": "SYNTHETIC"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

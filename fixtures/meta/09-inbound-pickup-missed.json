@@ -1,0 +1,41 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "900000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550000000",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "Synthetic Worker Two"
+                },
+                "wa_id": "15550000102",
+                "user_id": "SYNTH-BSUID-W2"
+              }
+            ],
+            "messages": [
+              {
+                "from": "15550000102",
+                "from_user_id": "SYNTH-BSUID-W2",
+                "id": "wamid.SYNTH-IN-0007",
+                "timestamp": "1765206300",
+                "type": "text",
+                "text": {
+                  "body": "My pickup hasn't arrived and my shift starts soon"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

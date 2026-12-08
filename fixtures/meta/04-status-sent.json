@@ -1,0 +1,49 @@
+{
+  "object": "whatsapp_business_account",
+  "entry": [
+    {
+      "id": "900000000000001",
+      "changes": [
+        {
+          "field": "messages",
+          "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {
+              "display_phone_number": "15550000000",
+              "phone_number_id": "100000000000001"
+            },
+            "contacts": [
+              {
+                "profile": {
+                  "name": "Synthetic Worker One"
+                },
+                "wa_id": "15550000101",
+                "user_id": "SYNTH-BSUID-W1"
+              }
+            ],
+            "statuses": [
+              {
+                "id": "wamid.SYNTH-OUT-0001",
+                "status": "sent",
+                "timestamp": "1765206005",
+                "recipient_id": "15550000101",
+                "recipient_user_id": "SYNTH-BSUID-W1",
+                "conversation": {
+                  "id": "SYNTH-CONV-0001",
+                  "origin": {
+                    "type": "service"
+                  }
+                },
+                "pricing": {
+                  "billable": true,
+                  "pricing_model": "CBP",
+                  "category": "service"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

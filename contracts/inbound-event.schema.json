@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/contracts/inbound-event.schema.json",
+  "title": "Normalized inbound worker event",
+  "description": "DRAFT ENG-00 contract, not frozen. See states.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "dedupe_key": {
+      "type": "string",
+      "pattern": "^(local|staging):[0-9]+:wamid\\..+$",
+      "description": "<environment>:<phone_number_id>:<wamid>; unique"
+    },
+    "environment": {
+      "enum": [
+        "local",
+        "staging"
+      ]
+    },
+    "provider": {
+      "const": "meta_cloud_api"
+    },
+    "provider_account_id": {
+      "type": "string",
+      "description": "WABA id from entry.id; must be allowlisted"
+    },
+    "inbox_id": {
+      "type": "string",
+      "description": "Internal inbox mapped from metadata.phone_number_id"
+    },
+    "provider_message_id": {
+      "type": "string",
+      "pattern": "^wamid\\."
+    },
+    "worker_ref": {
+      "type": "string",
+      "description": "Salted hash of BSUID (messages.from_user_id). Never a phone number."
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "message_type": {
+      "enum": [
+        "text",
+        "image",
+        "document",
+        "audio",
+        "video",
+        "sticker",
+        "location",
+        "contacts",
+        "interactive",
+        "button",
+        "reaction",
+        "unsupported",
+        "other"
+      ]
+    },
+    "attachment_present": {
+      "type": "boolean"
+    },
+    "text_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Pointer into protected transcript store; body is not stored on the event"
+    },
+    "locale_hint": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "BCP-47 if detected/selected, else null"
+    },
+    "provider_timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "signature_verified": {
+      "const": true
+    }
+  },
+  "required": [
+    "event_id",
+    "dedupe_key",
+    "environment",
+    "provider",
+    "provider_account_id",
+    "inbox_id",
+    "provider_message_id",
+    "worker_ref",
+    "conversation_id",
+    "message_type",
+    "attachment_present",
+    "text_ref",
+    "locale_hint",
+    "provider_timestamp",
+    "received_at",
+    "signature_verified"
+  ]
+}

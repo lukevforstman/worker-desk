@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/contracts/case.schema.json",
+  "title": "Support case",
+  "description": "DRAFT ENG-00 contract, not frozen. See states.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "source_event_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "minItems": 1
+    },
+    "sup_id": {
+      "type": "string",
+      "pattern": "^SUP-(0[1-9]|1[0-3])$"
+    },
+    "queue": {
+      "enum": [
+        "intake",
+        "operations",
+        "payroll",
+        "safety",
+        "restricted_welfare"
+      ]
+    },
+    "visibility": {
+      "enum": [
+        "queue",
+        "restricted"
+      ],
+      "description": "restricted = payroll/welfare: no detail in alerts or shared lists"
+    },
+    "severity": {
+      "enum": [
+        "routine",
+        "time_sensitive",
+        "urgent"
+      ]
+    },
+    "state": {
+      "enum": [
+        "open",
+        "claimed",
+        "waiting",
+        "resolved"
+      ]
+    },
+    "assignee": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "next_update_due": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "outcome": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "confirmed_by",
+        "confirmed_at"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "answered",
+            "action_completed",
+            "referred",
+            "worker_withdrew",
+            "duplicate"
+          ]
+        },
+        "confirmed_by": {
+          "type": "string"
+        },
+        "confirmed_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "reopen_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to",
+          "actor",
+          "at"
+        ],
+        "properties": {
+          "from": {
+            "enum": [
+              "none",
+              "open",
+              "claimed",
+              "waiting",
+              "resolved"
+            ]
+          },
+          "to": {
+            "enum": [
+              "open",
+              "claimed",
+              "waiting",
+              "resolved"
+            ]
+          },
+          "actor": {
+            "type": "string",
+            "description": "staff id or 'system'"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 280
+          }
+        }
+      },
+      "minItems": 1
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "case_id",
+    "conversation_id",
+    "source_event_ids",
+    "sup_id",
+    "queue",
+    "visibility",
+    "severity",
+    "state",
+    "assignee",
+    "version",
+    "next_update_due",
+    "outcome",
+    "reopen_count",
+    "history",
+    "created_at"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "resolved"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "claimed",
+              "waiting"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "assignee": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

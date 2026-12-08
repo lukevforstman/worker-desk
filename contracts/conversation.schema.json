@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/contracts/conversation.schema.json",
+  "title": "Worker conversation in one inbox",
+  "description": "DRAFT ENG-00 contract, not frozen. See states.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "inbox_id": {
+      "type": "string"
+    },
+    "worker_ref": {
+      "type": "string"
+    },
+    "automation_state": {
+      "enum": [
+        "auto",
+        "human"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "last_inbound_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "service_window_expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Last inbound + 24h; free-form replies after this need an approved template (out of v1)"
+    }
+  },
+  "required": [
+    "conversation_id",
+    "inbox_id",
+    "worker_ref",
+    "automation_state",
+    "version",
+    "last_inbound_at"
+  ]
+}
