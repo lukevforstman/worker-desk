@@ -2,7 +2,7 @@
 
 The short, offline version of everything an agent or a new person needs. Notion holds the full research and decisions; this wiki is the summary that lives with the code.
 
-**Truth order** (from `AGENTS.md`): owner decisions (Notion, accepted ADRs) → frozen `contracts/` → drafts → notes. If this wiki and Notion disagree, report it; don't pick one.
+[AGENTS.md](../../AGENTS.md) defines the shared onboarding, authority and decision precedence.
 
 | Page | Read it for |
 | --- | --- |
