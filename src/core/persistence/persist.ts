@@ -3,6 +3,9 @@ import type { EffectKind, Environment, PersistenceDatabase } from "./database.ts
 
 type Envelope = Record<string, unknown>;
 
+type FaqReference = { card_id: string; version: number; locale: string };
+type CaseDetails = { sup_id: string; queue: string; severity: string };
+
 export type NormalizedEvent = Envelope & {
   event_id: string;
   dedupe_key: string;
@@ -22,10 +25,13 @@ type AcceptedDecision = Envelope & {
   event_id: string;
   conversation_id: string;
   source: "rules";
+  kind: string;
+  faq_ref?: FaqReference;
+  case?: CaseDetails & { summary: string };
   validation: { result: "accepted"; reasons: string[] };
 };
 
-type CaseEnvelope = Envelope & {
+type CaseEnvelope = Envelope & CaseDetails & {
   case_id: string;
   conversation_id: string;
   source_event_ids: string[];
@@ -38,6 +44,7 @@ type PendingReply = Envelope & {
   action_id: string;
   idempotency_key: string;
   kind: string;
+  faq?: FaqReference | null;
   state: "pending";
   provider_message_id: null;
 };
@@ -76,11 +83,29 @@ function assertReferences({ event, decision, effect }: PersistInput): void {
   ) throw new PersistenceRejected("references");
 
   if (effect.kind === "case") {
-    if (!effect.value.source_event_ids.includes(event.event_id)) throw new PersistenceRejected("references");
+    const requested = decision.case;
+    const caseRecord = effect.value;
+    // The frozen case envelope has no summary field. The decision retains it.
+    if (
+      decision.kind !== "create_case" ||
+      !requested ||
+      requested.sup_id !== caseRecord.sup_id ||
+      requested.queue !== caseRecord.queue ||
+      requested.severity !== caseRecord.severity ||
+      !caseRecord.source_event_ids.includes(event.event_id)
+    ) throw new PersistenceRejected("references");
     return;
   }
   const reply = effect.value;
+  const faq = decision.faq_ref;
   if (
+    effect.kind !== "reply" ||
+    decision.kind !== "answer_faq" ||
+    reply.kind !== "faq" ||
+    !faq || !reply.faq ||
+    faq.card_id !== reply.faq.card_id ||
+    faq.version !== reply.faq.version ||
+    faq.locale !== reply.faq.locale ||
     reply.source_event_id !== event.event_id ||
     reply.action_id !== decision.action_id ||
     reply.idempotency_key !== `${event.dedupe_key}:${reply.kind}` ||
@@ -146,8 +171,8 @@ async function assertCaseSources(trx: Tx, { event, effect }: PersistInput): Prom
   for (const source of sources) assertScope(source, event);
 }
 
-// The caller supplies normalized, contract-validated envelopes. This boundary checks
-// their references and scope, and never derives a new decision from message contents.
+// The caller supplies normalized, contract-validated envelopes. This boundary
+// checks decision/effect consistency and scope before returning any replay IDs.
 export async function persistInbound(
   db: Kysely<PersistenceDatabase>,
   supplied: PersistInput,
