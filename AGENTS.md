@@ -1,6 +1,6 @@
 # AGENTS.md: rules for every agent in this repo
 
-This file is read by every coding agent (Claude Code reads it through `CLAUDE.md`). If you are an agent, read it fully before you act, then read `STATE.md`, the latest note in `ops/sessions/`, and your work order.
+This file is read by every coding agent (Claude Code reads it through `CLAUDE.md`). If you are an agent, read it fully before you act, then read `STATE.md`, the latest note in `ops/sessions/`, `docs/wiki/README.md`, and your work order in `docs/work-orders/`.
 
 ## What this repo is
 
@@ -35,7 +35,7 @@ The repo is the truth for what is built. Notion is the truth for decisions and s
 
 | Path | Owner |
 | --- | --- |
-| root files, `contracts/`, `docs/adr/`, `fixtures/`, CI, merges | ENG-00 integrator |
+| root files, `contracts/`, `docs/adr/`, `docs/wiki/`, `docs/work-orders/`, `fixtures/`, CI, merges | ENG-00 integrator |
 | `src/adapter/meta/`, its tests, `docs/runbooks/provider-*.md` | ENG-01 |
 | `src/core/`, `migrations/` | ENG-02 |
 | `desk/` | ENG-03 |

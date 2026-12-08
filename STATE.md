@@ -11,7 +11,7 @@ _Updated 2026-12-08 19:20 CET by Claude (ENG-00 integrator)._
 
 **Frozen:** `contracts/` v1.0 (inbound-event, conversation, case, reply, faq-card, action). Open items are listed in `contracts/states.md` section 7.
 
-**Next smallest step:** after Luke merges the two ENG-00 PRs, write the ENG-02 work order (stage 1 fixed flow: core, migrations, outbox, rules router) and the ENG-03 desk mock-ups.
+**Next smallest step:** Luke opens the repo in his IDE and gives the agent `docs/wiki/LAUNCH-PROMPT.md`; the agent runs work order ENG-00b (local environment) and returns a receipt PR. Meanwhile Claude writes the ENG-02 work order and the desk mock-ups.
 
 **Blocked on / waiting for:**
 | What | Owner |
