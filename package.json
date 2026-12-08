@@ -4,15 +4,22 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=24 <25"
   },
   "scripts": {
     "test": "node --test \"test/**/*.test.ts\"",
     "check": "tsc --noEmit",
-    "test:baseline": "node --test baseline/v0.3/pilot.test.mjs baseline/v0.3/channel.test.mjs"
+    "test:baseline": "node --test baseline/v0.3/pilot.test.mjs baseline/v0.3/channel.test.mjs",
+    "test:integration": "node --test src/core/persistence/slice-1.integration.test.ts"
+  },
+  "dependencies": {
+    "kysely": "0.29.9",
+    "pg": "8.23.1"
   },
   "devDependencies": {
+    "@testcontainers/postgresql": "12.2.2",
     "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "typescript": "7.0.2"
