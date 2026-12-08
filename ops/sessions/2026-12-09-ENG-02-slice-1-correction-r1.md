@@ -1,0 +1,14 @@
+# Session receipt · ENG-02 Slice 1 targeted correction R1
+
+- **Assignment / executor / time:** ENG-02 Slice 1 R1 / Codex / 2026-12-09 CET (Europe/Amsterdam). Fictional SUP-01 and SUP-02 inputs. A3c–g and migration 0001 remain required.
+- **VERIFIED repo and base:** `lukevforstman/worker-desk`, `eng-02/slice-1-persistence`, clean correction base `2d438d8e57763e83ed5d00db2014f9575231e328`. [PR #9](https://github.com/lukevforstman/worker-desk/pull/9) is open, draft and unmerged against `90a0c6dba18790ec96e771fa8f4e8b071f08c681`.
+- **REPORTED sequential handoff:** Luke released the branch from ENG-00 and authorized Codex to resume exclusive ENG-02 execution after the independent ENG-04 changes-requested verdict, confirmed by Control Room. ENG-04 independently re-reviews the resulting SHA. Luke retains final approval and merge authority.
+- **Authorized scope:** MODIFY Slice 1 persistence and its tests under `src/core/persistence/`. CREATE this receipt. Reuse the already activated CI job. The frozen contracts, migrations, shared state and package files remain outside this correction. ENG-00 owns any shared state updates.
+- **VERIFIED preflight:** The [canonical work order](../../docs/work-orders/ENG-02-slice-1-persistence.md), K02, accepted ADRs, frozen envelopes and prior receipts establish the fixture and transaction boundaries. The [Notion tracker](https://app.notion.com/p/43085cf96b7e8105b9f9eca34ede4fc1) and K02 page still report implementation unstarted. That status predates the pinned owner handoff and existing PR evidence. No decisions were edited.
+- **Change plan:** Add failing cross-envelope regression tests first. Strengthen A3c's commit barrier, test both cold-conversation duplicate races, and test a PostgreSQL constraint failure and redaction. Then modify persistence validation and run all checks. Stop on a contract or ownership conflict, or after returning the correction for independent ENG-04 re-review.
+
+## Before the persistence correction
+
+**VERIFIED:** Ran `npm run test:integration` with the new tests and original `persist.ts` from the correction base. It exited 1. The ten individually v1.0-schema-valid inconsistent pairs each failed on first delivery and replay with `Missing expected rejection`: FAQ decision with a case, case decision with a FAQ reply, FAQ decision with an acknowledgment, unsupported handoff, each of the three mismatching FAQ reference fields, and each of the three mismatching case fields. TAP counted 20 failing attempts and their failed parent, 8 passes and zero skips.
+
+The original implementation passed the strengthened A3c checks for both variants, both new-conversation races, both PostgreSQL effect-ID constraint rollback/redaction variants, migration apply/down/reapply and the other original acceptance tests. The before run removed its disposable container.

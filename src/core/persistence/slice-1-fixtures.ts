@@ -90,12 +90,16 @@ export function freshDelivery(original: NormalizedEvent, kind: EffectKind): Pers
       state: "pending", provider_message_id: null, history: [{ state: "pending", at: time, source: "core" }],
       created_at: time } },
   };
+  assertFixtureEnvelopes(input);
+  return input;
+}
+
+export function assertFixtureEnvelopes(input: PersistInput): void {
   for (const [schema, value] of [["inbound-event", input.event], ["action", input.decision],
     [input.effect.kind, input.effect.value]] as const) {
     const validate = ajv.getSchema(`https://worker-desk.invalid/contracts/${schema}.schema.json`);
     assert.ok(validate?.(value), `Invalid synthetic ${schema} fixture: ${ajv.errorsText(validate?.errors ?? [])}`);
   }
-  return input;
 }
 
 export function effectId(input: PersistInput): string {

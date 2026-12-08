@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
@@ -11,7 +12,7 @@ import type { PoolConfig } from "pg";
 import { migrateSlice1, openPersistenceDatabase } from "./database.ts";
 import { PersistenceRejected, persistInbound } from "./persist.ts";
 import type { PersistInput, PersistReceipt } from "./persist.ts";
-import { effectId, faqRef, faqText, fixture, freshDelivery, localInbox, outOfScopePhone, secondInbox,
+import { assertFixtureEnvelopes, effectId, faqRef, faqText, fixture, freshDelivery, localInbox, outOfScopePhone, secondInbox,
   stagingInbox } from "./slice-1-fixtures.ts";
 
 const kinds = ["case", "reply"] as const;
@@ -64,7 +65,8 @@ before(async () => {
   assert.ok(digests.length > 0);
   console.log(`Disposable PostgreSQL, loopback and tmpfs only: ${digests.join(", ")}`);
   config = { host: "127.0.0.1", port: container.getMappedPort(5432), user: container.getUsername(),
-    password: container.getPassword(), database: container.getDatabase(), max: 1, connectionTimeoutMillis: 5000 };
+    password: container.getPassword(), database: container.getDatabase(), max: 1, connectionTimeoutMillis: 5000,
+    statement_timeout: 15000 };
   db = openPersistenceDatabase(config);
 });
 
@@ -133,6 +135,53 @@ async function assertSingleResult(input: PersistInput): Promise<void> {
   assert.equal(effect.effect_id, effectId(input));
 }
 
+async function backend(pool: typeof db): Promise<number> {
+  const [row] = (await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(pool)).rows;
+  assert.ok(row);
+  return row.pid;
+}
+
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function holdAfterEffect(writer: typeof db, input: PersistInput) {
+  const reached = signal();
+  const release = signal();
+  const result = persistInbound(writer, input, async (stage) => {
+    if (stage !== "after_effect") return;
+    reached.resolve();
+    await release.promise;
+  });
+  let settled = false;
+  const markSettled = () => { settled = true; };
+  const finished = result.then(markSettled, markSettled);
+  return {
+    result,
+    get settled() { return settled; },
+    release: release.resolve,
+    async waitUntilHeld() {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error("Writer did not reach after_effect")), 8000);
+      });
+      try {
+        await Promise.race([reached.promise, deadline, finished.then(() => {
+          assert.fail("Persistence settled before reaching after_effect");
+        })]);
+      } finally {
+        clearTimeout(timeout);
+      }
+    },
+    async finish() {
+      release.resolve();
+      await finished;
+    },
+  };
+}
+
 test("A3c — one atomic case or reply result becomes visible only after commit", async () => {
   for (const kind of kinds) {
     await reset();
@@ -143,11 +192,18 @@ test("A3c — one atomic case or reply result becomes visible only after commit"
     }
     const writer = openPersistenceDatabase(config);
     try {
-      const result = await persistInbound(writer, input, async (stage) => {
-        if (stage === "after_effect") assert.deepEqual(await snapshot(), [[], [], [], []]);
-      });
-      assert.deepEqual(result, receipt(input, "committed"));
-      await assertSingleResult(input);
+      assert.notEqual(await backend(writer), await backend(db));
+      const held = holdAfterEffect(writer, input);
+      try {
+        await held.waitUntilHeld();
+        assert.deepEqual(await snapshot(), [[], [], [], []]);
+        assert.equal(held.settled, false, `${kind} receipt settled before transaction release`);
+        held.release();
+        assert.deepEqual(await held.result, receipt(input, "committed"));
+        await assertSingleResult(input);
+      } finally {
+        await held.finish();
+      }
     } finally {
       await writer.destroy();
     }
@@ -197,7 +253,6 @@ test("A3e — independent connections race fresh IDs on one canonical key", asyn
       await gate;
     };
     try {
-      const backend = async (pool: typeof db) => (await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(pool)).rows[0]?.pid;
       assert.notEqual(await backend(left), await backend(right));
       const pair = await Promise.allSettled([persistInbound(left, first, contend), persistInbound(right, second, contend)]);
       const [a, b] = pair;
@@ -282,14 +337,128 @@ test("A3g — scope changes are independent and mismatched references reveal and
   for (const [label, original, mutate] of rejected) {
     const input = freshDelivery(original.event, original.effect.kind);
     mutate(input);
-    await assert.rejects(persistInbound(db, input), (error) => {
-      assert.ok(error instanceof PersistenceRejected, label);
-      const expected = /^(reply |action )/.test(label) ? "references" : "scope";
-      assert.equal(error.message, `Inbound persistence rejected (${expected})`, label);
-      assert.deepEqual(Object.keys(error), ["name"]);
-      assert.equal(error.cause, undefined);
-      return true;
-    }, label);
+    const expected = /^(reply |action )/.test(label) ? "references" : "scope";
+    await assertRedactedRejection(persistInbound(db, input), expected, label);
     assert.deepEqual(await snapshot(), before, label);
+  }
+});
+
+async function assertRedactedRejection(
+  result: Promise<PersistReceipt>, reason: "references" | "scope" | "storage", label: string,
+): Promise<void> {
+  await assert.rejects(result, (error) => {
+    assert.ok(error instanceof PersistenceRejected, label);
+    assert.equal(error.message, `Inbound persistence rejected (${reason})`, label);
+    assert.deepEqual(Object.keys(error), ["name"]);
+    assert.equal(error.cause, undefined);
+    return true;
+  }, label);
+}
+
+test("Slice 1 rejects inconsistent decision and effect envelopes before intake or replay", async (t) => {
+  function useOtherDecision(input: PersistInput) {
+    const { action_id } = input.decision;
+    const otherKind = input.effect.kind === "case" ? "reply" : "case";
+    input.decision = { ...freshDelivery(input.event, otherKind).decision, event_id: input.event.event_id, action_id };
+  }
+  const invalidPairs: Array<[string, PersistInput["effect"]["kind"], (input: PersistInput) => void]> = [
+    ["answer_faq with case", "case", useOtherDecision],
+    ["create_case with FAQ reply", "reply", useOtherDecision],
+    ["answer_faq with acknowledgment", "reply", ({ event, effect }) => {
+      assert.equal(effect.kind, "reply");
+      effect.value.kind = "acknowledgment";
+      effect.value.idempotency_key = `${event.dedupe_key}:acknowledgment`;
+    }],
+    ["unsupported handoff_human", "case", ({ decision }) => { decision.kind = "handoff_human"; }],
+    ["FAQ card ID mismatch", "reply", ({ effect }) => { effect.value.faq = { ...faqRef, card_id: "FAQ-SYNTH-OTHER" }; }],
+    ["FAQ version mismatch", "reply", ({ effect }) => { effect.value.faq = { ...faqRef, version: 2 }; }],
+    ["FAQ locale mismatch", "reply", ({ effect }) => { effect.value.faq = { ...faqRef, locale: "nl" }; }],
+    ["case SUP mismatch", "case", ({ effect }) => { effect.value.sup_id = "SUP-04"; }],
+    ["case queue mismatch", "case", ({ effect }) => { effect.value.queue = "operations"; }],
+    ["case severity mismatch", "case", ({ effect }) => { effect.value.severity = "urgent"; }],
+  ];
+  for (const [label, kind, contradict] of invalidPairs) {
+    for (const replay of [false, true]) {
+      await t.test(`${label} on ${replay ? "replay" : "first delivery"}`, async () => {
+        await reset();
+        const valid = fixture(kind);
+        const input = freshDelivery(valid.event, kind);
+        assertFreshIds(valid, input);
+        contradict(input);
+        assertFixtureEnvelopes(input);
+        if (replay) assert.deepEqual(await persistInbound(db, valid), receipt(valid, "committed"));
+        const before = await snapshot();
+        await assertRedactedRejection(persistInbound(db, input), "references", label);
+        assert.deepEqual(await snapshot(), before, label);
+      });
+    }
+  }
+});
+
+async function waitForConversationLock(waiter: number, blocker: number): Promise<void> {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const [row] = (await sql<{ blocked: boolean }>`
+      SELECT ${blocker}::integer = ANY(pg_blocking_pids(${waiter}::integer)) AS blocked
+    `.execute(db)).rows;
+    if (row?.blocked) return;
+    await delay(25);
+  }
+  assert.fail("Duplicate intake did not block on the first conversation insert");
+}
+
+test("Slice 1 concurrent duplicates converge while creating the first conversation", async () => {
+  for (const kind of kinds) {
+    await reset();
+    assert.deepEqual(await snapshot(), [[], [], [], []]);
+    const first = fixture(kind);
+    const second = freshDelivery(first.event, kind);
+    assertFreshIds(first, second);
+    const left = openPersistenceDatabase(config);
+    const right = openPersistenceDatabase(config);
+    try {
+      const [blocker, waiter] = await Promise.all([backend(left), backend(right)]);
+      assert.notEqual(waiter, blocker);
+      const held = holdAfterEffect(left, first);
+      let pair: Promise<PromiseSettledResult<PersistReceipt>[]> | undefined;
+      try {
+        await held.waitUntilHeld();
+        pair = Promise.allSettled([held.result, persistInbound(right, second)]);
+        await waitForConversationLock(waiter, blocker);
+        held.release();
+        assert.deepEqual(await pair, [
+          { status: "fulfilled", value: receipt(first, "committed") },
+          { status: "fulfilled", value: receipt(first, "replay") },
+        ]);
+        await assertSingleResult(first);
+      } finally {
+        await held.finish();
+        await pair;
+      }
+    } finally {
+      await Promise.all([left.destroy(), right.destroy()]);
+    }
+  }
+});
+
+test("Slice 1 redacts a PostgreSQL effect uniqueness failure and rolls back all new rows", async () => {
+  for (const kind of kinds) {
+    await reset();
+    const existing = fixture(kind);
+    assert.deepEqual(await persistInbound(db, existing), receipt(existing, "committed"));
+    const before = await snapshot();
+    const clean = fixture(kind, { inbox: secondInbox });
+    const collision = structuredClone(clean);
+    assert.notEqual(clean.event.dedupe_key, existing.event.dedupe_key);
+    assert.notEqual(clean.event.conversation_id, existing.event.conversation_id);
+    if (collision.effect.kind === "case") collision.effect.value.case_id = effectId(existing);
+    else collision.effect.value.reply_id = effectId(existing);
+    assertFixtureEnvelopes(collision);
+    const stages: string[] = [];
+    await assertRedactedRejection(persistInbound(db, collision, (stage) => { stages.push(stage); }), "storage", kind);
+    assert.deepEqual(stages, ["before_event", "after_event", "after_decision"]);
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await persistInbound(db, clean), receipt(clean, "committed"));
+    assert.deepEqual((await snapshot()).map((rows) => rows.length), [2, 2, 2, 2]);
   }
 });
