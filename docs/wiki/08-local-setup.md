@@ -34,3 +34,14 @@ Then open **http://127.0.0.1:8787** in the browser. Don't double-click `index.ht
 ## If something fails
 
 Record the exact command and output in `ops/sessions/` and stop. Don't "fix" by changing contracts or skipping tests.
+
+## Known Windows fixes (VERIFIED on Luke's PC, 2026-12-08, PR #5)
+
+Both are for the current terminal only. Don't make them permanent, and never turn off TLS checks.
+
+| Symptom | Fix for this shell |
+| --- | --- |
+| `npm ci` fails with `UNABLE_TO_VERIFY_LEAF_SIGNATURE` | `$env:NODE_OPTIONS = '--use-system-ca'` (Node then trusts the Windows certificate store) |
+| `docker compose up` fails with `docker-credential-desktop ... not found in %PATH%` | `$env:Path += ';C:\Program Files\Docker\Docker\resources\bin'` |
+
+Before any database command, check that `docker context show` prints a local context (`desktop-linux` or `default`).
