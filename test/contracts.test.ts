@@ -11,7 +11,7 @@ const addFormats = addFormatsModule as unknown as (ajv: Ajv2020) => Ajv2020;
 const root = join(import.meta.dirname, '..');
 const readJson = (p: string): unknown => JSON.parse(readFileSync(join(root, p), 'utf8'));
 
-const schemaNames = ['inbound-event', 'conversation', 'case', 'reply', 'faq-card'] as const;
+const schemaNames = ['inbound-event', 'conversation', 'case', 'reply', 'faq-card', 'action'] as const;
 
 function makeAjv(): Ajv2020 {
   const ajv = new Ajv2020({ allErrors: true, strict: true });
@@ -99,3 +99,27 @@ for (const file of metaFiles) {
     for (const m of raw.matchAll(/"(?:from|wa_id|recipient_id)":\s*"(\d+)"/g)) assert.match(m[1] ?? '', /^1555/);
   });
 }
+
+test('synthetic action fixtures validate against action schema', () => {
+  const validate = makeAjv().getSchema(id('action'));
+  assert.ok(validate);
+  const actions = readJson('fixtures/actions.json') as unknown[];
+  assert.ok(actions.length >= 4);
+  for (const a of actions) assert.ok(validate(a), JSON.stringify(validate.errors));
+});
+
+test('action contract rejects unsafe or incomplete proposals', () => {
+  const validate = makeAjv().getSchema(id('action'));
+  assert.ok(validate);
+  const [faq, , followUp, safety] = readJson('fixtures/actions.json') as Record<string, unknown>[];
+  // a model may never propose the safety route
+  assert.equal(validate({ ...safety, source: 'model', model: { provider: 'fixed-test', name: 'x' } }), false);
+  // a model proposal must say which model
+  const { model: _m, ...noModel } = followUp as Record<string, unknown> & { model: unknown };
+  assert.equal(validate(noModel), false);
+  // an FAQ answer must cite its card
+  const { faq_ref: _f, ...noRef } = faq as Record<string, unknown> & { faq_ref: unknown };
+  assert.equal(validate(noRef), false);
+  // unknown kinds are rejected
+  assert.equal(validate({ ...faq, kind: 'decide_pay' }), false);
+});

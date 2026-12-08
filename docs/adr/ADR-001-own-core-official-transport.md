@@ -1,6 +1,6 @@
 # ADR-001: Own a thin worker-support core on Meta's official Cloud API
 
-- **Status:** Proposed (draft for Luke's review; not accepted, not frozen)
+- **Status:** Accepted 2026-12-08 by Luke (answers 1 and 2). Point 5 "no LLM in the critical path" is refined by ADR-002: a model may only suggest actions in stage 2, and code validates them.
 - **Date:** 2026-12-08
 - **Ticket:** ENG-00
 - **Sources:** Notion pages 02 (architecture), 03 (routing), 04 (build sprint, current brief of 8 Dec 2026), 05 (root instructions)

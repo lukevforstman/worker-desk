@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://worker-desk.invalid/contracts/conversation.schema.json",
   "title": "Worker conversation in one inbox",
-  "description": "DRAFT ENG-00 contract, not frozen. See states.md.",
+  "description": "FROZEN v1.0 (2026-12-08, approved by Luke). Changes only through the ENG-00 integrator. See states.md.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
