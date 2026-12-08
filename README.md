@@ -2,9 +2,9 @@
 
 A private staging pilot for Flextalent4U worker support. A worker's WhatsApp message gets either one approved FAQ answer or a case that a signed-in operator claims, answers and closes. Transport is Meta's official Cloud API. The core is a small TypeScript/Node service on PostgreSQL. See [ADR-001](docs/adr/ADR-001-own-core-official-transport.md).
 
-**Status:** ENG-00 done on PRs; contracts frozen v1.0. No runnable service yet. See [STATE.md](STATE.md).
+**Status:** Contracts are frozen at v1.0. See [STATE.md](STATE.md) for implementation gates and the latest verified results.
 
-**New here?** Start with the [wiki](docs/wiki/README.md). Agents: the first prompt is in [docs/wiki/LAUNCH-PROMPT.md](docs/wiki/LAUNCH-PROMPT.md).
+**New here?** Read the [wiki](docs/wiki/README.md). Agents start with [AGENTS.md](AGENTS.md) and use the [launch prompt](docs/wiki/LAUNCH-PROMPT.md) when given an authorized work order.
 
 ## Prerequisites
 

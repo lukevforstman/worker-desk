@@ -1,13 +1,13 @@
 # 07 Notion map
 
-Parent page: "Flextalent4U • Worker Help Center Pilot". Agents with Notion access read these; without access, this wiki is enough to start.
+Parent page: "Flextalent4U • Worker Help Center Pilot". Use [AGENTS.md](../../AGENTS.md) to check which decisions apply and how to proceed when Notion is unavailable.
 
 | Page | Holds | Watch out (audit 2026-12-08) |
 | --- | --- | --- |
 | 01 Research dossier | Business context, sources, non-goals | Chatwoot parts are historical |
 | 02 Architecture | Interface contract origins, ordering, failure handling | Chatwoot parts are historical |
 | 03 Knowledge, routing, safeguards | SUP-01…13, queue map, privacy rules | |
-| 04 Build sprint | ENG-00…04 plan, acceptance A1–A8 | Repo has A1–A9 (A9 = 24-hour window). "No LLM in the critical path" is refined by ADR-002. Lower half historical. |
+| 04 Build sprint | ENG-00…04 plan, acceptance A1–A8 | The [repo checklist](../../acceptance/acceptance-checklist.md) uses A9 for missed pickup. Notion calls the 24-hour window A9. The K02 draft reserves A10 for the window check, pending Luke's approval. ADR-002 refines the LLM rule. Lower half historical. |
 | 05 Root instructions | How agents should work on this project | Load order is Notion-first; for coding agents `AGENTS.md` is the entry point |
 | 06 Pre-build checklist | Gate list and stage meanings | Ticked state lives in the tracker, not the page list |
 | 07 Requirements | FR and NFR lists | NFR-05 language list is superseded: worker side English only, desk EN+NL (ADR-002) |
