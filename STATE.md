@@ -1,8 +1,8 @@
 # STATE
 
-_Updated 2026-12-08 by Codex (assigned ENG-00 execution owner)._
+_Updated 2026-12-08 by Codex (ENG-00 Slice 1 readiness)._
 
-**Phase:** P2 (pre-build preparation). PRs #1–#3 merged the baseline, contracts v1.0 and wiki. PR #4 recorded the fixture implementation gate and PR #5 recorded the ENG-00b local checks. Luke's 11 answers are in ADR-002 and ADR-003.
+**Phase:** P2 (pre-build preparation). PR #6 universal onboarding is merged. Luke approved [K02 requirements](docs/requirements.md) and conditionally authorized [ENG-02 Slice 1](docs/work-orders/ENG-02-slice-1-persistence.md). ENG-02 has not started.
 
 **Last verified result:**
 - VERIFIED: ENG-00b on Windows passed dependency install, typecheck, 21/21 repo tests and 15/15 baseline tests. PostgreSQL reached healthy on localhost, and the served v0.3 FAQ and payroll flows passed. Both services stopped and the PostgreSQL volume was retained. See [the local setup receipt](ops/sessions/2026-12-08-ENG-00b.md).
@@ -12,17 +12,17 @@ _Updated 2026-12-08 by Codex (assigned ENG-00 execution owner)._
 
 **Frozen:** `contracts/` v1.0 (inbound-event, conversation, case, reply, faq-card, action). Open items are listed in `contracts/states.md` section 7.
 
-**Next smallest step:** Review the universal onboarding changes in PR #6 independently. Luke reviews the K02 requirements and proposed ENG-02 work order. The [fixture implementation gate](docs/wiki/06-roadmap.md#fixture-implementation-gate) controls when engineering work may start.
+**Next smallest step:** Control Room assesses the [Slice 1 work order](docs/work-orders/ENG-02-slice-1-persistence.md), including the fixture and dependency plan. Pin the dispatch base and confirm exclusive ownership and independent review before implementation.
 
 **Blocked on / waiting for:**
 | What | Owner |
 | --- | --- |
-| Approve requirements (K02) | Luke |
-| Authorize the ENG-02 work order after its owned paths, fixtures and acceptance criteria are confirmed | Luke |
-| Assess and record ENG-02 readiness against the approved work order | Control Room |
+| Confirm the named Slice 1 executor, independent reviewer and dispatch base | Luke |
+| Approve and verify the dependency setup and shared-file handoff | Luke and ENG-00 integrator |
+| Assess and record Slice 1 readiness against the work order and pinned base | Control Room |
 | Desk mock-ups approval (K06) before ENG-03 | Luke |
 | Billing name for trial accounts | Luke |
 | VPS speed/memory check for Qwen, and deployment approval | Luke, later |
 | Meta test identity (ENG-01) | Luke, later |
 
-**Open conflicts:** The [Notion map](docs/wiki/07-notion-map.md) records superseded text and the conflicting A9 references for missed pickup and the 24-hour window. The K02 draft preserves missed pickup as A9 and proposes A10 for the window. Notion corrections require separate authorization.
+**Acceptance records:** Luke approved A9 for missed pickup and A10 for the 24-hour reply window. [Slice 1 scenarios A3c–g](acceptance/acceptance-checklist.md#slice-1-persistence) are recorded and pending. The [Notion map](docs/wiki/07-notion-map.md) retains the older references. Real agency ownership, response promises, emergency routing and retention remain unresolved.
