@@ -2,13 +2,15 @@
 
 A private staging pilot for Flextalent4U worker support. A worker's WhatsApp message gets either one approved FAQ answer or a case that a signed-in operator claims, answers and closes. Transport is Meta's official Cloud API. The core is a small TypeScript/Node service on PostgreSQL. See [ADR-001](docs/adr/ADR-001-own-core-official-transport.md).
 
-**Status:** P0 setup. Contracts and fixtures are drafts awaiting review. There is no runnable service yet. See [STATE.md](STATE.md).
+**Status:** ENG-00 done on PRs; contracts frozen v1.0. No runnable service yet. See [STATE.md](STATE.md).
+
+**New here?** Start with the [wiki](docs/wiki/README.md). Agents: the first prompt is in [docs/wiki/LAUNCH-PROMPT.md](docs/wiki/LAUNCH-PROMPT.md).
 
 ## Prerequisites
 
 - Node.js (version in `.nvmrc`; must support type stripping)
 - npm
-- Later: Docker, for a local PostgreSQL in integration tests
+- Docker, for the local PostgreSQL (`compose.yaml`). Setup: [docs/wiki/08-local-setup.md](docs/wiki/08-local-setup.md)
 
 ## Commands
 
@@ -24,7 +26,8 @@ npm run check   # TypeScript typecheck
 | --- | --- |
 | `AGENTS.md` | Rules for every coding agent. Read it first. |
 | `STATE.md` | Current phase, next step, blockers |
-| `docs/` | ADRs, requirements, threat model, test strategy, runbooks |
+| `docs/` | ADRs, wiki, work orders, requirements, threat model, test strategy, runbooks |
+| `compose.yaml` | Local PostgreSQL only (127.0.0.1) |
 | `contracts/` | JSON Schemas and `states.md` (ENG-00) |
 | `fixtures/` | Synthetic Meta webhook payloads and FAQ cards |
 | `acceptance/` | A1 to A9 checklist and receipt template |
