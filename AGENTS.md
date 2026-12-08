@@ -6,7 +6,7 @@ This file is read by every coding agent (Claude Code reads it through `CLAUDE.md
 
 The Flextalent4U Worker Desk is the smallest real service that does three things. A worker texts an authorized Meta test number. They get back either one approved FAQ reply or a case in a scoped human queue. A signed-in operator claims that case, replies, and closes it. This is private staging, not production.
 
-- Decision record and ticket status: Notion page "Flextalent4U • Worker Help Center Pilot" and its subpages 01 to 05.
+- Decision record and ticket status: Notion page "Flextalent4U • Worker Help Center Pilot", its subpages 01 to 15 and the "Worker Desk Build Tracker". `docs/wiki/07-notion-map.md` lists which parts of those pages are out of date. Text labelled Historical, or overridden by a decisions callout at the top of a page, is not a decision.
 - Process, phases and gates: the "Worker Desk: how we build it" doc.
 - Architecture: `docs/adr/` (ADR-001 core and transport, ADR-002 staged assistant, ADR-003 stack, hosting and login). Contracts in `contracts/` are frozen v1.0.
 
