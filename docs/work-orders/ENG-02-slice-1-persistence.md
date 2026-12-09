@@ -1,6 +1,8 @@
 # ENG-02 work order · Slice 1 persistence
 
-**REPORTED authorization, 2026-12-08 (Europe/Amsterdam):** Luke conditionally authorized Slice 1 after the requirements, acceptance criteria, exclusive assignment, dependencies and work order are recorded and the Control Room confirms readiness. **Status:** awaiting readiness. Feature implementation has not started.
+**VERIFIED closure, 2026-12-09:** Slice 1 is implemented, tested, independently reviewed and owner approved. PR #9 merged at `94531e4f0470f60f8e72628c9d812472257ec5e9`. Review and CI details, including Luke's alternative acceptance procedure for Slice 1, are in the [closure receipt](../../ops/sessions/2026-12-09-ENG-00-slice-1-closure.md). The preflight table, readiness items and coverage statuses below preserve the original planning record.
+
+**REPORTED original authorization, 2026-12-08 (Europe/Amsterdam):** Luke conditionally authorized Slice 1 after the requirements, acceptance criteria, exclusive assignment, dependencies and work order are recorded and the Control Room confirms readiness.
 
 | Preflight item | Record |
 | --- | --- |
