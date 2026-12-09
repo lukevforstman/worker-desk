@@ -96,14 +96,20 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
     return { kind: "decision_only", decision: { ...action, kind: "handoff_human" } };
   }
   if (event.attachment_present || event.message_type !== "text" || containsSensitiveIdentifier(transcript)) return makeCase(intake);
-  if (matches(text, ["payslip is missing eight hours", "payslip is missing hours"])) return makeCase(payDispute);
-  if (matches(text, ["pickup hasn't arrived", "pickup has not arrived"])) {
+
+  const hasPayDispute = matches(text, ["payslip is missing eight hours", "payslip is missing hours"]);
+  const hasMissedPickup = matches(text, ["pickup hasn't arrived", "pickup has not arrived"]);
+  const intents = new Set(cards.filter((card) => card.synthetic && matches(text, card.aliases)).map((card) => card.intent));
+  if (hasPayDispute) intents.add("pay_dispute");
+  if (hasMissedPickup) intents.add("missed_pickup");
+  if (intents.size !== 1) return makeCase(intake);
+
+  if (hasPayDispute) return makeCase(payDispute);
+  if (hasMissedPickup) {
     // This interval is for the reviewed synthetic pickup fixture.
     return makeCase(pickup, new Date(now.getTime() + 15 * 60_000).toISOString());
   }
 
-  const intents = new Set(cards.filter((card) => card.synthetic && matches(text, card.aliases)).map((card) => card.intent));
-  if (intents.size !== 1) return makeCase(intake);
   const [intent] = intents;
   const fallback = intent === "payslip_location" ? payroll : intent === "housing_checkin_time" ? housing : intake;
   // The current fixture catalog has no approved first-contact disclosure.

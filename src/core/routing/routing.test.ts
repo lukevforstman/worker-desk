@@ -65,6 +65,20 @@ test("A5c and I5 distinguish conflicting cards from conflicting and repeated int
   }))).effect.kind, "reply");
 });
 
+test("I5 routes mixed ordinary intents to intake in either order", () => {
+  const faq = routingFixture("faq").transcript;
+  const dispute = routingFixture("payroll").transcript;
+  const pickup = routingFixture("pickup").transcript;
+  for (const transcript of [
+    `${faq} ${dispute}.`,
+    `${dispute}. ${faq}`,
+    `${pickup}. ${dispute}.`,
+    `${dispute}. ${pickup}.`,
+  ]) {
+    expectCase(routingFixture("faq", { transcript }), "SUP-11", "intake");
+  }
+});
+
 test("I5 checks inclusive UTC dates and rejects invalid intervals", () => {
   for (const [time, kind] of [
     ["2026-12-07T23:59:59.999Z", "case"], ["2026-12-08T00:00:00Z", "reply"],
