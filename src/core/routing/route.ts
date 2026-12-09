@@ -52,6 +52,8 @@ export function containsSensitiveIdentifier(text: string): boolean {
 }
 
 const intake = { sup_id: "SUP-11", queue: "intake", severity: "routine", summary: "Fictional intake review" };
+const handoff = { sup_id: "SUP-10", queue: "intake", severity: "routine", summary: "Fictional human handoff request" };
+const safety = { sup_id: "SUP-12", queue: "safety", severity: "urgent", summary: "Fictional urgent safety review" };
 const payroll = { sup_id: "SUP-01", queue: "payroll", severity: "routine", summary: "Fictional payslip help" };
 const payDispute = { ...payroll, sup_id: "SUP-02", summary: "Fictional payroll issue" };
 const housing = { sup_id: "SUP-05", queue: "operations", severity: "routine", summary: "Fictional housing review" };
@@ -74,12 +76,16 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   const action = { ...common, action_id: nextId(), event_id: event.event_id, source: "rules" as const,
     validation: { result: "accepted" as const, reasons: [] } };
 
-  function makeCase(candidate: typeof intake, next_update_due: string | null = null): RoutingResult {
+  function makeCase(
+    candidate: typeof intake,
+    next_update_due: string | null = null,
+    decisionKind: "create_case" | "safety_route" | "handoff_human" = "create_case",
+  ): RoutingResult {
     const details = containsSensitiveIdentifier(candidate.summary) ? intake : candidate;
     const { sup_id, queue, severity } = details;
     return { kind: "persistable", input: {
       event,
-      decision: { ...action, kind: "create_case", case: details },
+      decision: { ...action, kind: decisionKind, case: details },
       effect: { kind: "case", value: { ...common, case_id: nextId(), source_event_ids: [event.event_id],
         sup_id, queue, severity, visibility: queue === "payroll" ? "restricted" : "queue",
         state: "open", assignee: null, version: 0, next_update_due, outcome: null, reopen_count: 0,
@@ -89,11 +95,10 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
 
   const text = normalize(transcript);
   if (matches(text, ["someone is hurt", "not safe here", "immediate danger"])) {
-    return { kind: "decision_only", decision: { ...action, kind: "safety_route",
-      case: { sup_id: "SUP-12", queue: "safety", severity: "urgent", summary: "Fictional urgent safety review" } } };
+    return makeCase(safety, null, "safety_route");
   }
   if (matches(text, ["human", "talk to a person"])) {
-    return { kind: "decision_only", decision: { ...action, kind: "handoff_human" } };
+    return makeCase(handoff, null, "handoff_human");
   }
   if (event.attachment_present || event.message_type !== "text" || containsSensitiveIdentifier(transcript)) return makeCase(intake);
 

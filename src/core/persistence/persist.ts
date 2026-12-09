@@ -85,9 +85,19 @@ function assertReferences({ event, decision, effect }: PersistInput): void {
   if (effect.kind === "case") {
     const requested = decision.case;
     const caseRecord = effect.value;
+    const allowedCaseDecision =
+      decision.kind === "create_case" ||
+      (decision.kind === "safety_route" &&
+        requested?.sup_id === "SUP-12" &&
+        requested.queue === "safety" &&
+        requested.severity === "urgent") ||
+      (decision.kind === "handoff_human" &&
+        requested?.sup_id === "SUP-10" &&
+        requested.queue === "intake" &&
+        requested.severity === "routine");
     // The frozen case envelope has no summary field. The decision retains it.
     if (
-      decision.kind !== "create_case" ||
+      !allowedCaseDecision ||
       !requested ||
       requested.sup_id !== caseRecord.sup_id ||
       requested.queue !== caseRecord.queue ||

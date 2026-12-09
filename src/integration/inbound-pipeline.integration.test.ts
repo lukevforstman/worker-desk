@@ -317,7 +317,185 @@ test("Issue #15 outcome 2 + 3: signed pay dispute waits for PG commit, saves 1 r
   assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
 });
 
-test("Issue #15 boundary: decision-only safety route fails closed (HTTP 500) and invalid signature fails (HTTP 401) with zero DB writes", async () => {
+test("Issue #17: signed safety_route waits for PG commit, saves 1 urgent safety case, and replays original IDs", async () => {
+  assert.ok(writer && reader);
+  const observer = reader;
+  const beforeCounts = await tableCounts(observer);
+
+  const reachedAfterEffect = deferred();
+  const allowCommit = deferred();
+  const receipts: DurableReceipt[] = [];
+  let gateActive = true;
+
+  const handle = createIntegratedMetaIngress(adapterConfig(), {
+    db: writer,
+    cards,
+    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    now: fixedNow,
+    newEventId: randomUUID,
+    nextId: randomUUID,
+    onReceipt: (r) => receipts.push(r),
+    persistCheckpoint: async (stage) => {
+      if (gateActive && stage === "after_effect") {
+        reachedAfterEffect.resolve();
+        await allowCommit.promise;
+      }
+    },
+  });
+
+  const payload = metaFixture(FIXTURES.safety);
+  let resolved = false;
+  const inFlight = handle(signed(payload)).then((res) => {
+    resolved = true;
+    return res;
+  });
+
+  await reachedAfterEffect.promise;
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(resolved, false, "HTTP 200 must wait for PostgreSQL COMMIT");
+  assert.deepEqual(await tableCounts(observer), beforeCounts, "Uncommitted safety case must not be visible");
+
+  allowCommit.resolve();
+  const firstRes = await inFlight;
+  gateActive = false;
+
+  assert.deepEqual(firstRes, { status: 200, outcome: "processed" });
+  assert.equal(receipts.length, 1);
+  const firstReceipt = receipts[0]!;
+  assert.equal(firstReceipt.status, "committed");
+  assert.equal(firstReceipt.effect.kind, "case");
+  assert.equal(firstReceipt.dedupe_key, `local:${PHONE_NUMBER_ID}:wamid.SYNTH-IN-0008`);
+
+  assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
+  const [eventRow] = await observer
+    .selectFrom("persistence_events")
+    .selectAll()
+    .where("event_id", "=", firstReceipt.event_id)
+    .execute();
+  const [decisionRow] = await observer
+    .selectFrom("persistence_decisions")
+    .selectAll()
+    .where("event_id", "=", firstReceipt.event_id)
+    .execute();
+  const [effectRow] = await observer
+    .selectFrom("persistence_effects")
+    .selectAll()
+    .where("event_id", "=", firstReceipt.event_id)
+    .execute();
+
+  assert.ok(eventRow && decisionRow && effectRow);
+  assert.ok(
+    !JSON.stringify(eventRow.envelope).includes("Someone is hurt"),
+    "Raw safety transcript must stay outside persisted event envelope",
+  );
+  const decisionEnv = decisionRow.envelope as Record<string, unknown>;
+  assert.equal(decisionEnv.kind, "safety_route");
+  assert.equal(effectRow.kind, "case");
+  const caseEnv = effectRow.envelope as Record<string, unknown>;
+  assert.equal(caseEnv.sup_id, "SUP-12");
+  assert.equal(caseEnv.queue, "safety");
+  assert.equal(caseEnv.severity, "urgent");
+  assert.equal(caseEnv.state, "open");
+
+  const replayRes = await handle(signed(payload));
+  assert.deepEqual(replayRes, { status: 200, outcome: "processed" });
+  assert.equal(receipts.length, 2);
+  assert.deepEqual(receipts[1], { ...firstReceipt, status: "replay" });
+  assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
+});
+
+test("Issue #17: signed human-handoff waits for PG commit, saves 1 intake case, and replays original IDs", async () => {
+  assert.ok(writer && reader);
+  const observer = reader;
+  const beforeCounts = await tableCounts(observer);
+
+  const reachedAfterEffect = deferred();
+  const allowCommit = deferred();
+  const receipts: DurableReceipt[] = [];
+  let gateActive = true;
+
+  const handle = createIntegratedMetaIngress(adapterConfig(), {
+    db: writer,
+    cards,
+    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    now: fixedNow,
+    newEventId: randomUUID,
+    nextId: randomUUID,
+    onReceipt: (r) => receipts.push(r),
+    persistCheckpoint: async (stage) => {
+      if (gateActive && stage === "after_effect") {
+        reachedAfterEffect.resolve();
+        await allowCommit.promise;
+      }
+    },
+  });
+
+  const payload = structuredClone(metaFixture(FIXTURES.payslip));
+  const msg = payload.entry[0].changes[0].value.messages[0];
+  msg.id = "wamid.SYNTH-IN-HANDOFF-17";
+  msg.text.body = "I want to talk to a person about my payslip";
+
+  let resolved = false;
+  const inFlight = handle(signed(payload)).then((res) => {
+    resolved = true;
+    return res;
+  });
+
+  await reachedAfterEffect.promise;
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(resolved, false, "HTTP 200 must wait for PostgreSQL COMMIT");
+  assert.deepEqual(await tableCounts(observer), beforeCounts, "Uncommitted handoff case must not be visible");
+
+  allowCommit.resolve();
+  const firstRes = await inFlight;
+  gateActive = false;
+
+  assert.deepEqual(firstRes, { status: 200, outcome: "processed" });
+  assert.equal(receipts.length, 1);
+  const firstReceipt = receipts[0]!;
+  assert.equal(firstReceipt.status, "committed");
+  assert.equal(firstReceipt.effect.kind, "case");
+  assert.equal(firstReceipt.dedupe_key, `local:${PHONE_NUMBER_ID}:wamid.SYNTH-IN-HANDOFF-17`);
+
+  assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
+  const [eventRow] = await observer
+    .selectFrom("persistence_events")
+    .selectAll()
+    .where("event_id", "=", firstReceipt.event_id)
+    .execute();
+  const [decisionRow] = await observer
+    .selectFrom("persistence_decisions")
+    .selectAll()
+    .where("event_id", "=", firstReceipt.event_id)
+    .execute();
+  const [effectRow] = await observer
+    .selectFrom("persistence_effects")
+    .selectAll()
+    .where("event_id", "=", firstReceipt.event_id)
+    .execute();
+
+  assert.ok(eventRow && decisionRow && effectRow);
+  assert.ok(
+    !JSON.stringify(eventRow.envelope).includes("talk to a person"),
+    "Raw handoff transcript must stay outside persisted event envelope",
+  );
+  const decisionEnv = decisionRow.envelope as Record<string, unknown>;
+  assert.equal(decisionEnv.kind, "handoff_human");
+  assert.equal(effectRow.kind, "case");
+  const caseEnv = effectRow.envelope as Record<string, unknown>;
+  assert.equal(caseEnv.sup_id, "SUP-10");
+  assert.equal(caseEnv.queue, "intake");
+  assert.equal(caseEnv.severity, "routine");
+  assert.equal(caseEnv.state, "open");
+
+  const replayRes = await handle(signed(payload));
+  assert.deepEqual(replayRes, { status: 200, outcome: "processed" });
+  assert.equal(receipts.length, 2);
+  assert.deepEqual(receipts[1], { ...firstReceipt, status: "replay" });
+  assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
+});
+
+test("Issue #15/#17 boundary: invalid signature fails (HTTP 401) with zero DB writes", async () => {
   assert.ok(writer && reader);
   const observer = reader;
   const beforeCounts = await tableCounts(observer);
@@ -330,9 +508,6 @@ test("Issue #15 boundary: decision-only safety route fails closed (HTTP 500) and
     now: fixedNow,
     onReceipt: (r) => receipts.push(r),
   });
-
-  const safetyRes = await handle(signed(metaFixture(FIXTURES.safety)));
-  assert.deepEqual(safetyRes, { status: 500, outcome: "invalid_receipt" });
 
   const badSigRes = await handle({
     rawBody: Buffer.from(JSON.stringify(metaFixture(FIXTURES.payslip)), "utf8"),
