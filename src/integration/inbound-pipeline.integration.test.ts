@@ -495,6 +495,103 @@ test("Issue #17: signed human-handoff waits for PG commit, saves 1 intake case, 
   assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
 });
 
+test("Issue #17 recovery: pre-commit fault on safety_route and handoff_human rolls back with no ack/receipt, then retry commits one case", async () => {
+  assert.ok(writer && reader);
+  const observer = reader;
+
+  const scenarios = [
+    {
+      label: "safety_route",
+      wamid: "wamid.SYNTH-IN-SAFETY-REC-18",
+      body: "Someone is hurt at the site right now",
+      decisionKind: "safety_route",
+      sup: "SUP-12",
+      queue: "safety",
+      severity: "urgent",
+    },
+    {
+      label: "handoff_human",
+      wamid: "wamid.SYNTH-IN-HANDOFF-REC-18",
+      body: "I want to talk to a person immediately",
+      decisionKind: "handoff_human",
+      sup: "SUP-10",
+      queue: "intake",
+      severity: "routine",
+    },
+  ] as const;
+
+  for (const spec of scenarios) {
+    const beforeCounts = await tableCounts(observer);
+    const receipts: DurableReceipt[] = [];
+    let injectFault = true;
+    let faultTriggered = false;
+
+    const handle = createIntegratedMetaIngress(adapterConfig(), {
+      db: writer,
+      cards,
+      resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+      now: fixedNow,
+      newEventId: randomUUID,
+      nextId: randomUUID,
+      onReceipt: (r) => receipts.push(r),
+      persistCheckpoint: (stage) => {
+        if (injectFault && stage === "after_effect") {
+          faultTriggered = true;
+          throw new Error(`Injected pre-commit fault for ${spec.label}`);
+        }
+      },
+    });
+
+    const payload = structuredClone(metaFixture(FIXTURES.payslip));
+    const msg = payload.entry[0].changes[0].value.messages[0];
+    msg.id = spec.wamid;
+    msg.text.body = spec.body;
+
+    // 1. Fault injected after case write, before commit -> non-200, zero receipts, zero committed rows.
+    const failedRes = await handle(signed(payload));
+    assert.equal(faultTriggered, true, `${spec.label} fault checkpoint must trigger`);
+    assert.deepEqual(failedRes, { status: 500, outcome: "sink_failure" });
+    assert.equal(receipts.length, 0, `${spec.label} must emit zero receipts on pre-commit fault`);
+    assert.deepEqual(
+      await tableCounts(observer),
+      beforeCounts,
+      `${spec.label} second connection must see zero new event, decision, or effect rows`,
+    );
+
+    // 2. Remove fault and retry identical signed POST -> HTTP 200, 1 receipt, exactly 1 classified case.
+    injectFault = false;
+    const retryRes = await handle(signed(payload));
+    assert.deepEqual(retryRes, { status: 200, outcome: "processed" });
+    assert.equal(receipts.length, 1);
+    const committed = receipts[0]!;
+    assert.equal(committed.status, "committed");
+    assert.equal(committed.effect.kind, "case");
+    assert.equal(committed.dedupe_key, `local:${PHONE_NUMBER_ID}:${spec.wamid}`);
+
+    assert.deepEqual(await tableCounts(observer), beforeCounts.map((n) => n + 1));
+    const [decisionRow] = await observer
+      .selectFrom("persistence_decisions")
+      .selectAll()
+      .where("event_id", "=", committed.event_id)
+      .execute();
+    const [effectRow] = await observer
+      .selectFrom("persistence_effects")
+      .selectAll()
+      .where("event_id", "=", committed.event_id)
+      .execute();
+
+    assert.ok(decisionRow && effectRow);
+    const decisionEnv = decisionRow.envelope as Record<string, unknown>;
+    assert.equal(decisionEnv.kind, spec.decisionKind);
+    assert.equal(effectRow.kind, "case");
+    const caseEnv = effectRow.envelope as Record<string, unknown>;
+    assert.equal(caseEnv.sup_id, spec.sup);
+    assert.equal(caseEnv.queue, spec.queue);
+    assert.equal(caseEnv.severity, spec.severity);
+    assert.equal(caseEnv.state, "open");
+  }
+});
+
 test("Issue #15/#17 boundary: invalid signature fails (HTTP 401) with zero DB writes", async () => {
   assert.ok(writer && reader);
   const observer = reader;

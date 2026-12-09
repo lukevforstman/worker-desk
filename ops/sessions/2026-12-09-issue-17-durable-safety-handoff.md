@@ -22,6 +22,11 @@
 | `node --test --test-reporter=tap src/core/routing/routing.test.ts` | **PASS 9/9** (0 fail, 0 skipped, 0 todo) |
 | `node --test --test-reporter=tap src/core/routing/routing.integration.test.ts` | **PASS 4/4** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
 | `node --test --test-reporter=tap "src/adapter/meta/**/*.test.ts"` + I2 grep | **PASS 31/31** (I2 grep PASS, `# skipped 0`, `# todo 0`) |
-| `node --test --test-reporter=tap "src/integration/**/*.test.ts"` | **PASS 5/5** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
+| `node --test --test-reporter=tap "src/integration/**/*.test.ts"` | **PASS 6/6** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
+
+## PR #18 follow-up · pre-commit recovery test (2026-12-10 00:06 CET)
+- Added `Issue #17 recovery: pre-commit fault on safety_route and handoff_human rolls back with no ack/receipt, then retry commits one case` in `src/integration/inbound-pipeline.integration.test.ts`.
+- Verified for both `safety_route` (`SUP-12`/`safety`/`urgent`) and `handoff_human` (`SUP-10`/`intake`/`routine`): fault injected at `after_effect` before `COMMIT` returns HTTP `500` (`sink_failure`), emits `0` receipts, leaves `0` new rows visible on an independent PostgreSQL `reader` connection; removing the fault and retrying the identical signed POST returns HTTP `200`, `1` committed receipt, and exactly `1` classified case row.
+- Full verification rerun: `git diff --check` PASS, `npm run check` PASS, `src/integration/**/*.test.ts` **6/6**, `npm test` **21/21**, `test:baseline` **15/15**, `routing.test.ts` **9/9**, `routing.integration.test.ts` **4/4**, `src/adapter/meta/**/*.test.ts` **31/31**, `npm run test:integration` **29/29** (`0` fail, `0` skipped, `0` todo).
 
 - **Independent review:** Ready for independent reviewer assessment on `feat/issue-17-durable-safety-handoff`. Luke retains merge authority.
