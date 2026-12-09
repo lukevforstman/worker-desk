@@ -44,7 +44,7 @@ DELETE `src/adapter/meta/.gitkeep`. CREATE `config.ts` (injected config, fail-cl
 - **Proves (VERIFIED, handler boundary):** signature, scope and staging gates. Identity and frozen normalization, checked against the contract with strict ajv for fixtures 01–03 and 07–10. Batch preflight with zero sink calls on rejection. HTTP 200 waits for the last valid receipt. Invalid receipts fail. Stop-on-failure and retry keep the original canonical keys. Statuses stay separate. Diagnostics are redacted. No network imports.
 - **Does not prove:** durable integrated acceptance. `FixtureStore` is in memory. It shows that the adapter accepts a replay receipt, but it does not show that the core produces one. These items still need the real adapter-to-core connection:
   1. A composition layer that calls routing (Slice 2) and persistence (Slice 1). It must add the adapter scope fields (`dedupe_key`, `environment`, `inbox_id`, `worker_ref`, `conversation_id`) to `PersistReceipt`, or map them, and store the transcript under `text_ref`.
-  2. **Integration gap, PROPOSED for an owner decision:** Slice 2 makes `safety_route` and `handoff_human` decision-only with no durable receipt. Under this order the adapter returns 500 for them, so fixture 10 and explicit human requests would be retried by Meta until the core produces a durable receipt for those paths.
+  2. **Integration gap, decided by Luke on 2026-12-09 at 14:22 CET (REPORTED):** Slice 2 currently makes `safety_route` and `handoff_human` decision-only. Luke approved saving safety and human-handoff cases durably before confirming receipt, and a repeated message keeps one case. ENG-00 prepares the work order for his review. That work is outside this PR. The adapter already accepts a durable `case` receipt, so no adapter change is expected. Until that work order lands, the adapter returns 500 for these paths when composed.
   3. Status matching and state advancement in the core, including unmatched or out-of-order statuses.
   4. An HTTP server, raw-body capture, and the webhook GET challenge (`META_VERIFY_TOKEN`), which are not in this order.
   5. Runtime registration of `META_APP_SECRET`, `WORKER_REF_SALT`, the allowlists and `META_STAGING_BSUID_ALLOWLIST`, which belongs to ENG-00.
@@ -61,7 +61,7 @@ None in owned paths. The decision-only safety and handoff gap above is a cross-t
 
 ## Owner decision needed
 
-How decision-only safety and handoff outcomes should be acknowledged once composed. One option is a durable decision-only receipt kind, which would need a work-order change, not a contract change.
+None open for this PR. Luke decided on 2026-12-09 (14:22 CET) that safety and human-handoff cases are saved before receipt is confirmed, with one case per repeated message. ENG-00 prepares that work order for his review.
 
 ## Independent reviewer / review revision and status
 
@@ -69,8 +69,8 @@ ENG-04 (separate ChatGPT session) for independent testing, and ENG-00 for integr
 
 ## Next owner + next smallest step
 
-ENG-00: integration review, plus registering `node --test "src/adapter/meta/**/*.test.ts"` in CI. ENG-04: rerun the listed commands from a clean checkout at the PR head. Luke: merge decision.
+ENG-00: prepare the safety and handoff durable-case work order for Luke's review, do the integration review, and register `node --test "src/adapter/meta/**/*.test.ts"` in CI. ENG-04: rerun the listed commands from a clean checkout at the PR head. Luke: merge decision.
 
 ## Proposed STATE.md update (for the authorized writer)
 
-ENG-01 synthetic adapter implemented on `eng-01/synthetic-whatsapp-adapter` (draft PR). Adapter tests pass 31/31 locally on Node 24. It waits on ENG-00 integration review, ENG-04 independent testing, and the owner decision on decision-only safety and handoff receipts.
+ENG-01 synthetic adapter implemented on `eng-01/synthetic-whatsapp-adapter` (draft PR). Adapter tests pass 31/31 locally on Node 24. It waits on ENG-00 integration review, and ENG-04 independent testing. Luke approved durable safety and handoff cases, and ENG-00 prepares that work order.
