@@ -18,6 +18,20 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:baseline
+      - name: Run and verify synthetic WhatsApp adapter tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/synthetic-adapter.tap"
+          node --test --test-reporter=tap "src/adapter/meta/**/*.test.ts" | tee "$report"
+          grep -Eq '^# tests [1-9][0-9]*$' "$report"
+          required_test='I2 — HTTP 200 waits for the final valid durable receipt'
+          if ! grep -Eq "^ok [0-9]+ - ${required_test}$" "$report"; then
+            echo "Missing passing adapter test: $required_test" >&2
+            exit 1
+          fi
+          grep -Fx '# skipped 0' "$report"
+          grep -Fx '# todo 0' "$report"
       - name: Verify local Docker
         shell: bash
         run: |
