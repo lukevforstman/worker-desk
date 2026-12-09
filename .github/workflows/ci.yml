@@ -71,3 +71,21 @@ jobs:
             grep -Fx '# skipped 0' "$report"
             grep -Fx '# todo 0' "$report"
           done
+      - name: Run and verify inbound pipeline PostgreSQL tests
+        shell: bash
+        timeout-minutes: 5
+        env:
+          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/issue-15-integration.tap"
+          node --test --test-reporter=tap src/integration/inbound-pipeline.integration.test.ts | tee "$report"
+          case_prefix='^ok [0-9]+ - Issue (\\)?#15'
+          for scenario in 'outcome 1 [+] 3' 'outcome 2 [+] 3' boundary; do
+            if ! grep -Eq "$case_prefix ${scenario}: " "$report"; then
+              echo "Missing passing Issue #15 PostgreSQL scenario: $scenario" >&2
+              exit 1
+            fi
+          done
+          grep -Fx '# skipped 0' "$report"
+          grep -Fx '# todo 0' "$report"
