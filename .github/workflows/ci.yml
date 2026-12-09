@@ -18,3 +18,29 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:baseline
+      - name: Verify local Docker
+        shell: bash
+        run: |
+          endpoint=$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')
+          test "$endpoint" = "unix:///var/run/docker.sock"
+          test "${DOCKER_HOST:-$endpoint}" = "$endpoint"
+          test "$(docker info --format '{{.OSType}}')" = linux
+          docker version --format 'Local Docker Linux server {{.Server.Version}}'
+      - name: Run and verify Slice 1 PostgreSQL acceptance tests
+        shell: bash
+        env:
+          NODE_OPTIONS: --test-reporter=tap
+          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/slice-1-integration.tap"
+          npm run test:integration | tee "$report"
+          for scenario in 'migration 0001 applies, rolls down and reapplies on PostgreSQL' A3c A3d A3e A3f A3g; do
+            if ! grep -Eq "^ok [0-9]+ - ${scenario}( |$)" "$report"; then
+              echo "Missing passing Slice 1 test: $scenario" >&2
+              exit 1
+            fi
+          done
+          grep -Fx '# skipped 0' "$report"
+          grep -Fx '# todo 0' "$report"
+          echo 'Verified migration 0001 and A3c–g passed with zero skips.'
