@@ -37,13 +37,17 @@ Existing cases are assigned to ENG-01 for A8a–c and adapter portions of A3/A5d
 
 The fixture coverage and checkpoint boundaries are defined in the [work order](../docs/work-orders/ENG-02-slice-1-persistence.md#acceptance-and-fixture-coverage). ENG-02 owns the suite. A reviewer independent of the author runs it at the exact candidate SHA.
 
+**ENG-04 acceptance · PASS.** Reviewed implementation `145307f59d2baf3e49cfcc69452b5bb0997f1356` and merged main `94531e4f0470f60f8e72628c9d812472257ec5e9` have identical file contents. Migration 0001 applied, rolled down and reapplied on disposable PostgreSQL. A3c–g passed. Main CI recorded 29 passing PostgreSQL results, zero failures, skips or todos, and removal of the disposable container. [Transferred independent acceptance and owner exception](https://github.com/lukevforstman/worker-desk/pull/9#issuecomment-7535163557) · [Merged-main PostgreSQL evidence](https://github.com/lukevforstman/worker-desk/actions/runs/48192484992/job/147923633795#step:9:1)
+
+**Runtime exception for Slice 1 only.** Independent local reproduction was unavailable. Luke accepted independent source-code inspection and independently verified GitHub PostgreSQL runtime evidence for this slice. The usual independent execution requirement applies to subsequent slices.
+
 | ID | Scenario | Expected result | Owner | Status |
 | --- | --- | --- | --- | --- |
-| A3c | Atomic normalized intake | Each valid fixture commits one event, one decision and its single supplied case or pending reply intent. Success is returned only after commit. | ENG-02 | Pending |
-| A3d | Forced rollback and retry | Failure after the event, decision or effect write and before commit leaves zero new rows for the attempt. A later retry commits exactly one complete result. | ENG-02 | Pending |
-| A3e | Concurrent duplicate | Two independent DB connections race on the same canonical key. Exactly one complete result exists and both callers resolve to its IDs. | ENG-02 | Pending |
-| A3f | Durable replay after restart | Reopen the core with a new process and DB pool after a committed result, including a simulated lost receipt. Replay returns the original IDs and outcome without adding rows. | ENG-02 | Pending |
-| A3g | Worker, environment and inbox isolation | Two workers stay separate. Reusing the same provider message ID in a different environment or configured inbox resolves only to that scope. A mismatched worker or scope reference cannot retrieve or attach another scope's result. | ENG-02 | Pending |
+| A3c | Atomic normalized intake | Each valid fixture commits one event, one decision and its single supplied case or pending reply intent. Success is returned only after commit. | ENG-02 | PASS |
+| A3d | Forced rollback and retry | Failure after the event, decision or effect write and before commit leaves zero new rows for the attempt. A later retry commits exactly one complete result. | ENG-02 | PASS |
+| A3e | Concurrent duplicate | Two independent DB connections race on the same canonical key. Exactly one complete result exists and both callers resolve to its IDs. | ENG-02 | PASS |
+| A3f | Durable replay after restart | Reopen the core with a new process and DB pool after a committed result, including a simulated lost receipt. Replay returns the original IDs and outcome without adding rows. | ENG-02 | PASS |
+| A3g | Worker, environment and inbox isolation | Two workers stay separate. Reusing the same provider message ID in a different environment or configured inbox resolves only to that scope. A mismatched worker or scope reference cannot retrieve or attach another scope's result. | ENG-02 | PASS |
 
 ## Additional Stage 1 scenarios
 
