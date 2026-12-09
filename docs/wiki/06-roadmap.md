@@ -4,7 +4,7 @@ Stages per item: Not started → Researching → Drafted → Approved → Built 
 
 ## Gate before feature code (8 items)
 
-| Code | Item | Status 2026-12-08 |
+| Code | Item | Status 2026-12-09 |
 | --- | --- | --- |
 | K01 | Scope: staged flow, then model suggestions | Approved |
 | K02 | [Stage 1 requirements](../requirements.md) | Approved by Luke |
@@ -21,9 +21,10 @@ Stages per item: Not started → Researching → Drafted → Approved → Built 
 | --- | --- | --- | --- |
 | ENG-00 | Repo, rules, baseline, contracts | Integrator | Baseline, contract freeze and wiki merged in PRs 1–3 |
 | ENG-00b | Local environment on Luke's machine | Assigned execution owner | Local checks recorded in PR #5 |
-| ENG-02 | Core · [Slice 1 persistence](../work-orders/ENG-02-slice-1-persistence.md) | Assigned execution owner | Slice 1 waits for the fixture implementation gate below |
-| ENG-01 | Meta adapter against fixtures; real test number later | Assigned execution owner | After the fixture implementation gate below |
-| ENG-03 | Desk | Assigned execution owner | K06 mock-ups approved |
+| ENG-02 | Core · [Slice 1 persistence](../work-orders/ENG-02-slice-1-persistence.md) | Codex completed execution | Implemented, tested, independently reviewed and merged in [PR #9](https://github.com/lukevforstman/worker-desk/pull/9) |
+| ENG-02 | Core · [Slice 2 fixed routing](../work-orders/ENG-02-slice-2-fixed-routing.md) | Executor to be assigned | Proposed. Starts after the fixture implementation gate |
+| ENG-01 | [Synthetic WhatsApp adapter](../work-orders/ENG-01-synthetic-whatsapp-adapter.md) | Executor to be assigned | Proposed. Starts after the fixture implementation gate |
+| ENG-03 | [Desktop design and K06 mock-ups](../work-orders/ENG-03-k06-desktop-design.md) | Executor to be assigned | Proposed design order. Desk implementation requires Luke's K06 approval and a separate authorized order |
 | ENG-04 | End-to-end, VPS readiness runbook | Independent reviewer | After ENG-01–03 |
 | Stage 2 | Model suggestions behind `ModelProvider` | Assigned execution owner | Stage 1 acceptance passes |
 
@@ -35,3 +36,5 @@ Both ENG-01 and ENG-02 require consistent frozen contracts, Luke's approval of K
 - With two execution agents, ENG-01 and ENG-02 may run in parallel using synthetic fixtures and exclusive file ownership for each assignment.
 
 Real Meta testing requires separate approval from Luke.
+
+The [Slice 1 closure receipt](../../ops/sessions/2026-12-09-ENG-00-slice-1-closure.md) pins the merged baseline for the three proposed work orders. The Slice 1 acceptance procedure applied to that slice only. Integrated Stage 1 acceptance and deployment readiness remain open.

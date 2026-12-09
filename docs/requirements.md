@@ -1,6 +1,8 @@
 # K02 · Approved Stage 1 requirements
 
-**REPORTED owner decision, 2026-12-08 (Europe/Amsterdam):** Luke approved the submitted K02 Stage 1 requirements, including kill-switch behavior and the A9/A10 reconciliation. This file records that approval. ENG-02 remains unstarted. Luke's conditional authorization covers [Slice 1](work-orders/ENG-02-slice-1-persistence.md) after the documented readiness gate.
+**REPORTED owner decision, 2026-12-08 (Europe/Amsterdam):** Luke approved the submitted K02 Stage 1 requirements, including kill-switch behavior and the A9/A10 reconciliation. His original conditional implementation authorization covered [Slice 1](work-orders/ENG-02-slice-1-persistence.md) after the documented readiness gate.
+
+**VERIFIED, 2026-12-09:** ENG-02 Slice 1 persistence merged at `94531e4f0470f60f8e72628c9d812472257ec5e9`. Migration apply/down/reapply and A3c–g passed. The closure receipt records independent review, Luke's exact-SHA approval and his runtime acceptance exception for Slice 1. The remaining Stage 1 requirements await their own implementation and integrated acceptance. [Slice 1 closure receipt](../ops/sessions/2026-12-09-ENG-00-slice-1-closure.md)
 
 Sources: [Notion K02](https://app.notion.com/p/43085cf96b7e81c0a41bf1cabc505069), [SUP register](https://app.notion.com/p/43085cf96b7e81379d4fcdd5c4a83891), [owner decisions](https://app.notion.com/p/43085cf96b7e815da620ffb9e98c2c51), [ADR-001](adr/ADR-001-own-core-official-transport.md), [ADR-002](adr/ADR-002-staged-assistant-swappable-model.md), [ADR-003](adr/ADR-003-stack-hosting-login.md), and the [frozen v1.0 contracts](../contracts/states.md).
 
