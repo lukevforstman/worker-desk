@@ -58,3 +58,16 @@ jobs:
           grep -Fx '# skipped 0' "$report"
           grep -Fx '# todo 0' "$report"
           echo 'Verified migration 0001 and A3c–g passed with zero skips.'
+      - name: Run and verify Slice 2 routing tests
+        shell: bash
+        env:
+          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
+        run: |
+          set -euo pipefail
+          for suite in routing.test.ts routing.integration.test.ts; do
+            report="$RUNNER_TEMP/$suite.tap"
+            node --test --test-reporter=tap "src/core/routing/$suite" | tee "$report"
+            grep -Eq '^# tests [1-9][0-9]*$' "$report"
+            grep -Fx '# skipped 0' "$report"
+            grep -Fx '# todo 0' "$report"
+          done
