@@ -526,6 +526,30 @@ export async function transitionCase(
   }
 
   return db.transaction().execute(async (trx) => {
+    // Unlocked scope lookup first to follow global deadlock-free lock order:
+    // persistence_conversations -> persistence_cases.
+    const located = await trx
+      .selectFrom("persistence_cases")
+      .select(["case_id", "conversation_id", "queue"])
+      .where("case_id", "=", cmd.case_id)
+      .where("environment", "=", cmd.scope.environment)
+      .where("inbox_id", "=", cmd.scope.inbox_id)
+      .executeTakeFirst();
+
+    if (!located) {
+      throw new CaseLifecycleError("not_found");
+    }
+    if (!cmd.scope.allowedQueues.includes(located.queue)) {
+      throw new CaseLifecycleError("forbidden");
+    }
+
+    await trx
+      .selectFrom("persistence_conversations")
+      .select(["conversation_id"])
+      .where("conversation_id", "=", located.conversation_id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+
     const existing = await trx
       .selectFrom("persistence_cases")
       .selectAll()
