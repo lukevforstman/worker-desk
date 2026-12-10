@@ -81,6 +81,7 @@ export type GuardedDecision =
         | "invalid_language"
         | "low_confidence"
         | "unknown_faq_card"
+        | "conflicting_faq_cards"
         | "unsafe_reply_content"
         | "invalid_clarification"
         | "invalid_case_proposal";
@@ -110,6 +111,8 @@ const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
 ];
 
 const FORBIDDEN_PII_REQUEST_PATTERN = /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
+// Blocks invented pay/CAO amounts, unverified URLs, or unverified phone numbers in model output (L2 no-invention rule).
+const FORBIDDEN_INVENTED_POLICY_PATTERN = /(€\s*\d+|https?:\/\/|\+31\s*\d{2}|\b06[-\s]?\d{8}\b)/iu;
 
 function normalize(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -179,7 +182,8 @@ export async function evaluateWithModelGuardrails(
     !replyText ||
     Array.from(replyText).length > 1000 ||
     containsSensitiveIdentifier(replyText) ||
-    FORBIDDEN_PII_REQUEST_PATTERN.test(replyText)
+    FORBIDDEN_PII_REQUEST_PATTERN.test(replyText) ||
+    FORBIDDEN_INVENTED_POLICY_PATTERN.test(replyText)
   ) {
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" };
   }
@@ -193,6 +197,13 @@ export async function evaluateWithModelGuardrails(
     );
     if (!cited) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unknown_faq_card" };
+    }
+    // L2 EVAL-02: exactly ONE approved card per intent + language, else refuse automatic answer.
+    const sameIntentApproved = input.approved_english_cards.filter(
+      (c) => c.intent === cited.intent && c.status === "approved" && c.locale === "en",
+    );
+    if (sameIntentApproved.length !== 1) {
+      return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "conflicting_faq_cards" };
     }
     return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal };
   }
