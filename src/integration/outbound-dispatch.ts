@@ -3,10 +3,14 @@
 //   pending -> sending -> accepted | failed | unknown
 //   accepted -> sent -> delivered -> read (strictly forward-only via status webhooks)
 //   accepted | sent -> failed (late failed never downgrades delivered or read)
-// Uses PostgreSQL session advisory locks (pg_try_advisory_lock) held on a dedicated
-// connection during active sends so concurrent dispatchers never clobber in-flight work,
-// while crashed/killed senders release their lock automatically and are safely recovered
-// to 'unknown' (reconciliation) without automatic resend.
+//
+// Advisory lock discipline:
+//   1. Select and row-lock ONE candidate row FIRST (no advisory lock inside WHERE/SCAN).
+//   2. Acquire pg_try_advisory_lock ONLY for that single selected event_id on the dedicated
+//      connection, with guaranteed unlock in finally (on claim failure, rollback, exception,
+//      or connection reuse).
+//   3. Every reply mutation is scoped to BOTH event_id AND kind = 'reply' (multi-effect safe)
+//      and validates numUpdatedRows === 1.
 import { sql, type Kysely } from "kysely";
 import type { DeliveryObservation } from "../adapter/meta/normalize.ts";
 import type { PersistenceDatabase } from "../core/persistence/database.ts";
@@ -65,11 +69,17 @@ function appendHistory(envelope: ReplyEnvelope, entry: ReplyHistoryEntry): Reply
   return { ...envelope, state: entry.state, history };
 }
 
+function assertSingleRowUpdated(numUpdatedRows: bigint | undefined, context: string): void {
+  if (Number(numUpdatedRows ?? 0n) !== 1) {
+    throw new Error(`Expected exactly 1 reply effect updated (${context}), got ${String(numUpdatedRows ?? 0n)}`);
+  }
+}
+
 /**
  * Recovers orphaned 'sending' replies left behind by a crashed/terminated dispatcher.
- * Only rows whose PostgreSQL session advisory lock can be acquired are transitioned to
- * 'unknown' (source: 'reconciliation'); active in-flight dispatchers holding their lock
- * are never interrupted. Never auto-resends 'unknown'.
+ * Selects candidate event_ids first, then tries a session advisory lock per candidate
+ * with guaranteed unlock in finally. Active concurrent senders holding their lock are
+ * never interrupted. Never auto-resends 'unknown'.
  */
 export async function recoverInterruptedSends(
   db: Kysely<PersistenceDatabase>,
@@ -79,8 +89,8 @@ export async function recoverInterruptedSends(
   let recovered = 0;
 
   await db.connection().execute(async (conn) => {
-    const candidates = await sql<{ event_id: string; envelope: ReplyEnvelope }>`
-      SELECT event_id, envelope
+    const candidates = await sql<{ event_id: string }>`
+      SELECT event_id
       FROM persistence_effects
       WHERE kind = 'reply'
         AND envelope->>'state' = 'sending'
@@ -88,15 +98,14 @@ export async function recoverInterruptedSends(
     `.execute(conn);
 
     for (const candidate of candidates.rows) {
-      const lockRes = await sql<{ locked: boolean }>`
-        SELECT pg_try_advisory_lock(hashtextextended(${candidate.event_id}::text, 0)) AS locked
-      `.execute(conn);
-      if (!lockRes.rows[0]?.locked) {
-        // Active concurrent dispatcher still holds the session lock for this send.
-        continue;
-      }
-
+      let lockHeld = false;
       try {
+        const lockRes = await sql<{ locked: boolean }>`
+          SELECT pg_try_advisory_lock(hashtextextended(${candidate.event_id}::text, 0)) AS locked
+        `.execute(conn);
+        lockHeld = lockRes.rows[0]?.locked === true;
+        if (!lockHeld) continue;
+
         const didRecover = await conn.transaction().execute(async (trx) => {
           const fresh = await sql<{ event_id: string; envelope: ReplyEnvelope }>`
             SELECT event_id, envelope
@@ -115,16 +124,20 @@ export async function recoverInterruptedSends(
             source: "reconciliation",
             at,
           });
-          await trx
+          const res = await trx
             .updateTable("persistence_effects")
             .set({ envelope: JSON.stringify(unknownEnvelope) })
             .where("event_id", "=", row.event_id)
-            .execute();
+            .where("kind", "=", "reply")
+            .executeTakeFirst();
+          assertSingleRowUpdated(res?.numUpdatedRows, "recoverInterruptedSends");
           return true;
         });
         if (didRecover) recovered += 1;
       } finally {
-        await sql`SELECT pg_advisory_unlock(hashtextextended(${candidate.event_id}::text, 0))`.execute(conn);
+        if (lockHeld) {
+          await sql`SELECT pg_advisory_unlock(hashtextextended(${candidate.event_id}::text, 0))`.execute(conn);
+        }
       }
     }
   });
@@ -133,9 +146,9 @@ export async function recoverInterruptedSends(
 }
 
 /**
- * Recovers any orphaned 'sending' rows (from crashed processes), then claims 'pending'
- * reply intents using a dedicated connection + session advisory lock + FOR UPDATE SKIP LOCKED.
- * Transitions pending -> sending -> accepted | failed | unknown, never auto-resending unknown.
+ * Recovers any orphaned 'sending' rows, then claims 'pending' reply intents one at a time.
+ * Row-locks ONE candidate FIRST (FOR UPDATE OF e SKIP LOCKED), then acquires the session
+ * advisory lock ONLY for that single row, with guaranteed unlock on all exit paths.
  */
 export async function dispatchPendingReplies(
   db: Kysely<PersistenceDatabase>,
@@ -153,49 +166,58 @@ export async function dispatchPendingReplies(
 
   for (let i = 0; i < maxBatch; i++) {
     const processed = await db.connection().execute(async (conn) => {
-      const claimed = await conn.transaction().execute(async (trx) => {
-        const result = await sql<{
-          event_id: string;
-          envelope: ReplyEnvelope;
-          decision_envelope: Record<string, unknown>;
-          environment: string;
-          inbox_id: string;
-          worker_ref: string;
-        }>`
-          SELECT e.event_id,
-                 e.envelope,
-                 d.envelope AS decision_envelope,
-                 ev.environment,
-                 ev.inbox_id,
-                 ev.worker_ref
-          FROM persistence_effects e
-          JOIN persistence_decisions d ON d.event_id = e.event_id
-          JOIN persistence_events ev ON ev.event_id = e.event_id
-          WHERE e.kind = 'reply'
-            AND e.envelope->>'state' = 'pending'
-            AND pg_try_advisory_lock(hashtextextended(e.event_id::text, 0))
-          ORDER BY e.event_id
-          LIMIT 1
-          FOR UPDATE OF e SKIP LOCKED
-        `.execute(trx);
-
-        const row = result.rows[0];
-        if (!row) return null;
-
-        const at = now().toISOString();
-        const sending = appendHistory(row.envelope, { state: "sending", source: "core", at });
-        await trx
-          .updateTable("persistence_effects")
-          .set({ envelope: JSON.stringify(sending) })
-          .where("event_id", "=", row.event_id)
-          .execute();
-
-        return { ...row, envelope: sending };
-      });
-
-      if (!claimed) return false;
-
+      let lockedEventId: string | null = null;
       try {
+        const claimed = await conn.transaction().execute(async (trx) => {
+          const result = await sql<{
+            event_id: string;
+            envelope: ReplyEnvelope;
+            decision_envelope: Record<string, unknown>;
+            environment: string;
+            inbox_id: string;
+            worker_ref: string;
+          }>`
+            SELECT e.event_id,
+                   e.envelope,
+                   d.envelope AS decision_envelope,
+                   ev.environment,
+                   ev.inbox_id,
+                   ev.worker_ref
+            FROM persistence_effects e
+            JOIN persistence_decisions d ON d.event_id = e.event_id
+            JOIN persistence_events ev ON ev.event_id = e.event_id
+            WHERE e.kind = 'reply'
+              AND e.envelope->>'state' = 'pending'
+            ORDER BY e.event_id
+            LIMIT 1
+            FOR UPDATE OF e SKIP LOCKED
+          `.execute(trx);
+
+          const row = result.rows[0];
+          if (!row) return null;
+
+          // Acquire session advisory lock ONLY for this single row-locked candidate.
+          const lockRes = await sql<{ locked: boolean }>`
+            SELECT pg_try_advisory_lock(hashtextextended(${row.event_id}::text, 0)) AS locked
+          `.execute(trx);
+          if (!lockRes.rows[0]?.locked) return null;
+          lockedEventId = row.event_id;
+
+          const at = now().toISOString();
+          const sending = appendHistory(row.envelope, { state: "sending", source: "core", at });
+          const upd = await trx
+            .updateTable("persistence_effects")
+            .set({ envelope: JSON.stringify(sending) })
+            .where("event_id", "=", row.event_id)
+            .where("kind", "=", "reply")
+            .executeTakeFirst();
+          assertSingleRowUpdated(upd?.numUpdatedRows, "claimPendingToSending");
+
+          return { ...row, envelope: sending };
+        });
+
+        if (!claimed) return false;
+
         report.attempted += 1;
         const text = typeof claimed.decision_envelope.text === "string" ? claimed.decision_envelope.text : "";
         let outcome: OutboundSendResult | null = null;
@@ -234,16 +256,20 @@ export async function dispatchPendingReplies(
           report.failed += 1;
         }
 
-        await conn
+        const fin = await conn
           .updateTable("persistence_effects")
           .set({ envelope: JSON.stringify(nextEnvelope) })
           .where("event_id", "=", claimed.event_id)
-          .execute();
-      } finally {
-        await sql`SELECT pg_advisory_unlock(hashtextextended(${claimed.event_id}::text, 0))`.execute(conn);
-      }
+          .where("kind", "=", "reply")
+          .executeTakeFirst();
+        assertSingleRowUpdated(fin?.numUpdatedRows, "finalizeOutboundSend");
 
-      return true;
+        return true;
+      } finally {
+        if (lockedEventId !== null) {
+          await sql`SELECT pg_advisory_unlock(hashtextextended(${lockedEventId}::text, 0))`.execute(conn);
+        }
+      }
     });
 
     if (!processed) break;
@@ -257,8 +283,8 @@ export async function dispatchPendingReplies(
  * matching outbound reply. Enforces the frozen forward-only delivery contract:
  *   accepted -> sent -> delivered -> read
  * Late 'failed' observations may only transition from 'accepted' or 'sent' and
- * never downgrade 'delivered' or 'read' replies. Duplicate/out-of-order statuses
- * are ignored without mutating state or history.
+ * never downgrade 'delivered' or 'read' replies. Multi-effect safe (scoped to
+ * event_id AND kind = 'reply' with affected-row count validation).
  */
 export async function applyDeliveryStatus(
   db: Kysely<PersistenceDatabase>,
@@ -291,7 +317,6 @@ export async function applyDeliveryStatus(
 
     const at = now().toISOString();
     if (incoming === "failed") {
-      // Frozen forward-only contract: never downgrade delivered or read replies to failed.
       if (current !== "accepted" && current !== "sent") {
         return { matched: true, updated: false };
       }
@@ -299,11 +324,13 @@ export async function applyDeliveryStatus(
         ...appendHistory(row.envelope, { state: "failed", source: "status_webhook", at }),
         error_code: observation.error_code,
       };
-      await trx
+      const res = await trx
         .updateTable("persistence_effects")
         .set({ envelope: JSON.stringify(updatedEnvelope) })
         .where("event_id", "=", row.event_id)
-        .execute();
+        .where("kind", "=", "reply")
+        .executeTakeFirst();
+      assertSingleRowUpdated(res?.numUpdatedRows, "applyDeliveryStatus:failed");
       return { matched: true, updated: true };
     }
 
@@ -318,11 +345,13 @@ export async function applyDeliveryStatus(
       source: "status_webhook",
       at,
     });
-    await trx
+    const res = await trx
       .updateTable("persistence_effects")
       .set({ envelope: JSON.stringify(updatedEnvelope) })
       .where("event_id", "=", row.event_id)
-      .execute();
+      .where("kind", "=", "reply")
+      .executeTakeFirst();
+    assertSingleRowUpdated(res?.numUpdatedRows, "applyDeliveryStatus:advance");
     return { matched: true, updated: true };
   });
 }

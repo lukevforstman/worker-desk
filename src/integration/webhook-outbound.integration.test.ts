@@ -7,7 +7,9 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import { sql } from "kysely";
 import {
+  APP_SECRET,
   config as adapterConfig,
   fixture as metaFixture,
   FIXTURES,
@@ -74,6 +76,8 @@ function probeEnv(): NodeJS.ProcessEnv {
     PROBE_PG_USER: dbConfig.user,
     PROBE_PG_PASSWORD: String(dbConfig.password ?? ""),
     PROBE_PG_DATABASE: dbConfig.database,
+    PROBE_APP_SECRET: APP_SECRET,
+    PROBE_VERIFY_TOKEN: VERIFY_TOKEN,
   };
 }
 
@@ -213,13 +217,54 @@ test("HTTP GET /health and GET /webhook verification challenge enforce verify to
   assert.equal(denied.status, 403);
 });
 
-test("A1 + A7a (process restart before dispatch) + A5d forward-only statuses: duplicate, out-of-order, and late failed never downgrade delivered or read", async () => {
+test("A1 + A7a (intake process killed after receipt, restarted worker dispatches once) + A5d forward-only statuses: duplicate, out-of-order, and late failed never downgrade delivered or read", async () => {
   assert.ok(reader);
-  const res = await postWebhook(metaFixture(FIXTURES.payslip));
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.json, { outcome: "processed" });
 
-  // A7a: dispatch from a separate OS Node process (genuine restart boundary).
+  // Spawn an actual separate OS intake server process, send signed fixture 01, then SIGKILL it.
+  const intakeProc = spawn(process.execPath, [probePath, "serve-webhook"], {
+    env: probeEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const intakeUrl = await new Promise<string>((resolve, reject) => {
+      let out = "";
+      let err = "";
+      const timer = setTimeout(() => reject(new Error(`Intake probe did not listen: ${err}`)), 15000);
+      intakeProc.stdout.on("data", (d) => {
+        out += String(d);
+        const m = out.match(/LISTENING (http:\/\/127\.0\.0\.1:\d+)/);
+        if (m?.[1]) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      });
+      intakeProc.stderr.on("data", (d) => { err += String(d); });
+      intakeProc.on("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Intake probe exited early (${String(code)}): ${err}`));
+      });
+    });
+
+    const rawBody = Buffer.from(JSON.stringify(metaFixture(FIXTURES.payslip)), "utf8");
+    const intakeRes = await fetch(`${intakeUrl}/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-hub-signature-256": sign(rawBody) },
+      body: rawBody,
+    });
+    assert.equal(intakeRes.status, 200);
+    assert.deepEqual(await intakeRes.json(), { outcome: "processed" });
+
+    // Kill the actual intake OS process before any outbound dispatch runs.
+    const killed = new Promise<void>((resolve) => intakeProc.once("exit", () => resolve()));
+    intakeProc.kill("SIGKILL");
+    await killed;
+  } finally {
+    if (intakeProc.exitCode === null && intakeProc.signalCode === null) {
+      intakeProc.kill("SIGKILL");
+    }
+  }
+
+  // A7a: fresh restarted OS process using the same DB dispatches the pending reply exactly once.
   const firstRun = await runProbe("dispatch", "wamid.SYNTH-OUT-0001");
   assert.deepEqual(firstRun, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
 
@@ -331,13 +376,18 @@ test("A7a interruption during sending: active concurrent dispatcher is protected
   );
 });
 
-test("Concurrent active dispatchers race on pending replies with zero double sends", async () => {
-  assert.ok(dbConfig);
-  const poolA = openPersistenceDatabase(dbConfig);
-  const poolB = openPersistenceDatabase(dbConfig);
+test("Concurrent active dispatchers race on multiple pending replies with zero double sends and zero leaked advisory locks", async () => {
+  assert.ok(dbConfig && reader);
+  const poolA = openPersistenceDatabase({ ...dbConfig, max: 2 });
+  const poolB = openPersistenceDatabase({ ...dbConfig, max: 2 });
 
   try {
-    for (const id of ["wamid.SYNTH-IN-RACE-1", "wamid.SYNTH-IN-RACE-2"]) {
+    for (const id of [
+      "wamid.SYNTH-IN-RACE-1",
+      "wamid.SYNTH-IN-RACE-2",
+      "wamid.SYNTH-IN-RACE-3",
+      "wamid.SYNTH-IN-RACE-4",
+    ]) {
       const p = structuredClone(metaFixture(FIXTURES.payslip));
       p.entry[0].changes[0].value.messages[0].id = id;
       assert.equal((await postWebhook(p)).status, 200);
@@ -347,7 +397,10 @@ test("Concurrent active dispatchers race on pending replies with zero double sen
     let seq = 100;
     const slowSender = async (req: OutboundSendRequest) => {
       dispatchedKeys.push(req.idempotency_key);
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 30));
+      if (req.idempotency_key.endsWith("wamid.SYNTH-IN-RACE-4:faq")) {
+        throw new Error("Simulated transient exception on 4th reply");
+      }
       return { ok: true as const, provider_message_id: `wamid.SYNTH-OUT-RACE-${++seq}` };
     };
 
@@ -357,9 +410,16 @@ test("Concurrent active dispatchers race on pending replies with zero double sen
     ]);
 
     assert.equal(repA.recovered + repB.recovered, 0, "Neither concurrent dispatcher may recover the other's live send");
-    assert.equal(repA.accepted + repB.accepted, 2, "Exactly two replies accepted across both dispatchers");
-    assert.equal(dispatchedKeys.length, 2, "Zero double sends");
-    assert.equal(new Set(dispatchedKeys).size, 2, "Each pending reply sent once");
+    assert.equal(repA.accepted + repB.accepted, 3, "Three replies accepted across both dispatchers");
+    assert.equal(repA.unknown + repB.unknown, 1, "Fourth reply transitioned to unknown on exception");
+    assert.equal(dispatchedKeys.length, 4, "Zero double sends");
+    assert.equal(new Set(dispatchedKeys).size, 4, "Each pending reply attempted exactly once");
+
+    // Verify ZERO leaked advisory locks remain in PostgreSQL while pools stay open (connection reuse proof).
+    const locks = await sql<{ held: number }>`
+      SELECT count(*)::int AS held FROM pg_locks WHERE locktype = 'advisory'
+    `.execute(reader);
+    assert.equal(locks.rows[0]?.held, 0, "Expected zero leaked session advisory locks");
   } finally {
     await Promise.all([poolA.destroy(), poolB.destroy()]);
   }
