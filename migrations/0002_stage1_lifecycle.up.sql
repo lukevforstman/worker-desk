@@ -32,6 +32,10 @@ ALTER TABLE persistence_conversations
     ADD COLUMN first_contact_disclosed_at timestamptz NULL,
     ADD COLUMN last_inbound_at timestamptz NULL;
 
+ALTER TABLE persistence_events
+    ADD CONSTRAINT persistence_events_scope_key
+        UNIQUE (event_id, conversation_id, environment, inbox_id, worker_ref);
+
 ALTER TABLE persistence_effects
     DROP CONSTRAINT persistence_effects_pkey,
     ADD CONSTRAINT persistence_effects_pkey PRIMARY KEY (event_id, kind);
@@ -56,17 +60,26 @@ CREATE TABLE persistence_cases (
     updated_at timestamptz NOT NULL,
     CHECK ((state IN ('claimed', 'waiting')) = (assignee IS NOT NULL)),
     CHECK ((state = 'resolved') = (envelope->'outcome' IS NOT NULL AND jsonb_typeof(envelope->'outcome') = 'object')),
+    UNIQUE (case_id, conversation_id, environment, inbox_id, worker_ref),
     FOREIGN KEY (conversation_id, environment, inbox_id, worker_ref)
         REFERENCES persistence_conversations (conversation_id, environment, inbox_id, worker_ref)
 );
 
 CREATE TABLE persistence_case_events (
-    event_id uuid PRIMARY KEY REFERENCES persistence_events (event_id),
-    case_id text NOT NULL REFERENCES persistence_cases (case_id),
+    event_id uuid PRIMARY KEY,
+    case_id text NOT NULL,
+    conversation_id text NOT NULL,
+    environment text NOT NULL,
+    inbox_id text NOT NULL,
+    worker_ref text NOT NULL,
     action_id uuid NOT NULL,
     created_at timestamptz NOT NULL,
     FOREIGN KEY (event_id, action_id)
-        REFERENCES persistence_decisions (event_id, action_id)
+        REFERENCES persistence_decisions (event_id, action_id),
+    FOREIGN KEY (event_id, conversation_id, environment, inbox_id, worker_ref)
+        REFERENCES persistence_events (event_id, conversation_id, environment, inbox_id, worker_ref),
+    FOREIGN KEY (case_id, conversation_id, environment, inbox_id, worker_ref)
+        REFERENCES persistence_cases (case_id, conversation_id, environment, inbox_id, worker_ref)
 );
 
 CREATE INDEX idx_case_events_case
@@ -114,13 +127,27 @@ FROM persistence_effects e
 JOIN persistence_events ev ON ev.event_id = e.event_id
 WHERE e.kind = 'case';
 
-INSERT INTO persistence_case_events (event_id, case_id, action_id, created_at)
+INSERT INTO persistence_case_events (
+    event_id,
+    case_id,
+    conversation_id,
+    environment,
+    inbox_id,
+    worker_ref,
+    action_id,
+    created_at
+)
 SELECT
     e.event_id,
     e.effect_id,
+    ev.conversation_id,
+    ev.environment,
+    ev.inbox_id,
+    ev.worker_ref,
     e.action_id,
     (e.envelope->>'created_at')::timestamptz
 FROM persistence_effects e
+JOIN persistence_events ev ON ev.event_id = e.event_id
 WHERE e.kind = 'case';
 
 CREATE UNIQUE INDEX idx_cases_open_convergence

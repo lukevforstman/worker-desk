@@ -6,7 +6,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { sql } from "kysely";
 import { migrateSlice1, migrateStage1Lifecycle, openPersistenceDatabase } from "./database.ts";
 import { persistInbound } from "./persist.ts";
-import { effectId, fixture, localInbox } from "./slice-1-fixtures.ts";
+import { effectId, fixture, localInbox, secondInbox, stagingInbox } from "./slice-1-fixtures.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", windowsHide: true }).trim();
 const dataPath = "/var/lib/postgresql";
@@ -196,8 +196,26 @@ test("Migration 0002 down fails closed on all 7 non-reconstructible state guards
           updated_at: nowIso,
         }).execute();
         await db!.insertInto("persistence_case_events").values([
-          { event_id: c1.event.event_id, case_id: caseId, action_id: c1.decision.action_id, created_at: nowIso },
-          { event_id: r2.event.event_id, case_id: caseId, action_id: r2.decision.action_id, created_at: nowIso },
+          {
+            event_id: c1.event.event_id,
+            case_id: caseId,
+            conversation_id: c1.event.conversation_id,
+            environment: c1.event.environment,
+            inbox_id: c1.event.inbox_id,
+            worker_ref: c1.event.worker_ref,
+            action_id: c1.decision.action_id,
+            created_at: nowIso,
+          },
+          {
+            event_id: r2.event.event_id,
+            case_id: caseId,
+            conversation_id: r2.event.conversation_id,
+            environment: r2.event.environment,
+            inbox_id: r2.event.inbox_id,
+            worker_ref: r2.event.worker_ref,
+            action_id: r2.decision.action_id,
+            created_at: nowIso,
+          },
         ]).execute();
       },
     },
@@ -295,4 +313,59 @@ test("Migration 0002 down fails closed on all 7 non-reconstructible state guards
     assert.equal(await tableExists("persistence_controls"), true, `${guard.name}: persistence_controls preserved`);
     assert.equal(await tableExists("persistence_audit_log"), true, `${guard.name}: persistence_audit_log preserved`);
   }
+});
+
+test("Migration 0002 rejects persistence_case_events crossing worker, conversation, inbox, or environment boundaries", async () => {
+  assert.ok(db);
+  await resetToSlice1();
+  await db.insertInto("persistence_inboxes").values([secondInbox, stagingInbox]).execute();
+
+  const baseCase = fixture("case", { messageId: "wamid.SYNTH-M2-SCOPE-BASE" });
+  const otherWorker = fixture("reply", { secondWorker: true, messageId: "wamid.SYNTH-M2-SCOPE-WORKER" });
+  const otherInbox = fixture("reply", { inbox: secondInbox, messageId: "wamid.SYNTH-M2-SCOPE-INBOX" });
+  const otherEnv = fixture("case", { inbox: stagingInbox, messageId: "wamid.SYNTH-M2-SCOPE-ENV" });
+
+  await persistInbound(db, baseCase);
+  await persistInbound(db, otherWorker);
+  await persistInbound(db, otherInbox);
+
+  await migrateStage1Lifecycle(db, "up");
+  // Persist cross-environment event after 0002 up so its event_id is not already in persistence_case_events.
+  await persistInbound(db, otherEnv);
+
+  const baseCaseId = effectId(baseCase);
+  const nowIso = "2026-12-10T12:00:00Z";
+  const crossScopeAttempts = [
+    { label: "cross-worker & cross-conversation", ev: otherWorker },
+    { label: "cross-inbox", ev: otherInbox },
+    { label: "cross-environment", ev: otherEnv },
+  ] as const;
+
+  for (const attempt of crossScopeAttempts) {
+    // Using the event's own scope violates the case FK; using the case's scope violates the event FK.
+    for (const scope of [attempt.ev.event, baseCase.event]) {
+      await assert.rejects(
+        db.insertInto("persistence_case_events").values({
+          event_id: attempt.ev.event.event_id,
+          case_id: baseCaseId,
+          conversation_id: scope.conversation_id,
+          environment: scope.environment,
+          inbox_id: scope.inbox_id,
+          worker_ref: scope.worker_ref,
+          action_id: attempt.ev.decision.action_id,
+          created_at: nowIso,
+        }).execute(),
+        (err: unknown) => {
+          const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: string }).code : undefined;
+          assert.equal(code, "23503", `${attempt.label} must fail with PostgreSQL FK violation 23503`);
+          return true;
+        },
+      );
+    }
+  }
+
+  // Only the original backfilled baseCase link exists; zero cross-scope links were inserted.
+  const rows = await db.selectFrom("persistence_case_events").selectAll().execute();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.event_id, baseCase.event.event_id);
 });

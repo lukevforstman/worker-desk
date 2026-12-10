@@ -68,7 +68,7 @@ export interface PersistenceDatabase {
     created_at: Date | string;
     updated_at: Date | string;
   };
-  persistence_case_events: {
+  persistence_case_events: ConversationScope & {
     event_id: string;
     case_id: string;
     action_id: string;

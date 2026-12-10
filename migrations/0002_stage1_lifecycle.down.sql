@@ -55,6 +55,9 @@ DROP TABLE persistence_controls;
 DROP TABLE persistence_case_events;
 DROP TABLE persistence_cases;
 
+ALTER TABLE persistence_events
+    DROP CONSTRAINT persistence_events_scope_key;
+
 ALTER TABLE persistence_effects
     DROP CONSTRAINT persistence_effects_pkey,
     ADD CONSTRAINT persistence_effects_pkey PRIMARY KEY (event_id);
