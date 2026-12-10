@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import {
   config as adapterConfig,
@@ -21,10 +22,13 @@ import { createIntegratedMetaIngress } from "./inbound-pipeline.ts";
 import {
   applyDeliveryStatus,
   dispatchPendingReplies,
+  recoverInterruptedSends,
+  type DispatchReport,
   type OutboundSendRequest,
 } from "./outbound-dispatch.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", windowsHide: true }).trim();
+const probePath = fileURLToPath(new URL("./dispatch-worker-probe.ts", import.meta.url));
 const dataPath = "/var/lib/postgresql";
 const cards = JSON.parse(
   readFileSync(new URL("../../fixtures/faq-cards.json", import.meta.url), "utf8"),
@@ -61,6 +65,37 @@ class WebhookPostgres extends PostgreSqlContainer {
   }
 }
 
+function probeEnv(): NodeJS.ProcessEnv {
+  assert.ok(dbConfig);
+  return {
+    ...process.env,
+    PROBE_PG_HOST: dbConfig.host,
+    PROBE_PG_PORT: String(dbConfig.port),
+    PROBE_PG_USER: dbConfig.user,
+    PROBE_PG_PASSWORD: String(dbConfig.password ?? ""),
+    PROBE_PG_DATABASE: dbConfig.database,
+  };
+}
+
+function runProbe(mode: "dispatch" | "recover-only", providerMsgId?: string): Promise<DispatchReport> {
+  return new Promise((resolve, reject) => {
+    const args = providerMsgId ? [probePath, mode, providerMsgId] : [probePath, mode];
+    const child = spawn(process.execPath, args, { env: probeEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += String(d); });
+    child.stderr.on("data", (d) => { stderr += String(d); });
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      if (code !== 0) {
+        reject(new Error(`Probe ${mode} exited ${String(code)}: ${stderr}`));
+        return;
+      }
+      resolve(JSON.parse(stdout.trim()) as DispatchReport);
+    });
+  });
+}
+
 async function postWebhook(payload: unknown, signatureOverride?: string) {
   const rawBody = Buffer.from(JSON.stringify(payload), "utf8");
   const signature = signatureOverride ?? sign(rawBody);
@@ -73,6 +108,19 @@ async function postWebhook(payload: unknown, signatureOverride?: string) {
     body: rawBody,
   });
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+}
+
+function statusPayload(providerMsgId: string, status: string, errorCode?: number) {
+  const base = structuredClone(metaFixture(FIXTURES.sent));
+  const st = base.entry[0].changes[0].value.statuses[0];
+  st.id = providerMsgId;
+  st.status = status;
+  if (errorCode !== undefined) {
+    st.errors = [{ code: errorCode, title: "Synthetic delivery failure" }];
+  } else {
+    delete st.errors;
+  }
+  return base;
 }
 
 before(async () => {
@@ -100,7 +148,7 @@ before(async () => {
     user: container.getUsername(),
     password: container.getPassword(),
     database: container.getDatabase(),
-    max: 2,
+    max: 4,
     connectionTimeoutMillis: 5000,
     statement_timeout: 15000,
   };
@@ -165,68 +213,161 @@ test("HTTP GET /health and GET /webhook verification challenge enforce verify to
   assert.equal(denied.status, 403);
 });
 
-test("A1 + A7a + A5d: HTTP POST /webhook -> PG restart survival -> outbound dispatch -> sent/delivered status webhooks", async () => {
-  assert.ok(dbConfig && reader);
+test("A1 + A7a (process restart before dispatch) + A5d forward-only statuses: duplicate, out-of-order, and late failed never downgrade delivered or read", async () => {
+  assert.ok(reader);
   const res = await postWebhook(metaFixture(FIXTURES.payslip));
   assert.equal(res.status, 200);
   assert.deepEqual(res.json, { outcome: "processed" });
 
-  // A7a: reopen a brand-new DB pool (simulated restart between receipt and dispatch).
-  const restartedPool = openPersistenceDatabase(dbConfig);
-  try {
-    const sentRequests: OutboundSendRequest[] = [];
-    const dispatch1 = await dispatchPendingReplies(
-      restartedPool,
-      async (req) => {
-        sentRequests.push(req);
-        return { ok: true, provider_message_id: "wamid.SYNTH-OUT-0001" };
-      },
-      { now: fixedNow },
-    );
-    assert.deepEqual(dispatch1, { attempted: 1, accepted: 1, failed: 0, unknown: 0 });
-    assert.equal(sentRequests.length, 1);
-    assert.ok(sentRequests[0]!.text.includes("worker portal"));
+  // A7a: dispatch from a separate OS Node process (genuine restart boundary).
+  const firstRun = await runProbe("dispatch", "wamid.SYNTH-OUT-0001");
+  assert.deepEqual(firstRun, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
 
-    // Second dispatch run must send nothing (idempotent, no double send).
-    const dispatch2 = await dispatchPendingReplies(restartedPool, async () => {
-      assert.fail("Accepted reply must not be dispatched twice");
-    });
-    assert.deepEqual(dispatch2, { attempted: 0, accepted: 0, failed: 0, unknown: 0 });
-  } finally {
-    await restartedPool.destroy();
-  }
+  // Second separate OS process finds zero pending replies (no double send).
+  const secondRun = await runProbe("dispatch", "wamid.SYNTH-OUT-0001");
+  assert.deepEqual(secondRun, { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 });
 
-  // A5d: deliver 'sent' then 'delivered' status webhooks over HTTP, then an out-of-order 'sent'.
-  const sentRes = await postWebhook(metaFixture(FIXTURES.sent));
-  assert.equal(sentRes.status, 200);
-  const deliveredRes = await postWebhook(metaFixture(FIXTURES.delivered));
-  assert.equal(deliveredRes.status, 200);
-  const regressiveSent = await postWebhook(metaFixture(FIXTURES.sent));
-  assert.equal(regressiveSent.status, 200);
+  // Forward progression + duplicate + out-of-order + late failed after delivered & after read.
+  assert.equal((await postWebhook(metaFixture(FIXTURES.sent))).status, 200);
+  assert.equal((await postWebhook(metaFixture(FIXTURES.sent))).status, 200); // duplicate sent
+  assert.equal((await postWebhook(metaFixture(FIXTURES.delivered))).status, 200);
+  assert.equal((await postWebhook(metaFixture(FIXTURES.delivered))).status, 200); // duplicate delivered
+  assert.equal((await postWebhook(metaFixture(FIXTURES.sent))).status, 200); // out-of-order sent after delivered
+  assert.equal((await postWebhook(statusPayload("wamid.SYNTH-OUT-0001", "failed", 131047))).status, 200); // late failed after delivered
 
-  const [effectRow] = await reader
-    .selectFrom("persistence_effects")
-    .selectAll()
-    .where("kind", "=", "reply")
-    .execute();
-  assert.ok(effectRow);
-  const env = effectRow.envelope as {
-    state: string;
-    provider_message_id: string;
-    history: Array<{ state: string; source: string }>;
+  const getReply = async () => {
+    const rows = await reader!.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
+    const row = rows.find((r) => (r.envelope as Record<string, unknown>).provider_message_id === "wamid.SYNTH-OUT-0001");
+    assert.ok(row);
+    return row.envelope as { state: string; error_code?: number | null; history: Array<{ state: string }> };
   };
-  assert.equal(env.provider_message_id, "wamid.SYNTH-OUT-0001");
-  assert.equal(env.state, "delivered");
+
+  const afterDelivered = await getReply();
+  assert.equal(afterDelivered.state, "delivered", "Late failed must never downgrade delivered");
+  assert.equal(afterDelivered.error_code ?? null, null);
   assert.deepEqual(
-    env.history.map((h) => h.state),
+    afterDelivered.history.map((h) => h.state),
     ["pending", "sending", "accepted", "sent", "delivered"],
+  );
+
+  // Advance to read, then verify duplicate read, out-of-order delivered, and late failed cannot downgrade read.
+  assert.equal((await postWebhook(statusPayload("wamid.SYNTH-OUT-0001", "read"))).status, 200);
+  assert.equal((await postWebhook(statusPayload("wamid.SYNTH-OUT-0001", "read"))).status, 200);
+  assert.equal((await postWebhook(statusPayload("wamid.SYNTH-OUT-0001", "delivered"))).status, 200);
+  assert.equal((await postWebhook(statusPayload("wamid.SYNTH-OUT-0001", "failed", 131047))).status, 200);
+
+  const afterRead = await getReply();
+  assert.equal(afterRead.state, "read", "Late failed must never downgrade read");
+  assert.equal(afterRead.error_code ?? null, null);
+  assert.deepEqual(
+    afterRead.history.map((h) => h.state),
+    ["pending", "sending", "accepted", "sent", "delivered", "read"],
   );
 });
 
-test("A7b + A7c: send timeout becomes unknown (never auto-resent) and failed webhook transitions reply to failed", async () => {
+test("A7a interruption during sending: active concurrent dispatcher is protected, killed sender recovers to unknown with zero auto-resend", async () => {
+  assert.ok(writer && reader);
+  const payload = structuredClone(metaFixture(FIXTURES.payslip));
+  payload.entry[0].changes[0].value.messages[0].id = "wamid.SYNTH-IN-KILL-SEND-1";
+  assert.equal((await postWebhook(payload)).status, 200);
+
+  // Spawn separate OS process that commits 'sending' and hangs while holding its PG advisory lock.
+  const child = spawn(process.execPath, [probePath, "hang-sending", "wamid.SYNTH-OUT-KILLED"], {
+    env: probeEnv(),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let out = "";
+      let err = "";
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for SENDING_STARTED: ${err}`)), 15000);
+      child.stdout.on("data", (d) => {
+        out += String(d);
+        if (out.includes("SENDING_STARTED")) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.stderr.on("data", (d) => { err += String(d); });
+      child.on("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`hang-sending exited early (${String(code)}): ${err}`));
+      });
+    });
+
+    // While child is actively sending, concurrent recovery MUST NOT touch or clobber its 'sending' row.
+    const whileAlive = await recoverInterruptedSends(writer, { now: fixedNow });
+    assert.equal(whileAlive, 0, "Active concurrent sender must be protected from recovery");
+
+    // Terminate the sending OS process abruptly and wait for OS exit.
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill("SIGKILL");
+    await exited;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
+  }
+
+  // Fresh restarted OS process recovers the orphaned 'sending' row to 'unknown' without resending.
+  const recoveryReport = await runProbe("recover-only");
+  assert.deepEqual(recoveryReport, { recovered: 1, attempted: 0, accepted: 0, failed: 0, unknown: 0 });
+
+  // Second restarted process confirms zero further recovery and zero auto-resend.
+  const repeatRecovery = await runProbe("recover-only");
+  assert.deepEqual(repeatRecovery, { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 });
+
+  const rows = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
+  const row = rows.find(
+    (r) => (r.envelope as Record<string, unknown>).idempotency_key === `local:${PHONE_NUMBER_ID}:wamid.SYNTH-IN-KILL-SEND-1:faq`,
+  );
+  assert.ok(row);
+  const env = row.envelope as { state: string; history: Array<{ state: string; source: string }> };
+  assert.equal(env.state, "unknown");
+  assert.deepEqual(
+    env.history.map((h) => `${h.state}:${h.source}`),
+    ["pending:core", "sending:core", "unknown:reconciliation"],
+  );
+});
+
+test("Concurrent active dispatchers race on pending replies with zero double sends", async () => {
+  assert.ok(dbConfig);
+  const poolA = openPersistenceDatabase(dbConfig);
+  const poolB = openPersistenceDatabase(dbConfig);
+
+  try {
+    for (const id of ["wamid.SYNTH-IN-RACE-1", "wamid.SYNTH-IN-RACE-2"]) {
+      const p = structuredClone(metaFixture(FIXTURES.payslip));
+      p.entry[0].changes[0].value.messages[0].id = id;
+      assert.equal((await postWebhook(p)).status, 200);
+    }
+
+    const dispatchedKeys: string[] = [];
+    let seq = 100;
+    const slowSender = async (req: OutboundSendRequest) => {
+      dispatchedKeys.push(req.idempotency_key);
+      await new Promise((r) => setTimeout(r, 40));
+      return { ok: true as const, provider_message_id: `wamid.SYNTH-OUT-RACE-${++seq}` };
+    };
+
+    const [repA, repB] = await Promise.all([
+      dispatchPendingReplies(poolA, slowSender, { now: fixedNow }),
+      dispatchPendingReplies(poolB, slowSender, { now: fixedNow }),
+    ]);
+
+    assert.equal(repA.recovered + repB.recovered, 0, "Neither concurrent dispatcher may recover the other's live send");
+    assert.equal(repA.accepted + repB.accepted, 2, "Exactly two replies accepted across both dispatchers");
+    assert.equal(dispatchedKeys.length, 2, "Zero double sends");
+    assert.equal(new Set(dispatchedKeys).size, 2, "Each pending reply sent once");
+  } finally {
+    await Promise.all([poolA.destroy(), poolB.destroy()]);
+  }
+});
+
+test("A7b (partial) + A7c (partial): send timeout becomes unknown (no auto-resend) and accepted -> failed status transitions to failed", async () => {
   assert.ok(writer && reader);
 
-  // Queue a second synthetic payslip FAQ for timeout (A7b)
   const timeoutPayload = structuredClone(metaFixture(FIXTURES.payslip));
   timeoutPayload.entry[0].changes[0].value.messages[0].id = "wamid.SYNTH-IN-TIMEOUT-1";
   assert.equal((await postWebhook(timeoutPayload)).status, 200);
@@ -238,15 +379,13 @@ test("A7b + A7c: send timeout becomes unknown (never auto-resent) and failed web
     },
     { now: fixedNow },
   );
-  assert.deepEqual(timeoutReport, { attempted: 1, accepted: 0, failed: 0, unknown: 1 });
+  assert.deepEqual(timeoutReport, { recovered: 0, attempted: 1, accepted: 0, failed: 0, unknown: 1 });
 
-  // Verify unknown reply is NEVER auto-resent on subsequent dispatch runs.
   const retryUnknown = await dispatchPendingReplies(writer, async () => {
     assert.fail("Unknown reply must never auto-resend");
   });
-  assert.deepEqual(retryUnknown, { attempted: 0, accepted: 0, failed: 0, unknown: 0 });
+  assert.deepEqual(retryUnknown, { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 });
 
-  // Queue a third synthetic payslip FAQ for accepted -> failed status webhook (A7c)
   const failPayload = structuredClone(metaFixture(FIXTURES.payslip));
   failPayload.entry[0].changes[0].value.messages[0].id = "wamid.SYNTH-IN-FAIL-1";
   assert.equal((await postWebhook(failPayload)).status, 200);
@@ -256,10 +395,9 @@ test("A7b + A7c: send timeout becomes unknown (never auto-resent) and failed web
     async () => ({ ok: true, provider_message_id: "wamid.SYNTH-OUT-0002" }),
     { now: fixedNow },
   );
-  assert.deepEqual(acceptReport, { attempted: 1, accepted: 1, failed: 0, unknown: 0 });
+  assert.deepEqual(acceptReport, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
 
-  const failStatusRes = await postWebhook(metaFixture(FIXTURES.failed));
-  assert.equal(failStatusRes.status, 200);
+  assert.equal((await postWebhook(metaFixture(FIXTURES.failed))).status, 200);
 
   const rows = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
   const failedRow = rows.find((r) => (r.envelope as Record<string, unknown>).provider_message_id === "wamid.SYNTH-OUT-0002");
@@ -269,21 +407,15 @@ test("A7b + A7c: send timeout becomes unknown (never auto-resent) and failed web
   assert.equal(failedEnv.error_code, 131047);
 });
 
-test("A8c + full HTTP worker journey: bad signature returns 401, pay dispute + safety + replay commit cleanly over HTTP", async () => {
+test("A8c + HTTP worker journey: bad signature returns 401, pay dispute + safety + replay commit cleanly over HTTP", async () => {
   assert.ok(reader);
   const bad = await postWebhook(metaFixture(FIXTURES.missingHours), "sha256=" + "0".repeat(64));
   assert.equal(bad.status, 401);
   assert.deepEqual(bad.json, { outcome: "invalid_signature" });
 
-  // Pay dispute (SUP-02 restricted) + replay
-  const dispute1 = await postWebhook(metaFixture(FIXTURES.missingHours));
-  assert.equal(dispute1.status, 200);
-  const dispute2 = await postWebhook(metaFixture(FIXTURES.missingHours));
-  assert.equal(dispute2.status, 200);
-
-  // Urgent safety (SUP-12)
-  const safety = await postWebhook(metaFixture(FIXTURES.safety));
-  assert.equal(safety.status, 200);
+  assert.equal((await postWebhook(metaFixture(FIXTURES.missingHours))).status, 200);
+  assert.equal((await postWebhook(metaFixture(FIXTURES.missingHours))).status, 200);
+  assert.equal((await postWebhook(metaFixture(FIXTURES.safety))).status, 200);
 
   const caseRows = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "case").execute();
   assert.equal(caseRows.length, 2, "Expected exactly 1 payroll case + 1 safety case (replay created 0 duplicates)");

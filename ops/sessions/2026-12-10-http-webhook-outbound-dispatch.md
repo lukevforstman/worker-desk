@@ -1,14 +1,18 @@
 # Session receipt · HTTP webhook server & PostgreSQL outbound reply dispatch
 
-- **Ticket / agent / time:** Full-system completion slice 1 (`http-webhook` + `outbound-dispatch`) / Antigravity / 2026-12-10 07:47 CET (`Europe/Amsterdam`).
+- **Ticket / agent / time:** Full-system completion slice 1 (`http-webhook` + `outbound-dispatch`) / Antigravity / 2026-12-10 08:00 CET (`Europe/Amsterdam`).
 - **Repository + branch + base SHA:** `lukevforstman/worker-desk`, branch `feat/http-webhook-outbound-dispatch`, base `main` `9d8f75477b0d98fdbc96dac432c49cbb013f12a3`.
-- **Approved scope:** Owned `src/integration/` files + this receipt only. Zero changes to `package.json`, `contracts/`, `migrations/`, `src/adapter/meta/`, `src/core/`, or `STATE.md`.
+- **Approved scope:** Owned `src/integration/` files + session receipts only. Zero changes to `package.json`, `contracts/`, `migrations/`, `src/adapter/meta/`, `src/core/`, or `STATE.md`.
 
-## Change plan followed
-- **CREATE** `src/integration/outbound-dispatch.ts` — `dispatchPendingReplies` (`FOR UPDATE SKIP LOCKED`, `pending -> sending -> accepted | failed | unknown`, never auto-resends `unknown` or revives `suppressed`) and `applyDeliveryStatus` (scoped `status_webhook` forward-only transitions `accepted -> sent -> delivered -> read` or `failed` with `error_code`).
-- **CREATE** `src/integration/http-webhook.ts` — `createWebhookHttpServer` (`GET /health`, `GET /webhook` constant-time `hub.verify_token` challenge, bounded raw-body `POST /webhook` rejecting repeated signatures and delegating directly to `createIntegratedMetaIngress`).
-- **CREATE** `src/integration/webhook-outbound.integration.test.ts` — disposable PostgreSQL (`postgres:18.7-alpine`, loopback `127.0.0.1` + `tmpfs`) + local `127.0.0.1:0` HTTP server integration suite proving `GET /webhook`, `A1`, `A5d`, `A7a` (restart survival), `A7b` (timeout -> `unknown`, never auto-resent), `A7c` (failed webhook -> `failed` with `error_code`), `A8c` (bad signature -> `401`), and HTTP pay-dispute/safety/replay flows.
-- **CREATE** `ops/sessions/2026-12-10-http-webhook-outbound-dispatch.md` (this receipt).
+## Initial slice + Review R1 corrections (from `7d31b4d`)
+1. **Safe recovery for interrupted `sending` operations + concurrent dispatcher protection:** `outbound-dispatch.ts` holds a PostgreSQL session advisory lock (`pg_try_advisory_lock(hashtextextended(event_id::text, 0))`) on a dedicated connection (`db.connection()`) across `pending -> sending -> accepted|failed|unknown`. `recoverInterruptedSends` only transitions orphaned `sending` rows whose session lock can be acquired (process died/terminated) to `unknown` (`source: "reconciliation"`), never clobbering active concurrent senders and never auto-resending `unknown`.
+2. **Strict forward-only delivery state contract (`states.md §4`):** `applyDeliveryStatus` only permits `failed` transitions from `accepted` or `sent`; late `failed` observations never downgrade `delivered` or `read` replies. Duplicate and out-of-order statuses are ignored without mutating state or history.
+3. **Genuine OS process termination & restart testing (`A7a`):** `dispatch-worker-probe.ts` runs in separate Node OS child processes to prove both restart-before-dispatch (`pending -> accepted` across process boundary) and `SIGKILL` interruption during `sending` (protected while alive; recovered to `unknown:reconciliation` by a fresh OS process after kill with zero auto-resend).
+4. **Regression tests added:** Concurrent active dispatchers racing on pending replies (zero double sends), duplicate/out-of-order statuses, and late `failed` after `delivered` and `read`.
+5. **Acceptance coverage status:**
+   - **A1 (established chat), A5d, A7a, A8c:** **PASS** (backend/HTTP + disposable PG).
+   - **A7b (timeout / interrupted send → `unknown`, no auto-resend):** **PARTIAL** — state transition, crash recovery, and no-auto-resend are verified; operator reconciliation view/action remains unimplemented.
+   - **A7c (`accepted`/`sent` → `failed` with `error_code`):** **PARTIAL** — webhook state transition is verified; authorized manual retry creating a new reply with `retry_of` remains unimplemented.
 
 ## Commands run + real results (`VERIFIED`, Node `v24.11.1`, Docker `29.10.1` `desktop-linux`)
 
@@ -16,7 +20,7 @@
 | --- | --- |
 | `git diff --check` | **PASS** |
 | `npm run check` (`tsc --noEmit`) | **PASS** (0 errors) |
-| `node --test --test-reporter=tap src/integration/webhook-outbound.integration.test.ts` | **PASS 4/4** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
+| `node --test --test-reporter=tap src/integration/webhook-outbound.integration.test.ts` | **PASS 6/6** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
 | `node --test --test-reporter=tap src/integration/inbound-pipeline.integration.test.ts` | **PASS 6/6** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
 | `npm test` | **PASS 21/21** (0 fail, 0 skipped, 0 todo) |
 | `npm run test:baseline` | **PASS 15/15** (0 fail, 0 skipped, 0 todo) |
@@ -25,4 +29,4 @@
 | `node --test --test-reporter=tap "src/adapter/meta/**/*.test.ts"` | **PASS 31/31** (0 fail, 0 skipped, 0 todo) |
 | `npm run test:integration` | **PASS 29/29** (0 fail, 0 skipped, 0 todo; disposable PG removed) |
 
-- **Next owner + next smallest step:** ENG-04 independent review of `feat/http-webhook-outbound-dispatch`; ENG-00 to register `webhook-outbound.integration.test.ts` in CI; next engineering slice is Case Lifecycle + Takeover/Handback (`A2`/`A4a–d`/`A7d`/`A10`) + Staff HTTP API.
+- **Next owner + next smallest step:** ENG-04 independent re-review of `feat/http-webhook-outbound-dispatch`; ENG-00 to register the 6 `webhook-outbound.integration.test.ts` tests in CI; Luke to review `ops/sessions/2026-12-10-migration-0002-design.md` before authorizing `migrations/0002_*`.

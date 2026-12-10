@@ -1,8 +1,12 @@
 // Durable outbound reply dispatcher and delivery status tracker on PostgreSQL.
 // Implements the frozen reply outbox lifecycle (states.md §4):
 //   pending -> sending -> accepted | failed | unknown
-//   accepted -> sent -> delivered -> read (forward-only via status webhooks) or failed
-// Never auto-resends 'unknown' or revives 'suppressed' replies.
+//   accepted -> sent -> delivered -> read (strictly forward-only via status webhooks)
+//   accepted | sent -> failed (late failed never downgrades delivered or read)
+// Uses PostgreSQL session advisory locks (pg_try_advisory_lock) held on a dedicated
+// connection during active sends so concurrent dispatchers never clobber in-flight work,
+// while crashed/killed senders release their lock automatically and are safely recovered
+// to 'unknown' (reconciliation) without automatic resend.
 import { sql, type Kysely } from "kysely";
 import type { DeliveryObservation } from "../adapter/meta/normalize.ts";
 import type { PersistenceDatabase } from "../core/persistence/database.ts";
@@ -25,6 +29,7 @@ export type OutboundSendResult =
 export type OutboundSender = (request: OutboundSendRequest) => Promise<OutboundSendResult>;
 
 export interface DispatchReport {
+  recovered: number;
   attempted: number;
   accepted: number;
   failed: number;
@@ -61,104 +66,187 @@ function appendHistory(envelope: ReplyEnvelope, entry: ReplyHistoryEntry): Reply
 }
 
 /**
- * Claims pending reply intents from PostgreSQL using FOR UPDATE SKIP LOCKED,
- * moves each to 'sending', invokes the injected OutboundSender, and persists
- * 'accepted', 'failed', or 'unknown' (on timeout/exception, never auto-resent).
+ * Recovers orphaned 'sending' replies left behind by a crashed/terminated dispatcher.
+ * Only rows whose PostgreSQL session advisory lock can be acquired are transitioned to
+ * 'unknown' (source: 'reconciliation'); active in-flight dispatchers holding their lock
+ * are never interrupted. Never auto-resends 'unknown'.
+ */
+export async function recoverInterruptedSends(
+  db: Kysely<PersistenceDatabase>,
+  options: { now?: () => Date } = {},
+): Promise<number> {
+  const now = options.now ?? (() => new Date());
+  let recovered = 0;
+
+  await db.connection().execute(async (conn) => {
+    const candidates = await sql<{ event_id: string; envelope: ReplyEnvelope }>`
+      SELECT event_id, envelope
+      FROM persistence_effects
+      WHERE kind = 'reply'
+        AND envelope->>'state' = 'sending'
+      ORDER BY event_id
+    `.execute(conn);
+
+    for (const candidate of candidates.rows) {
+      const lockRes = await sql<{ locked: boolean }>`
+        SELECT pg_try_advisory_lock(hashtextextended(${candidate.event_id}::text, 0)) AS locked
+      `.execute(conn);
+      if (!lockRes.rows[0]?.locked) {
+        // Active concurrent dispatcher still holds the session lock for this send.
+        continue;
+      }
+
+      try {
+        const didRecover = await conn.transaction().execute(async (trx) => {
+          const fresh = await sql<{ event_id: string; envelope: ReplyEnvelope }>`
+            SELECT event_id, envelope
+            FROM persistence_effects
+            WHERE event_id = ${candidate.event_id}::uuid
+              AND kind = 'reply'
+              AND envelope->>'state' = 'sending'
+            FOR UPDATE
+          `.execute(trx);
+          const row = fresh.rows[0];
+          if (!row) return false;
+
+          const at = now().toISOString();
+          const unknownEnvelope = appendHistory(row.envelope, {
+            state: "unknown",
+            source: "reconciliation",
+            at,
+          });
+          await trx
+            .updateTable("persistence_effects")
+            .set({ envelope: JSON.stringify(unknownEnvelope) })
+            .where("event_id", "=", row.event_id)
+            .execute();
+          return true;
+        });
+        if (didRecover) recovered += 1;
+      } finally {
+        await sql`SELECT pg_advisory_unlock(hashtextextended(${candidate.event_id}::text, 0))`.execute(conn);
+      }
+    }
+  });
+
+  return recovered;
+}
+
+/**
+ * Recovers any orphaned 'sending' rows (from crashed processes), then claims 'pending'
+ * reply intents using a dedicated connection + session advisory lock + FOR UPDATE SKIP LOCKED.
+ * Transitions pending -> sending -> accepted | failed | unknown, never auto-resending unknown.
  */
 export async function dispatchPendingReplies(
   db: Kysely<PersistenceDatabase>,
   sender: OutboundSender,
-  options: { now?: () => Date; maxBatch?: number } = {},
+  options: { now?: () => Date; maxBatch?: number; recoverInterrupted?: boolean } = {},
 ): Promise<DispatchReport> {
   const now = options.now ?? (() => new Date());
   const maxBatch = options.maxBatch ?? 20;
-  const report: DispatchReport = { attempted: 0, accepted: 0, failed: 0, unknown: 0 };
+  const shouldRecover = options.recoverInterrupted ?? true;
+  const report: DispatchReport = { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 };
+
+  if (shouldRecover) {
+    report.recovered = await recoverInterruptedSends(db, { now });
+  }
 
   for (let i = 0; i < maxBatch; i++) {
-    const claimed = await db.transaction().execute(async (trx) => {
-      const result = await sql<{
-        event_id: string;
-        envelope: ReplyEnvelope;
-        decision_envelope: Record<string, unknown>;
-        environment: string;
-        inbox_id: string;
-        worker_ref: string;
-      }>`
-        SELECT e.event_id,
-               e.envelope,
-               d.envelope AS decision_envelope,
-               ev.environment,
-               ev.inbox_id,
-               ev.worker_ref
-        FROM persistence_effects e
-        JOIN persistence_decisions d ON d.event_id = e.event_id
-        JOIN persistence_events ev ON ev.event_id = e.event_id
-        WHERE e.kind = 'reply'
-          AND e.envelope->>'state' = 'pending'
-        ORDER BY e.event_id
-        LIMIT 1
-        FOR UPDATE OF e SKIP LOCKED
-      `.execute(trx);
+    const processed = await db.connection().execute(async (conn) => {
+      const claimed = await conn.transaction().execute(async (trx) => {
+        const result = await sql<{
+          event_id: string;
+          envelope: ReplyEnvelope;
+          decision_envelope: Record<string, unknown>;
+          environment: string;
+          inbox_id: string;
+          worker_ref: string;
+        }>`
+          SELECT e.event_id,
+                 e.envelope,
+                 d.envelope AS decision_envelope,
+                 ev.environment,
+                 ev.inbox_id,
+                 ev.worker_ref
+          FROM persistence_effects e
+          JOIN persistence_decisions d ON d.event_id = e.event_id
+          JOIN persistence_events ev ON ev.event_id = e.event_id
+          WHERE e.kind = 'reply'
+            AND e.envelope->>'state' = 'pending'
+            AND pg_try_advisory_lock(hashtextextended(e.event_id::text, 0))
+          ORDER BY e.event_id
+          LIMIT 1
+          FOR UPDATE OF e SKIP LOCKED
+        `.execute(trx);
 
-      const row = result.rows[0];
-      if (!row) return null;
+        const row = result.rows[0];
+        if (!row) return null;
 
-      const at = now().toISOString();
-      const sending = appendHistory(row.envelope, { state: "sending", source: "core", at });
-      await trx
-        .updateTable("persistence_effects")
-        .set({ envelope: JSON.stringify(sending) })
-        .where("event_id", "=", row.event_id)
-        .execute();
+        const at = now().toISOString();
+        const sending = appendHistory(row.envelope, { state: "sending", source: "core", at });
+        await trx
+          .updateTable("persistence_effects")
+          .set({ envelope: JSON.stringify(sending) })
+          .where("event_id", "=", row.event_id)
+          .execute();
 
-      return { ...row, envelope: sending };
+        return { ...row, envelope: sending };
+      });
+
+      if (!claimed) return false;
+
+      try {
+        report.attempted += 1;
+        const text = typeof claimed.decision_envelope.text === "string" ? claimed.decision_envelope.text : "";
+        let outcome: OutboundSendResult | null = null;
+        try {
+          outcome = await sender({
+            reply_id: claimed.envelope.reply_id,
+            idempotency_key: claimed.envelope.idempotency_key,
+            conversation_id: claimed.envelope.conversation_id,
+            environment: claimed.environment,
+            inbox_id: claimed.inbox_id,
+            worker_ref: claimed.worker_ref,
+            kind: claimed.envelope.kind,
+            text,
+          });
+        } catch {
+          outcome = null;
+        }
+
+        const at = now().toISOString();
+        let nextEnvelope: ReplyEnvelope;
+        if (outcome === null) {
+          nextEnvelope = appendHistory(claimed.envelope, { state: "unknown", source: "core", at });
+          report.unknown += 1;
+        } else if (outcome.ok && outcome.provider_message_id.startsWith("wamid.")) {
+          nextEnvelope = {
+            ...appendHistory(claimed.envelope, { state: "accepted", source: "provider_response", at }),
+            provider_message_id: outcome.provider_message_id,
+          };
+          report.accepted += 1;
+        } else {
+          const errorCode = outcome.ok ? 0 : outcome.error_code;
+          nextEnvelope = {
+            ...appendHistory(claimed.envelope, { state: "failed", source: "provider_response", at }),
+            error_code: errorCode,
+          };
+          report.failed += 1;
+        }
+
+        await conn
+          .updateTable("persistence_effects")
+          .set({ envelope: JSON.stringify(nextEnvelope) })
+          .where("event_id", "=", claimed.event_id)
+          .execute();
+      } finally {
+        await sql`SELECT pg_advisory_unlock(hashtextextended(${claimed.event_id}::text, 0))`.execute(conn);
+      }
+
+      return true;
     });
 
-    if (!claimed) break;
-    report.attempted += 1;
-
-    const text = typeof claimed.decision_envelope.text === "string" ? claimed.decision_envelope.text : "";
-    let outcome: OutboundSendResult | null = null;
-    try {
-      outcome = await sender({
-        reply_id: claimed.envelope.reply_id,
-        idempotency_key: claimed.envelope.idempotency_key,
-        conversation_id: claimed.envelope.conversation_id,
-        environment: claimed.environment,
-        inbox_id: claimed.inbox_id,
-        worker_ref: claimed.worker_ref,
-        kind: claimed.envelope.kind,
-        text,
-      });
-    } catch {
-      outcome = null;
-    }
-
-    const at = now().toISOString();
-    let nextEnvelope: ReplyEnvelope;
-    if (outcome === null) {
-      nextEnvelope = appendHistory(claimed.envelope, { state: "unknown", source: "core", at });
-      report.unknown += 1;
-    } else if (outcome.ok && outcome.provider_message_id.startsWith("wamid.")) {
-      nextEnvelope = {
-        ...appendHistory(claimed.envelope, { state: "accepted", source: "provider_response", at }),
-        provider_message_id: outcome.provider_message_id,
-      };
-      report.accepted += 1;
-    } else {
-      const errorCode = outcome.ok ? 0 : outcome.error_code;
-      nextEnvelope = {
-        ...appendHistory(claimed.envelope, { state: "failed", source: "provider_response", at }),
-        error_code: errorCode,
-      };
-      report.failed += 1;
-    }
-
-    await db
-      .updateTable("persistence_effects")
-      .set({ envelope: JSON.stringify(nextEnvelope) })
-      .where("event_id", "=", claimed.event_id)
-      .execute();
+    if (!processed) break;
   }
 
   return report;
@@ -166,8 +254,11 @@ export async function dispatchPendingReplies(
 
 /**
  * Applies a scoped delivery status observation from Meta status webhooks to the
- * matching outbound reply. Advances delivery states forward-only and ignores
- * unmatched or out-of-order observations without creating work.
+ * matching outbound reply. Enforces the frozen forward-only delivery contract:
+ *   accepted -> sent -> delivered -> read
+ * Late 'failed' observations may only transition from 'accepted' or 'sent' and
+ * never downgrade 'delivered' or 'read' replies. Duplicate/out-of-order statuses
+ * are ignored without mutating state or history.
  */
 export async function applyDeliveryStatus(
   db: Kysely<PersistenceDatabase>,
@@ -200,6 +291,10 @@ export async function applyDeliveryStatus(
 
     const at = now().toISOString();
     if (incoming === "failed") {
+      // Frozen forward-only contract: never downgrade delivered or read replies to failed.
+      if (current !== "accepted" && current !== "sent") {
+        return { matched: true, updated: false };
+      }
       const updatedEnvelope: ReplyEnvelope = {
         ...appendHistory(row.envelope, { state: "failed", source: "status_webhook", at }),
         error_code: observation.error_code,
