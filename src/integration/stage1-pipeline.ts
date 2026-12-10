@@ -208,6 +208,104 @@ async function persistStage1FaqAtomic(
   });
 }
 
+/**
+ * Resolves any previously committed inbound event by dedupe_key BEFORE applying current
+ * routing context or automation_state. Guarantees historical replays across automation
+ * transitions (e.g., FAQ replay after human takeover, case replay after handback, or
+ * replay after restart) return exact original stored IDs with zero new rows and no
+ * last_inbound_at advancement.
+ */
+async function resolveHistoricalReplay(
+  db: Kysely<PersistenceDatabase>,
+  event: InboundEvent,
+): Promise<{ receipt: DurableReceipt; full?: MultiEffectReceipt } | null> {
+  const existingEvent = await db
+    .selectFrom("persistence_events")
+    .selectAll()
+    .where("dedupe_key", "=", event.dedupe_key)
+    .executeTakeFirst();
+  if (!existingEvent) return null;
+
+  if (
+    existingEvent.environment !== event.environment ||
+    existingEvent.inbox_id !== event.inbox_id ||
+    existingEvent.worker_ref !== event.worker_ref ||
+    existingEvent.conversation_id !== event.conversation_id
+  ) {
+    throw new PersistenceRejected("scope");
+  }
+
+  const origDecision = await db
+    .selectFrom("persistence_decisions")
+    .select(["action_id"])
+    .where("event_id", "=", existingEvent.event_id)
+    .executeTakeFirstOrThrow();
+
+  const caseLink = await db
+    .selectFrom("persistence_case_events")
+    .select(["case_id"])
+    .where("event_id", "=", existingEvent.event_id)
+    .executeTakeFirst();
+
+  if (caseLink) {
+    const effectRows = await db
+      .selectFrom("persistence_effects")
+      .select(["kind", "effect_id"])
+      .where("event_id", "=", existingEvent.event_id)
+      .orderBy("kind", "asc")
+      .execute();
+
+    const hasCreatedCaseEffect = effectRows.some((r) => r.kind === "case");
+    const effects: Array<{ kind: "case" | "reply"; id: string }> = [{ kind: "case", id: caseLink.case_id }];
+    for (const row of effectRows) {
+      if (row.kind === "reply") {
+        effects.push({ kind: "reply", id: row.effect_id });
+      }
+    }
+
+    const full: MultiEffectReceipt = {
+      status: "replay",
+      converged: !hasCreatedCaseEffect,
+      event_id: existingEvent.event_id,
+      action_id: origDecision.action_id,
+      effect: { kind: "case", id: caseLink.case_id },
+      effects,
+    };
+    const receipt: DurableReceipt = {
+      status: "replay",
+      dedupe_key: event.dedupe_key,
+      environment: event.environment,
+      inbox_id: event.inbox_id,
+      worker_ref: event.worker_ref,
+      conversation_id: event.conversation_id,
+      event_id: full.event_id,
+      action_id: full.action_id,
+      effect: full.effect,
+    };
+    return { receipt, full };
+  }
+
+  const origEffect = await db
+    .selectFrom("persistence_effects")
+    .select(["kind", "effect_id"])
+    .where("event_id", "=", existingEvent.event_id)
+    .orderBy("kind", "asc")
+    .executeTakeFirstOrThrow();
+
+  const receipt: DurableReceipt = {
+    status: "replay",
+    dedupe_key: event.dedupe_key,
+    environment: event.environment,
+    inbox_id: event.inbox_id,
+    worker_ref: event.worker_ref,
+    conversation_id: event.conversation_id,
+    event_id: existingEvent.event_id,
+    action_id: origDecision.action_id,
+    effect: { kind: origEffect.kind, id: origEffect.effect_id },
+  };
+  return { receipt };
+}
+
 export function createStage1InboundSink(
   deps: Stage1InboundSinkDeps,
 ): (input: InboundSinkInput) => Promise<DurableReceipt | null> {
@@ -215,6 +313,13 @@ export function createStage1InboundSink(
   const nextId = deps.nextId ?? randomUUID;
 
   return async function stage1InboundSink({ event, transcript }): Promise<DurableReceipt | null> {
+    // 1. Resolve historical replay BEFORE applying current routing context or automation_state.
+    const historical = await resolveHistoricalReplay(deps.db, event);
+    if (historical) {
+      deps.onReceipt?.(historical.receipt, historical.full);
+      return historical.receipt;
+    }
+
     const externalContext = await deps.resolveContext(event);
 
     // Enforce durable persisted automation_state: a committed 'human' takeover ALWAYS overrides

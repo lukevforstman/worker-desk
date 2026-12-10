@@ -444,3 +444,52 @@ test("Atomic FAQ persistence + last_inbound_at: pre-commit fault rolls back both
   const [convAfterReplay] = await reader.selectFrom("persistence_conversations").selectAll().execute();
   assert.equal(new Date(convAfterReplay!.last_inbound_at!).toISOString(), originalTs);
 });
+
+test("Historical replay across human takeover: replaying committed FAQ after takeover returns exact original IDs with zero duplicates and unchanged last_inbound_at", async () => {
+  assert.ok(db && reader);
+  await resetDb();
+
+  const receipts: Array<{ status: string; event_id: string; action_id: string; effect: { kind: string; id: string } }> = [];
+  const handle = createStage1MetaIngress(adapterConfig(), {
+    db,
+    cards,
+    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    now: fixedNow,
+    onReceipt: (r) => receipts.push({ status: r.status, event_id: r.event_id, action_id: r.action_id, effect: r.effect }),
+  });
+
+  // 1. Commit FAQ while in auto mode
+  const faqPayload = metaFixture(FIXTURES.payslip);
+  assert.deepEqual(await handle(signed(faqPayload)), { status: 200, outcome: "processed" });
+  assert.equal(receipts.length, 1);
+  const origFaq = receipts[0]!;
+  assert.equal(origFaq.status, "committed");
+  assert.equal(origFaq.effect.kind, "reply");
+
+  // 2. Commit payroll case and claim it -> conversation flips to 'human'
+  assert.deepEqual(await handle(signed(metaFixture(FIXTURES.missingHours))), { status: 200, outcome: "processed" });
+  const [caseRow] = await reader.selectFrom("persistence_cases").selectAll().execute();
+  await claimCaseWithTakeover(db, {
+    case_id: caseRow!.case_id,
+    expected_version: 0,
+    scope: payrollOperator,
+    at: "2026-12-10T12:05:00.000Z",
+  });
+
+  const [convBeforeReplay] = await reader.selectFrom("persistence_conversations").selectAll().execute();
+  const tsBeforeReplay = new Date(convBeforeReplay!.last_inbound_at!).toISOString();
+  const effectsBefore = (await reader.selectFrom("persistence_effects").selectAll().execute()).length;
+
+  // 3. Replay historical FAQ AFTER takeover -> must resolve from stored receipt (NOT routeInbound -> none)
+  assert.deepEqual(await handle(signed(faqPayload)), { status: 200, outcome: "processed" });
+  const replayFaq = receipts[receipts.length - 1]!;
+  assert.equal(replayFaq.status, "replay");
+  assert.equal(replayFaq.event_id, origFaq.event_id);
+  assert.equal(replayFaq.action_id, origFaq.action_id);
+  assert.deepEqual(replayFaq.effect, origFaq.effect);
+
+  const effectsAfter = (await reader.selectFrom("persistence_effects").selectAll().execute()).length;
+  assert.equal(effectsAfter, effectsBefore, "Historical FAQ replay after takeover must create zero duplicate effects");
+  const [convAfterReplay] = await reader.selectFrom("persistence_conversations").selectAll().execute();
+  assert.equal(new Date(convAfterReplay!.last_inbound_at!).toISOString(), tsBeforeReplay);
+});
