@@ -118,17 +118,65 @@ for (const [fixtureName, expectedEffect] of [["faq", "reply"], ["payroll", "case
   });
 }
 
-test("A5e/A6 decision-only results bypass persistence", async () => {
-  assert.ok(reader);
-  const db = reader;
-  const snapshot = () => Promise.all(tables.map((table) => db.selectFrom(table).selectAll().orderBy("event_id").execute()));
-  const before = await snapshot();
-  for (const input of [routingFixture("safety"), routingFixture("faq", { transcript: "I want to talk to a person" })]) {
-    const result = routeInbound(input);
-    assert.equal(result.kind, "decision_only");
-    assert.deepEqual(Object.keys(result).sort(), ["decision", "kind"]);
+test("A5e/A6 safety_route and handoff_human commit durable cases and replay original IDs", async () => {
+  assert.ok(writer && reader);
+  const observer = reader;
+  const counts = () => Promise.all(tables.map(async (table) => {
+    const row = await observer.selectFrom(table).select(({ fn }) => fn.countAll<number>().as("count"))
+      .executeTakeFirstOrThrow();
+    return Number(row.count);
+  }));
+
+  const cases = [
+    {
+      label: "safety_route",
+      build: () => routingFixture("safety"),
+      kind: "safety_route",
+      sup: "SUP-12",
+      queue: "safety",
+      severity: "urgent",
+    },
+    {
+      label: "handoff_human",
+      build: () => {
+        const base = routingFixture("faq", { transcript: "I want to talk to a person" });
+        base.event.provider_message_id = "wamid.SYNTH-HANDOFF-01";
+        base.event.dedupe_key = `local:${localInbox.phone_number_id}:wamid.SYNTH-HANDOFF-01`;
+        return base;
+      },
+      kind: "handoff_human",
+      sup: "SUP-10",
+      queue: "intake",
+      severity: "routine",
+    },
+  ] as const;
+
+  for (const spec of cases) {
+    const before = await counts();
+    const first = routeInbound(spec.build());
+    assert.equal(first.kind, "persistable", spec.label);
+    assert.equal(first.input.decision.kind, spec.kind);
+    assert.equal(first.input.effect.kind, "case");
+    assert.equal(first.input.effect.value.sup_id, spec.sup);
+    assert.equal(first.input.effect.value.queue, spec.queue);
+    assert.equal(first.input.effect.value.severity, spec.severity);
+    assertFixtureEnvelopes(first.input);
+
+    const committed = await persistInbound(writer, first.input);
+    assert.deepEqual(committed, {
+      status: "committed",
+      event_id: first.input.event.event_id,
+      action_id: first.input.decision.action_id,
+      effect: { kind: "case", id: effectId(first.input) },
+    });
+    assert.deepEqual(await counts(), before.map((n) => n + 1));
+
+    const repeat = routeInbound(spec.build());
+    assert.equal(repeat.kind, "persistable", spec.label);
+    assert.notEqual(repeat.input.event.event_id, committed.event_id);
+    assert.deepEqual(await persistInbound(writer, repeat.input), { ...committed, status: "replay" });
+    assert.deepEqual(await counts(), before.map((n) => n + 1));
   }
-  assert.deepEqual(await snapshot(), before);
 });
 
 test("I8 durable intake fallback omits sensitive input", async () => {

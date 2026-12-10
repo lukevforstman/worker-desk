@@ -118,17 +118,25 @@ test("I8 rejects sensitive transcript, candidate FAQ text and summary patterns w
   }
 });
 
-test("A5e and A6 are decision-only and safety wins in either clause order", () => {
+test("A5e and A6 produce durable cases and safety wins in either clause order", () => {
   const safety = routingFixture("safety").transcript;
   const faq = "Where can I get my payslip?";
   const human = "I want to talk to a person";
-  for (const [transcript, kind] of [[`${human} ${faq}`, "handoff_human"], [`${safety} ${faq}`, "safety_route"],
-    [`${human} ${safety} ${faq}`, "safety_route"], [`${safety} ${human} ${faq}`, "safety_route"]] as const) {
-    const result = routeInbound(routingFixture("faq", { transcript: `${transcript} ZZ0000000` }));
-    assert.equal(result.kind, "decision_only");
-    assert.equal(result.decision.kind, kind);
-    if (kind === "safety_route") assert.equal(result.decision.case?.severity, "urgent");
-    assert.deepEqual(Object.keys(result).sort(), ["decision", "kind"]);
-    assert.ok(!JSON.stringify(result).includes("ZZ0000000"), "sensitive data copied");
+  for (const [transcript, kind, sup, queue, severity] of [
+    [`${human} ${faq}`, "handoff_human", "SUP-10", "intake", "routine"],
+    [`${safety} ${faq}`, "safety_route", "SUP-12", "safety", "urgent"],
+    [`${human} ${safety} ${faq}`, "safety_route", "SUP-12", "safety", "urgent"],
+    [`${safety} ${human} ${faq}`, "safety_route", "SUP-12", "safety", "urgent"],
+  ] as const) {
+    const input = persistable(routeInbound(routingFixture("faq", { transcript: `${transcript} ZZ0000000` })));
+    assert.equal(input.decision.kind, kind);
+    assert.equal(input.decision.case?.sup_id, sup);
+    assert.equal(input.decision.case?.queue, queue);
+    assert.equal(input.decision.case?.severity, severity);
+    assert.equal(input.effect.kind, "case");
+    assert.equal(input.effect.value.sup_id, sup);
+    assert.equal(input.effect.value.queue, queue);
+    assert.equal(input.effect.value.severity, severity);
+    assert.ok(!JSON.stringify(input).includes("ZZ0000000"), "sensitive data copied");
   }
 });

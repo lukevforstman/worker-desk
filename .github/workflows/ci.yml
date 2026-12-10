@@ -80,12 +80,19 @@ jobs:
           set -euo pipefail
           report="$RUNNER_TEMP/issue-15-integration.tap"
           node --test --test-reporter=tap src/integration/inbound-pipeline.integration.test.ts | tee "$report"
-          case_prefix='^ok [0-9]+ - Issue (\\)?#15'
-          for scenario in 'outcome 1 [+] 3' 'outcome 2 [+] 3' boundary; do
-            if ! grep -Eq "$case_prefix ${scenario}: " "$report"; then
-              echo "Missing passing Issue #15 PostgreSQL scenario: $scenario" >&2
+          passed_cases="$(sed -nE 's/^ok [0-9]+ - //p' "$report" | sed 's/\\#/#/g')"
+          while IFS= read -r scenario; do
+            if ! grep -Fxq -- "$scenario" <<< "$passed_cases"; then
+              echo "Missing passing inbound PostgreSQL test: $scenario" >&2
               exit 1
             fi
-          done
+          done <<'REQUIRED_CASES'
+          Issue #15 outcome 1 + 3: signed payslip question waits for PG commit, saves 1 pending FAQ reply, and replays original IDs
+          Issue #15 outcome 2 + 3: signed pay dispute waits for PG commit, saves 1 restricted payroll case, and replays original IDs
+          Issue #17: signed safety_route waits for PG commit, saves 1 urgent safety case, and replays original IDs
+          Issue #17: signed human-handoff waits for PG commit, saves 1 intake case, and replays original IDs
+          Issue #17 recovery: pre-commit fault on safety_route and handoff_human rolls back with no ack/receipt, then retry commits one case
+          Issue #15/#17 boundary: invalid signature fails (HTTP 401) with zero DB writes
+          REQUIRED_CASES
           grep -Fx '# skipped 0' "$report"
           grep -Fx '# todo 0' "$report"
