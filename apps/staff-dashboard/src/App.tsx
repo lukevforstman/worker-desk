@@ -147,6 +147,11 @@ export function App() {
           <div className="brand-mark">fj</div>
           <span className="brand-title">{t.appTitle}</span>
           <span className="pill teal hide-mobile">{t.syntheticPill}</span>
+          {workspace && (
+            <span className={`pill ${workspace.automation_control.automation_enabled ? "auto" : "suppressed"}`}>
+              {workspace.automation_control.automation_enabled ? t.killSwitchOn : t.killSwitchOff}
+            </span>
+          )}
         </div>
 
         <div className="topbar-right">
@@ -423,13 +428,19 @@ export function App() {
                     type="text"
                     value={replyDraft}
                     onChange={(e) => setReplyDraft(e.target.value)}
-                    disabled={busy || (composerMode === "reply" && selectedConv.automation_state !== "human")}
+                    disabled={
+                      busy ||
+                      (composerMode === "reply" &&
+                        (selectedConv.automation_state !== "human" || !selectedConv.within_24h_window))
+                    }
                     placeholder={
                       composerMode === "note"
                         ? t.composerPlaceholderNote
-                        : selectedConv.automation_state === "human"
-                          ? t.composerPlaceholderHuman
-                          : t.composerPlaceholderAuto
+                        : !selectedConv.within_24h_window
+                          ? t.composerWindowExpired
+                          : selectedConv.automation_state === "human"
+                            ? t.composerPlaceholderHuman
+                            : t.composerPlaceholderAuto
                     }
                   />
                   <button
@@ -438,7 +449,8 @@ export function App() {
                     disabled={
                       busy ||
                       !replyDraft.trim() ||
-                      (composerMode === "reply" && selectedConv.automation_state !== "human")
+                      (composerMode === "reply" &&
+                        (selectedConv.automation_state !== "human" || !selectedConv.within_24h_window))
                     }
                   >
                     <Send size={13} />
@@ -472,6 +484,12 @@ export function App() {
                   <span className="kv-val">
                     <span className={`pill ${selectedConv.within_24h_window ? "auto" : "suppressed"}`}>
                       {selectedConv.within_24h_window ? t.windowOpen : t.windowClosed}
+                    </span>
+                  </span>
+                  <span className="kv-key">{t.firstContactLabel}</span>
+                  <span className="kv-val">
+                    <span className={`pill ${selectedConv.first_contact_disclosed_at ? "teal" : ""}`}>
+                      {selectedConv.first_contact_disclosed_at ? t.disclosedYes : t.disclosedNo}
                     </span>
                   </span>
                   <span className="kv-key">{t.lastInbound}</span>
@@ -699,6 +717,40 @@ export function App() {
                 >
                   <RefreshCw size={12} />
                   {t.devReplay}
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${workspace?.automation_control.automation_enabled ? "warn" : "primary"}`}
+                  disabled={busy || !workspace}
+                  onClick={() =>
+                    void runAction(async () => {
+                      const next = !workspace!.automation_control.automation_enabled;
+                      await api("/api/controls/automation", "POST", {
+                        automation_enabled: next,
+                        expected_version: workspace!.automation_control.version,
+                      });
+                      return next
+                        ? "Global automation Kill Switch resumed (Auto ON)."
+                        : "Global automation Kill Switch activated (Auto PAUSED — FAQ dispatch held).";
+                    })
+                  }
+                >
+                  {workspace?.automation_control.automation_enabled ? t.toggleKillSwitchOff : t.toggleKillSwitchOn}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy || !selectedConv}
+                  onClick={() =>
+                    void runAction(async () => {
+                      await api("/api/devtools/expire-window", "POST", {
+                        conversation_id: selectedConv!.conversation_id,
+                      });
+                      return "Simulated >24h window expiry on selected conversation (free-form replies locked).";
+                    })
+                  }
+                >
+                  {t.simulateWindowExpiry}
                 </button>
                 <button
                   type="button"

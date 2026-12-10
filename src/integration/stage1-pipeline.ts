@@ -98,6 +98,8 @@ async function persistStage1FaqAtomic(
       throw new PersistenceRejected("scope");
     }
 
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${event.conversation_id}::text, 0))`.execute(trx);
+
     await trx
       .insertInto("persistence_conversations")
       .values({

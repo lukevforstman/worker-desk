@@ -49,6 +49,7 @@ export interface ConversationSummary {
   };
   automation_state: AutomationState;
   automation_version: number;
+  first_contact_disclosed_at: string | null;
   last_inbound_at: string | null;
   within_24h_window: boolean;
   cases: CaseRecord[];
@@ -71,6 +72,13 @@ export interface AuditRecord {
 export interface WorkspacePayload {
   persona: StaffPersona;
   personas: StaffPersona[];
+  automation_control: {
+    environment: string;
+    automation_enabled: boolean;
+    version: number;
+    updated_by: string;
+    updated_at: string;
+  };
   stats: {
     events_total: number;
     conversations_total: number;

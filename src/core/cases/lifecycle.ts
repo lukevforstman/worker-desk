@@ -315,6 +315,10 @@ export async function persistStage1CaseIntake(
     return await db.transaction().execute(async (trx) => {
       await assertInbox(trx, event);
 
+      // Transaction-scoped advisory lock serializes brand-new conversation creation cleanly
+      // and is automatically released by PostgreSQL on COMMIT or ROLLBACK (zero leak risk).
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${event.conversation_id}::text, 0))`.execute(trx);
+
       // Ensure conversation exists first so we can serialize concurrent arrivals on its row lock.
       await trx
         .insertInto("persistence_conversations")

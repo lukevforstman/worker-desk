@@ -22,6 +22,12 @@ import {
   fixture as metaFixture,
   sign,
 } from "../adapter/meta/test-support.ts";
+import {
+  ControlError,
+  getAutomationControl,
+  isWithin24hReplyWindow,
+  setAutomationEnabled,
+} from "../core/cases/controls.ts";
 import { HandbackError, handbackConversationToAuto } from "../core/cases/handback.ts";
 import { CaseLifecycleError, transitionCase, type CaseActorScope } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
@@ -38,7 +44,10 @@ import {
   dispatchPendingReplies,
   type OutboundSendRequest,
 } from "../integration/outbound-dispatch.ts";
-import { createStage1MetaIngress } from "../integration/stage1-pipeline.ts";
+import {
+  SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT,
+  createStage1MetaIngress,
+} from "../integration/stage1-pipeline.ts";
 
 const PORT = Number(process.env.PORT ?? "8791");
 const VERIFY_TOKEN = `synth-k06-${randomBytes(8).toString("hex")}`;
@@ -290,7 +299,8 @@ async function main() {
   const ingress = createStage1MetaIngress(adapterConfig(), {
     db,
     cards,
-    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    resolveContext: () => ({ automation: "auto", firstContact: true, locale: "en" }),
+    firstContactDisclosureText: SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT,
     statusSink: async (obs) => {
       await applyDeliveryStatus(db, obs);
     },
@@ -496,8 +506,7 @@ async function main() {
 
           timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
-          const lastInboundMs = conv.last_inbound_at ? new Date(conv.last_inbound_at).getTime() : null;
-          const within24h = lastInboundMs !== null ? Date.now() - lastInboundMs < 24 * 3600_000 : false;
+          const within24h = isWithin24hReplyWindow(conv.last_inbound_at, new Date());
 
           return {
             conversation_id: conv.conversation_id,
@@ -505,6 +514,7 @@ async function main() {
             worker: meta,
             automation_state: conv.automation_state,
             automation_version: conv.automation_version,
+            first_contact_disclosed_at: conv.first_contact_disclosed_at,
             last_inbound_at: conv.last_inbound_at,
             within_24h_window: within24h,
             cases: convCases,
@@ -529,9 +539,12 @@ async function main() {
           return tB - tA;
         });
 
+        const automationControl = await getAutomationControl(db, "local");
+
         sendJson(res, 200, {
           persona,
           personas: Object.values(STAFF_PERSONAS),
+          automation_control: automationControl,
           stats: {
             events_total: events.length,
             conversations_total: conversations.length,
@@ -580,6 +593,39 @@ async function main() {
         return;
       }
 
+      if (req.method === "POST" && path === "/api/controls/automation") {
+        if (!persona.allowedQueues.includes("payroll")) {
+          sendJson(res, 403, { error: "forbidden", message: "Only Operations & Payroll Lead may toggle the global kill switch." });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const result = await setAutomationEnabled(db, {
+          environment: "local",
+          automation_enabled: body.automation_enabled === true,
+          expected_version: Number(body.expected_version),
+          actor: persona.actor,
+          at: new Date().toISOString(),
+        });
+        sendJson(res, 200, { ok: true, result });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/devtools/expire-window") {
+        const body = await readJsonBody(req);
+        const convId = typeof body.conversation_id === "string" ? body.conversation_id : "";
+        if (!convId) {
+          sendJson(res, 400, { error: "missing_conversation_id" });
+          return;
+        }
+        await sql`
+          UPDATE persistence_conversations
+          SET last_inbound_at = NOW() - interval '25 hours'
+          WHERE conversation_id = ${convId}
+        `.execute(db);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       if (req.method === "POST" && path === "/api/devtools/reset") {
         const body = await readJsonBody(req);
         await resetSchema(body.seed !== false);
@@ -600,11 +646,15 @@ async function main() {
         if (kind === "reply") {
           const conv = await db
             .selectFrom("persistence_conversations")
-            .select(["automation_state"])
+            .select(["automation_state", "last_inbound_at"])
             .where("conversation_id", "=", convId)
             .executeTakeFirst();
           if (!conv || conv.automation_state !== "human") {
             sendJson(res, 409, { error: "takeover_required", message: "Claim a case to enter HUMAN mode before replying." });
+            return;
+          }
+          if (!isWithin24hReplyWindow(conv.last_inbound_at, new Date())) {
+            sendJson(res, 409, { error: "window_expired", message: "24-hour WhatsApp reply window expired. Use an approved template or internal note." });
             return;
           }
         }
@@ -704,7 +754,7 @@ async function main() {
 
       sendJson(res, 404, { error: "Not found (run npm run build in apps/staff-dashboard)" });
     } catch (err) {
-      if (err instanceof HandbackError) {
+      if (err instanceof HandbackError || err instanceof ControlError) {
         sendJson(res, 409, { error: err.code, message: err.message });
         return;
       }
