@@ -180,10 +180,16 @@ test("S2 integrated: signed payroll dispute creates 1 restricted case + 1 pendin
   assert.equal(caseRow.visibility, "restricted");
   const [ackRow] = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
   assert.ok(ackRow);
-  const ackEnv = ackRow.envelope as { kind: string; state: string; text: string };
+  const ackEnv = ackRow.envelope as Record<string, unknown>;
   assert.equal(ackEnv.kind, "acknowledgment");
   assert.equal(ackEnv.state, "pending");
-  assert.equal(ackEnv.text, SYNTHETIC_PAYROLL_ACK_TEXT);
+  assert.equal("text" in ackEnv, false, "Frozen reply.schema.json prohibits text on reply envelope");
+  const [decisionRow] = await reader
+    .selectFrom("persistence_decisions")
+    .selectAll()
+    .where("event_id", "=", first.receipt.event_id)
+    .execute();
+  assert.equal((decisionRow!.envelope as Record<string, unknown>).text, SYNTHETIC_PAYROLL_ACK_TEXT);
 
   // 2. Replay signed fixture 02 -> exact original case & reply IDs, zero duplicates
   assert.deepEqual(await handle(signed(payload1)), { status: 200, outcome: "processed" });

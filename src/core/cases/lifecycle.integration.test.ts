@@ -104,7 +104,6 @@ function buildIntake(opts: {
         action_id: actionId,
         idempotency_key: `${event.dedupe_key}:acknowledgment`,
         kind: "acknowledgment",
-        text: "[SYNTHETIC] Thanks for flagging this payroll issue. A payroll specialist will review it and follow up here.",
         faq: null,
         actor: "system",
         state: "pending",
@@ -122,6 +121,9 @@ function buildIntake(opts: {
       conversation_id: event.conversation_id,
       source: "rules",
       kind: "create_case",
+      ...(opts.withAck
+        ? { text: "[SYNTHETIC] Thanks for flagging this payroll issue. A payroll specialist will review it and follow up here." }
+        : {}),
       case: { sup_id: supId, queue, severity, summary: "Fictional case summary" },
       validation: { result: "accepted", reasons: [] },
       created_at: opts.receivedAt,

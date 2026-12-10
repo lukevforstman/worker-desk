@@ -153,7 +153,12 @@ export async function recoverInterruptedSends(
 export async function dispatchPendingReplies(
   db: Kysely<PersistenceDatabase>,
   sender: OutboundSender,
-  options: { now?: () => Date; maxBatch?: number; recoverInterrupted?: boolean } = {},
+  options: {
+    now?: () => Date;
+    maxBatch?: number;
+    recoverInterrupted?: boolean;
+    onClaimedSending?: (eventId: string) => void | Promise<void>;
+  } = {},
 ): Promise<DispatchReport> {
   const now = options.now ?? (() => new Date());
   const maxBatch = options.maxBatch ?? 20;
@@ -169,6 +174,36 @@ export async function dispatchPendingReplies(
       let lockedEventId: string | null = null;
       try {
         const claimed = await conn.transaction().execute(async (trx) => {
+          // 1. Unlocked peek for one eligible pending reply (zero locks acquired yet),
+          // then lock persistence_conversations FIRST and persistence_effects SECOND
+          // to strictly match claimCaseWithTakeover's global deadlock-free lock order.
+          const peek = await sql<{ event_id: string; conversation_id: string }>`
+            SELECT e.event_id, ev.conversation_id
+            FROM persistence_effects e
+            JOIN persistence_events ev ON ev.event_id = e.event_id
+            JOIN persistence_conversations c ON c.conversation_id = ev.conversation_id
+            WHERE e.kind = 'reply'
+              AND e.envelope->>'state' = 'pending'
+              AND NOT (
+                e.envelope->>'kind' = 'faq'
+                AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
+              )
+            ORDER BY e.event_id
+            LIMIT 1
+          `.execute(trx);
+
+          const candidate = peek.rows[0];
+          if (!candidate) return null;
+
+          // 2. Lock persistence_conversations FIRST (strict global lock order).
+          const convLock = await sql<{ automation_state: string }>`
+            SELECT COALESCE(to_jsonb(c)->>'automation_state', 'auto') AS automation_state
+            FROM persistence_conversations c
+            WHERE c.conversation_id = ${candidate.conversation_id}
+            FOR UPDATE
+          `.execute(trx);
+
+          // 3. Lock persistence_effects SECOND (SKIP LOCKED for competing dispatchers).
           const result = await sql<{
             event_id: string;
             envelope: ReplyEnvelope;
@@ -186,15 +221,17 @@ export async function dispatchPendingReplies(
             FROM persistence_effects e
             JOIN persistence_decisions d ON d.event_id = e.event_id
             JOIN persistence_events ev ON ev.event_id = e.event_id
-            WHERE e.kind = 'reply'
+            WHERE e.event_id = ${candidate.event_id}::uuid
+              AND e.kind = 'reply'
               AND e.envelope->>'state' = 'pending'
-            ORDER BY e.event_id
-            LIMIT 1
             FOR UPDATE OF e SKIP LOCKED
           `.execute(trx);
 
           const row = result.rows[0];
           if (!row) return null;
+          if (row.envelope.kind === "faq" && convLock.rows[0]?.automation_state === "human") {
+            return null;
+          }
 
           // Acquire session advisory lock ONLY for this single row-locked candidate.
           const lockRes = await sql<{ locked: boolean }>`
@@ -217,6 +254,9 @@ export async function dispatchPendingReplies(
         });
 
         if (!claimed) return false;
+        if (options.onClaimedSending) {
+          await options.onClaimedSending(claimed.event_id);
+        }
 
         report.attempted += 1;
         const text = typeof claimed.decision_envelope.text === "string" ? claimed.decision_envelope.text : "";

@@ -1,6 +1,9 @@
-// Slice S2 authorized integration path: connects ENG-01 createMetaIngress through
-// ENG-02 routeInbound into Stage 1 case lifecycle persistence (persistStage1CaseIntake)
-// for cases (with atomic SUP-02 acknowledgment) and Slice 1 persistInbound for FAQ replies.
+// Slice S2/S3 authorized integration path: connects ENG-01 createMetaIngress through
+// ENG-02 routeInbound into Stage 1 PostgreSQL persistence:
+//   - Enforces persisted persistence_conversations.automation_state ('human' overrides stale external 'auto').
+//   - Stores payroll acknowledgment content in decision.text (keeping reply envelope 100% compliant
+//     with frozen contracts/reply.schema.json which has additionalProperties: false).
+//   - Persists FAQ replies AND last_inbound_at atomically in ONE PostgreSQL transaction.
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import type { MetaAdapterConfig } from "../adapter/meta/config.ts";
@@ -22,12 +25,19 @@ import {
   type Stage1CaseIntakeInput,
 } from "../core/cases/lifecycle.ts";
 import type { CaseQueue, CaseSeverity, PersistenceDatabase } from "../core/persistence/database.ts";
-import { persistInbound, type NormalizedEvent } from "../core/persistence/persist.ts";
+import {
+  PersistenceRejected,
+  type NormalizedEvent,
+  type PersistInput,
+  type PersistReceipt,
+} from "../core/persistence/persist.ts";
 import { routeInbound, type RoutingCard } from "../core/routing/route.ts";
 import type { RoutingContext } from "./inbound-pipeline.ts";
 
 export const SYNTHETIC_PAYROLL_ACK_TEXT =
   "[SYNTHETIC] Thanks for flagging this payroll issue. Please do not share documents, BSN, or bank details here; a payroll colleague will follow up.";
+
+export type FaqIntakeCheckpoint = (stage: "after_faq_effect" | "after_timestamp") => void | Promise<void>;
 
 export interface Stage1InboundSinkDeps {
   db: Kysely<PersistenceDatabase>;
@@ -36,6 +46,7 @@ export interface Stage1InboundSinkDeps {
   now?: () => Date;
   nextId?: () => string;
   caseCheckpoint?: CaseIntakeCheckpoint;
+  faqCheckpoint?: FaqIntakeCheckpoint;
   onReceipt?: (receipt: DurableReceipt, full?: MultiEffectReceipt) => void;
 }
 
@@ -49,6 +60,154 @@ function toNormalizedEvent(event: InboundEvent): NormalizedEvent {
   return { ...event };
 }
 
+/**
+ * Atomically persists an approved FAQ reply intent AND updates last_inbound_at in one
+ * PostgreSQL transaction, enforcing persisted conversation automation_state under FOR UPDATE.
+ */
+async function persistStage1FaqAtomic(
+  db: Kysely<PersistenceDatabase>,
+  input: PersistInput,
+  checkpoint?: FaqIntakeCheckpoint,
+): Promise<PersistReceipt> {
+  const { event, decision, effect } = input;
+  if (effect.kind !== "reply" || decision.kind !== "answer_faq") {
+    throw new PersistenceRejected("references");
+  }
+
+  return db.transaction().execute(async (trx) => {
+    const inbox = await trx
+      .selectFrom("persistence_inboxes")
+      .selectAll()
+      .where("environment", "=", event.environment)
+      .where("inbox_id", "=", event.inbox_id)
+      .executeTakeFirst();
+    if (
+      !inbox ||
+      inbox.provider_account_id !== event.provider_account_id ||
+      event.provider !== "meta_cloud_api" ||
+      event.signature_verified !== true ||
+      !event.provider_message_id.startsWith("wamid.") ||
+      event.dedupe_key !== `${event.environment}:${inbox.phone_number_id}:${event.provider_message_id}`
+    ) {
+      throw new PersistenceRejected("scope");
+    }
+
+    await trx
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: event.conversation_id,
+        environment: event.environment,
+        inbox_id: event.inbox_id,
+        worker_ref: event.worker_ref,
+      })
+      .onConflict((oc) => oc.column("conversation_id").doNothing())
+      .execute();
+
+    const conv = await trx
+      .selectFrom("persistence_conversations")
+      .selectAll()
+      .where("conversation_id", "=", event.conversation_id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+
+    if (
+      conv.environment !== event.environment ||
+      conv.inbox_id !== event.inbox_id ||
+      conv.worker_ref !== event.worker_ref
+    ) {
+      throw new PersistenceRejected("scope");
+    }
+
+    // Dedupe replay check (does NOT advance last_inbound_at).
+    const existingEvent = await trx
+      .selectFrom("persistence_events")
+      .selectAll()
+      .where("dedupe_key", "=", event.dedupe_key)
+      .executeTakeFirst();
+    if (existingEvent) {
+      if (
+        existingEvent.environment !== event.environment ||
+        existingEvent.inbox_id !== event.inbox_id ||
+        existingEvent.worker_ref !== event.worker_ref ||
+        existingEvent.conversation_id !== event.conversation_id
+      ) {
+        throw new PersistenceRejected("scope");
+      }
+      const origDecision = await trx
+        .selectFrom("persistence_decisions")
+        .select(["action_id"])
+        .where("event_id", "=", existingEvent.event_id)
+        .executeTakeFirstOrThrow();
+      const origEffect = await trx
+        .selectFrom("persistence_effects")
+        .select(["kind", "effect_id"])
+        .where("event_id", "=", existingEvent.event_id)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow();
+      return {
+        status: "replay",
+        event_id: existingEvent.event_id,
+        action_id: origDecision.action_id,
+        effect: { kind: origEffect.kind, id: origEffect.effect_id },
+      };
+    }
+
+    // Re-check durable automation_state under FOR UPDATE so a concurrent takeover cannot be bypassed.
+    if (conv.automation_state === "human") {
+      throw new PersistenceRejected("scope");
+    }
+
+    await sql`
+      UPDATE persistence_conversations
+      SET last_inbound_at = GREATEST(COALESCE(last_inbound_at, ${event.received_at}::timestamptz), ${event.received_at}::timestamptz)
+      WHERE conversation_id = ${event.conversation_id}
+    `.execute(trx);
+    if (checkpoint) await checkpoint("after_timestamp");
+
+    await trx
+      .insertInto("persistence_events")
+      .values({
+        event_id: event.event_id,
+        dedupe_key: event.dedupe_key,
+        environment: event.environment,
+        inbox_id: event.inbox_id,
+        worker_ref: event.worker_ref,
+        conversation_id: event.conversation_id,
+        envelope: JSON.stringify(event),
+      })
+      .execute();
+
+    await trx
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: decision.action_id,
+        event_id: event.event_id,
+        envelope: JSON.stringify(decision),
+      })
+      .execute();
+
+    await trx
+      .insertInto("persistence_effects")
+      .values({
+        event_id: event.event_id,
+        action_id: decision.action_id,
+        kind: "reply",
+        effect_id: effect.value.reply_id,
+        idempotency_key: effect.value.idempotency_key,
+        envelope: JSON.stringify(effect.value),
+      })
+      .execute();
+    if (checkpoint) await checkpoint("after_faq_effect");
+
+    return {
+      status: "committed",
+      event_id: event.event_id,
+      action_id: decision.action_id,
+      effect: { kind: "reply", id: effect.value.reply_id },
+    };
+  });
+}
+
 export function createStage1InboundSink(
   deps: Stage1InboundSinkDeps,
 ): (input: InboundSinkInput) => Promise<DurableReceipt | null> {
@@ -56,12 +215,28 @@ export function createStage1InboundSink(
   const nextId = deps.nextId ?? randomUUID;
 
   return async function stage1InboundSink({ event, transcript }): Promise<DurableReceipt | null> {
-    const context = await deps.resolveContext(event);
+    const externalContext = await deps.resolveContext(event);
+
+    // Enforce durable persisted automation_state: a committed 'human' takeover ALWAYS overrides
+    // stale external context (e.g., automation: 'auto').
+    const existingConv = await deps.db
+      .selectFrom("persistence_conversations")
+      .select(["automation_state"])
+      .where("conversation_id", "=", event.conversation_id)
+      .executeTakeFirst();
+
+    const effectiveContext: RoutingContext | undefined = externalContext
+      ? {
+          ...externalContext,
+          automation: existingConv?.automation_state === "human" ? "human" : externalContext.automation,
+        }
+      : undefined;
+
     const currentNow = now();
     const routed = routeInbound({
       event: toNormalizedEvent(event),
       transcript: transcript?.body ?? "",
-      context,
+      context: effectiveContext,
       cards: deps.cards,
       now: currentNow,
       nextId,
@@ -83,30 +258,32 @@ export function createStage1InboundSink(
       };
 
       const createdAt = currentNow.toISOString();
-      const acknowledgment: AcknowledgmentReplyRecord | undefined =
-        caseEnv.sup_id === "SUP-02"
-          ? {
-              reply_id: nextId(),
-              conversation_id: event.conversation_id,
-              source_event_id: event.event_id,
-              action_id: decision.action_id,
-              idempotency_key: `${event.dedupe_key}:acknowledgment`,
-              kind: "acknowledgment",
-              text: SYNTHETIC_PAYROLL_ACK_TEXT,
-              faq: null,
-              actor: "system",
-              state: "pending",
-              provider_message_id: null,
-              history: [{ state: "pending", source: "core", at: createdAt }],
-              created_at: createdAt,
-            }
-          : undefined;
+      const isPayrollAck = caseEnv.sup_id === "SUP-02";
+      // Contract-pure: reply envelope conforms strictly to frozen reply.schema.json (no text property);
+      // outbound text lives on decision.text (allowed by frozen action.schema.json) for outbound-dispatch.
+      const acknowledgment: AcknowledgmentReplyRecord | undefined = isPayrollAck
+        ? {
+            reply_id: nextId(),
+            conversation_id: event.conversation_id,
+            source_event_id: event.event_id,
+            action_id: decision.action_id,
+            idempotency_key: `${event.dedupe_key}:acknowledgment`,
+            kind: "acknowledgment",
+            faq: null,
+            actor: "system",
+            state: "pending",
+            provider_message_id: null,
+            history: [{ state: "pending", source: "core", at: createdAt }],
+            created_at: createdAt,
+          }
+        : undefined;
 
       const intakeInput: Stage1CaseIntakeInput = {
         event: routed.input.event,
         decision: {
           ...decision,
           kind: decisionKind,
+          ...(isPayrollAck ? { text: SYNTHETIC_PAYROLL_ACK_TEXT } : {}),
           case: caseDetails,
         },
         caseRecord: caseEnv,
@@ -129,15 +306,7 @@ export function createStage1InboundSink(
       return receipt;
     }
 
-    const persisted = await persistInbound(deps.db, routed.input);
-    if (persisted.status === "committed") {
-      await sql`
-        UPDATE persistence_conversations
-        SET last_inbound_at = GREATEST(COALESCE(last_inbound_at, ${event.received_at}::timestamptz), ${event.received_at}::timestamptz)
-        WHERE conversation_id = ${event.conversation_id}
-      `.execute(deps.db);
-    }
-
+    const persisted = await persistStage1FaqAtomic(deps.db, routed.input, deps.faqCheckpoint);
     const receipt: DurableReceipt = {
       status: persisted.status,
       dedupe_key: event.dedupe_key,

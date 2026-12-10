@@ -66,7 +66,6 @@ export interface AcknowledgmentReplyRecord extends Record<string, unknown> {
   action_id: string;
   idempotency_key: string;
   kind: "acknowledgment";
-  text: string;
   faq: null;
   actor: "system";
   state: "pending";
@@ -83,6 +82,7 @@ export interface Stage1CaseIntakeInput {
     conversation_id: string;
     source: "rules";
     kind: "create_case" | "safety_route" | "handoff_human";
+    text?: string;
     case: { sup_id: string; queue: CaseQueue; severity: CaseSeverity; summary: string };
     validation: { result: "accepted"; reasons: string[] };
   };
@@ -204,13 +204,14 @@ function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
 
   if (acknowledgment) {
     if (
+      "text" in acknowledgment ||
+      typeof decision.text !== "string" ||
+      !decision.text.trim() ||
+      decision.text.length > 1000 ||
       acknowledgment.conversation_id !== event.conversation_id ||
       acknowledgment.source_event_id !== event.event_id ||
       acknowledgment.action_id !== decision.action_id ||
       acknowledgment.kind !== "acknowledgment" ||
-      typeof acknowledgment.text !== "string" ||
-      !acknowledgment.text.trim() ||
-      acknowledgment.text.length > 1000 ||
       acknowledgment.state !== "pending" ||
       acknowledgment.provider_message_id !== null ||
       acknowledgment.idempotency_key !== `${event.dedupe_key}:acknowledgment`
