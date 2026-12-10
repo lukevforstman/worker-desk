@@ -29,7 +29,7 @@ export interface CaseRecord {
 
 export interface TimelineItem {
   id: string;
-  type: "worker" | "reply" | "staff_simulated" | "audit";
+  type: "worker" | "reply" | "staff_simulated" | "note_simulated" | "audit";
   at: string;
   title: string;
   body: string;

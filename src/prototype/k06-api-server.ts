@@ -275,7 +275,7 @@ async function main() {
   const inboundTranscripts = new Map<string, { body: string; restricted: boolean; at: string; workerName: string }>();
   const simulatedStaffReplies = new Map<
     string,
-    Array<{ id: string; actor: string; actorName: string; text: string; at: string }>
+    Array<{ id: string; actor: string; actorName: string; text: string; kind: "reply" | "note"; at: string }>
   >();
   const workerMetaByConv = new Map<
     string,
@@ -428,7 +428,7 @@ async function main() {
 
           const timeline: Array<{
             id: string;
-            type: "worker" | "reply" | "staff_simulated" | "audit";
+            type: "worker" | "reply" | "staff_simulated" | "note_simulated" | "audit";
             at: string;
             title: string;
             body: string;
@@ -468,13 +468,30 @@ async function main() {
           for (const sm of staffMsgs) {
             timeline.push({
               id: sm.id,
-              type: "staff_simulated",
+              type: sm.kind === "note" ? "note_simulated" : "staff_simulated",
               at: sm.at,
-              title: sm.actorName,
+              title: sm.kind === "note" ? `${sm.actorName} (Internal Note)` : sm.actorName,
               body: sm.text,
-              badge: "simulated",
+              badge: sm.kind === "note" ? "internal_note" : "simulated",
               simulated: true,
             });
+          }
+
+          // Include redacted conversation/case audit milestones inline in timeline
+          const convCaseIds = new Set(convCases.map((c) => c.case_id));
+          for (const a of audits) {
+            const belongs =
+              (a.entity_kind === "conversation" && a.entity_id === conv.conversation_id) ||
+              (a.entity_kind === "case" && convCaseIds.has(a.entity_id));
+            if (belongs) {
+              timeline.push({
+                id: `aud-${a.audit_id}`,
+                type: "audit",
+                at: a.at instanceof Date ? a.at.toISOString() : String(a.at),
+                title: a.actor,
+                body: `${a.action.replace(/_/g, " ")} (rev ${a.revision ?? 0})`,
+              });
+            }
           }
 
           timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -495,6 +512,21 @@ async function main() {
             pending_replies_count: convReplies.filter((r) => r.envelope.state === "pending").length,
             timeline,
           };
+        });
+
+        // Sort conversations by operational priority: urgent/restricted open cases first, then newest activity
+        convSummaries.sort((a, b) => {
+          const score = (c: (typeof convSummaries)[number]) => {
+            if (c.cases.some((k) => k.state !== "resolved" && k.severity === "urgent")) return 4;
+            if (c.cases.some((k) => k.state !== "resolved" && k.visibility === "restricted")) return 3;
+            if (c.cases.some((k) => k.state !== "resolved")) return 2;
+            return 1;
+          };
+          const diff = score(b) - score(a);
+          if (diff !== 0) return diff;
+          const tA = a.last_inbound_at ? new Date(a.last_inbound_at).getTime() : 0;
+          const tB = b.last_inbound_at ? new Date(b.last_inbound_at).getTime() : 0;
+          return tB - tA;
         });
 
         sendJson(res, 200, {
@@ -560,18 +592,21 @@ async function main() {
         const convId = decodeURIComponent(staffReplyMatch[1]!);
         const body = await readJsonBody(req);
         const text = typeof body.text === "string" ? body.text.trim() : "";
+        const kind = body.kind === "note" ? "note" : "reply";
         if (!text) {
           sendJson(res, 400, { error: "empty_message" });
           return;
         }
-        const conv = await db
-          .selectFrom("persistence_conversations")
-          .select(["automation_state"])
-          .where("conversation_id", "=", convId)
-          .executeTakeFirst();
-        if (!conv || conv.automation_state !== "human") {
-          sendJson(res, 409, { error: "takeover_required", message: "Claim a case to enter HUMAN mode before replying." });
-          return;
+        if (kind === "reply") {
+          const conv = await db
+            .selectFrom("persistence_conversations")
+            .select(["automation_state"])
+            .where("conversation_id", "=", convId)
+            .executeTakeFirst();
+          if (!conv || conv.automation_state !== "human") {
+            sendJson(res, 409, { error: "takeover_required", message: "Claim a case to enter HUMAN mode before replying." });
+            return;
+          }
         }
         const list = simulatedStaffReplies.get(convId) ?? [];
         list.push({
@@ -579,10 +614,11 @@ async function main() {
           actor: persona.actor,
           actorName: persona.name,
           text,
+          kind,
           at: new Date().toISOString(),
         });
         simulatedStaffReplies.set(convId, list);
-        sendJson(res, 200, { ok: true, simulated: true });
+        sendJson(res, 200, { ok: true, simulated: true, kind });
         return;
       }
 

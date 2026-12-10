@@ -359,6 +359,17 @@ select.persona-select {
 .msg.reply { align-self: flex-end; background: var(--teal-soft); border-color: var(--teal-border); border-top-right-radius: 3px; }
 .msg.reply.suppressed { background: var(--rose-bg); border-color: var(--rose-border); opacity: 0.85; }
 .msg.staff_simulated { align-self: flex-end; background: #f7f4fd; border-color: #d8ccf4; border-top-right-radius: 3px; }
+.msg.note_simulated { align-self: stretch; max-width: 100%; background: var(--amber-bg); border: 1px dashed var(--amber-border); }
+.msg.audit {
+  align-self: center;
+  max-width: 90%;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
 .msg-head {
   display: flex;
   justify-content: space-between;

@@ -13,9 +13,10 @@ import {
 import { copy } from "./i18n";
 import type { CaseQueue, Locale, WorkspacePayload } from "./types";
 
-type ModeFilter = "all" | "human" | "auto" | "open";
+type ModeFilter = "all" | "unassigned" | "mine" | "waiting" | "resolved" | "human" | "auto";
 type QueueFilter = "all" | CaseQueue;
 type MobileTab = "inbox" | "chat" | "inspector";
+type ComposerMode = "reply" | "note";
 
 export function App() {
   const [locale, setLocale] = useState<Locale>("en");
@@ -27,6 +28,7 @@ export function App() {
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [mobileTab, setMobileTab] = useState<MobileTab>("inbox");
   const [devOpen, setDevOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<ComposerMode>("reply");
   const [replyDraft, setReplyDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ text: string; isErr?: boolean } | null>(null);
@@ -73,9 +75,12 @@ export function App() {
     if (!workspace) return [];
     const q = search.trim().toLowerCase();
     return workspace.conversations.filter((conv) => {
+      if (modeFilter === "unassigned" && !conv.cases.some((c) => c.state === "open" && !c.assignee)) return false;
+      if (modeFilter === "mine" && !conv.cases.some((c) => c.assignee === actor && c.state !== "resolved")) return false;
+      if (modeFilter === "waiting" && !conv.cases.some((c) => c.state === "waiting")) return false;
+      if (modeFilter === "resolved" && !conv.cases.some((c) => c.state === "resolved")) return false;
       if (modeFilter === "human" && conv.automation_state !== "human") return false;
       if (modeFilter === "auto" && conv.automation_state !== "auto") return false;
-      if (modeFilter === "open" && !conv.cases.some((c) => c.state !== "resolved")) return false;
       if (queueFilter !== "all" && !conv.cases.some((c) => c.queue === queueFilter)) return false;
       if (q) {
         const hay = [
@@ -116,8 +121,14 @@ export function App() {
     await runAction(async () => {
       await api(`/api/conversations/${encodeURIComponent(selectedConv.conversation_id)}/staff-reply`, "POST", {
         text: replyDraft.trim(),
+        kind: composerMode,
       });
       setReplyDraft("");
+      if (composerMode === "note") {
+        return locale === "nl"
+          ? "Interne teamnotitie opgeslagen (niet zichtbaar voor medewerker)."
+          : "Internal staff note saved (never sent to worker).";
+      }
       return locale === "nl"
         ? "Gesimuleerd medewerkerbericht toegevoegd aan tijdlijn."
         : "Simulated staff reply recorded in conversation timeline.";
@@ -229,9 +240,12 @@ export function App() {
               {(
                 [
                   ["all", t.filterAll],
+                  ["unassigned", t.filterUnassigned],
+                  ["mine", t.filterMine],
+                  ["waiting", t.filterWaiting],
+                  ["resolved", t.filterResolved],
                   ["human", t.filterHuman],
                   ["auto", t.filterAuto],
-                  ["open", t.filterOpen],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -363,43 +377,72 @@ export function App() {
               </div>
 
               <div className="pane-scroll timeline">
-                {selectedConv.timeline.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`msg ${item.type} ${item.badge === "suppressed" ? "suppressed" : ""}`}
-                  >
-                    <div className="msg-head">
-                      <span>{item.title}</span>
-                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        {item.badge && <span className={`pill ${item.badge}`}>{item.badge.toUpperCase()}</span>}
-                        <span>{new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                      </div>
+                {selectedConv.timeline.map((item) =>
+                  item.type === "audit" ? (
+                    <div key={item.id} className="msg audit">
+                      <strong>{item.title}</strong> · {item.body} ·{" "}
+                      {new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                     </div>
-                    <div className={`msg-body ${item.redacted ? "redacted" : ""}`}>{item.body}</div>
-                  </div>
-                ))}
+                  ) : (
+                    <div
+                      key={item.id}
+                      className={`msg ${item.type} ${item.badge === "suppressed" ? "suppressed" : ""}`}
+                    >
+                      <div className="msg-head">
+                        <span>{item.title}</span>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          {item.badge && <span className={`pill ${item.badge}`}>{item.badge.toUpperCase()}</span>}
+                          <span>{new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                        </div>
+                      </div>
+                      <div className={`msg-body ${item.redacted ? "redacted" : ""}`}>{item.body}</div>
+                    </div>
+                  ),
+                )}
               </div>
 
               <form className="composer" onSubmit={handleSendReply}>
+                <div className="chip-row">
+                  <button
+                    type="button"
+                    className={`chip ${composerMode === "reply" ? "active" : ""}`}
+                    onClick={() => setComposerMode("reply")}
+                  >
+                    {t.composerModeReply}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip ${composerMode === "note" ? "active" : ""}`}
+                    onClick={() => setComposerMode("note")}
+                  >
+                    {t.composerModeNote}
+                  </button>
+                </div>
                 <div className="composer-row">
                   <input
                     type="text"
                     value={replyDraft}
                     onChange={(e) => setReplyDraft(e.target.value)}
-                    disabled={busy || selectedConv.automation_state !== "human"}
+                    disabled={busy || (composerMode === "reply" && selectedConv.automation_state !== "human")}
                     placeholder={
-                      selectedConv.automation_state === "human"
-                        ? t.composerPlaceholderHuman
-                        : t.composerPlaceholderAuto
+                      composerMode === "note"
+                        ? t.composerPlaceholderNote
+                        : selectedConv.automation_state === "human"
+                          ? t.composerPlaceholderHuman
+                          : t.composerPlaceholderAuto
                     }
                   />
                   <button
                     type="submit"
-                    className="btn primary"
-                    disabled={busy || selectedConv.automation_state !== "human" || !replyDraft.trim()}
+                    className={`btn ${composerMode === "note" ? "warn" : "primary"}`}
+                    disabled={
+                      busy ||
+                      !replyDraft.trim() ||
+                      (composerMode === "reply" && selectedConv.automation_state !== "human")
+                    }
                   >
                     <Send size={13} />
-                    {t.sendReply}
+                    {composerMode === "note" ? t.saveNote : t.sendReply}
                   </button>
                 </div>
                 <div className="composer-note">
