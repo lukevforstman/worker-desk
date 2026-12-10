@@ -122,6 +122,14 @@ export interface CaseActorScope {
 export type CaseTransitionCommand =
   | { kind: "claim"; case_id: string; expected_version: number; scope: CaseActorScope; at: string }
   | {
+      kind: "release";
+      case_id: string;
+      expected_version: number;
+      reason: string;
+      scope: CaseActorScope;
+      at: string;
+    }
+  | {
       kind: "wait";
       case_id: string;
       expected_version: number;
@@ -589,6 +597,21 @@ export async function transitionCase(
         if (prevState !== "open") throw new CaseLifecycleError("invalid_transition");
         nextState = "claimed";
         nextAssignee = cmd.scope.actor.trim();
+        break;
+      }
+      case "release": {
+        if (prevState !== "claimed") throw new CaseLifecycleError("invalid_transition");
+        const actor = cmd.scope.actor.trim();
+        if (existing.assignee !== actor && !cmd.scope.allowedQueues.includes("payroll")) {
+          throw new CaseLifecycleError("forbidden");
+        }
+        const trimmedReason = cmd.reason.trim();
+        if (!trimmedReason || trimmedReason.length > 280) {
+          throw new CaseLifecycleError("invalid_input");
+        }
+        nextState = "open";
+        nextAssignee = null;
+        reason = trimmedReason;
         break;
       }
       case "wait": {
