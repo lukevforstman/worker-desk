@@ -330,9 +330,10 @@ export async function createStaffReply(
       reply_id: replyId,
       conversation_id: kase.conversation_id,
       source_event_id: outboxEventId,
+      case_id: kase.case_id,
       action_id: outboxActionId,
       idempotency_key: idempotencyKey,
-      kind: "staff",
+      kind: "human",
       faq: null,
       actor: input.scope.actor,
       state: "pending",
@@ -830,7 +831,7 @@ export async function loadScopedCaseDetail(
     JOIN persistence_events ev ON ev.event_id = e.event_id
     JOIN persistence_decisions d ON d.event_id = e.event_id
     WHERE e.kind = 'reply'
-      AND e.envelope->>'kind' <> 'staff'
+      AND e.envelope->>'kind' <> 'human'
       AND ev.conversation_id = ${kase.conversation_id}
     ORDER BY e.event_id ASC
   `.execute(db);

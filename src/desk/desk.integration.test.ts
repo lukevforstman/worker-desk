@@ -248,7 +248,7 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
 
   let staffSendAttempts = 0;
   const testSender: OutboundSender = async (req) => {
-    if (req.kind === "staff") {
+    if (req.kind === "human") {
       staffSendAttempts += 1;
       if (staffSendAttempts === 1) {
         // Simulate network/transport uncertainty on first staff reply -> shared outbox marks 'unknown' (A7b)
@@ -589,8 +589,11 @@ test("ENG-04 FAIL corrections: D10 same-conversation transcript isolation, D4 sh
     assert.equal(effectsAfter.length, effectsBefore.length + 1, "Staff reply must create a real row in shared persistence_effects outbox");
     const outboxRow = effectsAfter.find((e) => e.effect_id === queuedReply.reply_id);
     assert.ok(outboxRow);
-    assert.equal((outboxRow.envelope as Record<string, unknown>).state, "pending");
-    assert.equal((outboxRow.envelope as Record<string, unknown>).provider_message_id, null);
+    const outboxEnv = outboxRow.envelope as Record<string, unknown>;
+    assert.equal(outboxEnv.kind, "human", "Staff outbox reply must use frozen reply.schema.json kind='human'");
+    assert.equal(outboxEnv.case_id, intakeCase.case_id, "Human outbox reply must include case_id per reply.schema.json");
+    assert.equal(outboxEnv.state, "pending");
+    assert.equal(outboxEnv.provider_message_id, null);
 
     // 4. Redaction check: start-desk.ts must not log fixture usernames or passwords
     const launcherSrc = readFileSync(new URL("./start-desk.ts", import.meta.url), "utf8");
