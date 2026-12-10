@@ -104,6 +104,7 @@ function buildIntake(opts: {
         action_id: actionId,
         idempotency_key: `${event.dedupe_key}:acknowledgment`,
         kind: "acknowledgment",
+        text: "[SYNTHETIC] Thanks for flagging this payroll issue. A payroll specialist will review it and follow up here.",
         faq: null,
         actor: "system",
         state: "pending",

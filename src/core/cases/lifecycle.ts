@@ -66,6 +66,7 @@ export interface AcknowledgmentReplyRecord extends Record<string, unknown> {
   action_id: string;
   idempotency_key: string;
   kind: "acknowledgment";
+  text: string;
   faq: null;
   actor: "system";
   state: "pending";
@@ -173,7 +174,19 @@ function assertNonBlankStaffActor(actor: string): void {
 
 function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
   const { event, decision, caseRecord, acknowledgment } = input;
+  const allowedDecisionKind =
+    decision.kind === "create_case" ||
+    (decision.kind === "safety_route" &&
+      decision.case.sup_id === "SUP-12" &&
+      decision.case.queue === "safety" &&
+      decision.case.severity === "urgent") ||
+    (decision.kind === "handoff_human" &&
+      decision.case.sup_id === "SUP-10" &&
+      decision.case.queue === "intake" &&
+      decision.case.severity === "routine");
+
   if (
+    !allowedDecisionKind ||
     decision.event_id !== event.event_id ||
     decision.conversation_id !== event.conversation_id ||
     caseRecord.conversation_id !== event.conversation_id ||
@@ -195,6 +208,9 @@ function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
       acknowledgment.source_event_id !== event.event_id ||
       acknowledgment.action_id !== decision.action_id ||
       acknowledgment.kind !== "acknowledgment" ||
+      typeof acknowledgment.text !== "string" ||
+      !acknowledgment.text.trim() ||
+      acknowledgment.text.length > 1000 ||
       acknowledgment.state !== "pending" ||
       acknowledgment.provider_message_id !== null ||
       acknowledgment.idempotency_key !== `${event.dedupe_key}:acknowledgment`
@@ -594,11 +610,15 @@ export async function transitionCase(
         if (!trimmedReason || trimmedReason.length > 280) {
           throw new CaseLifecycleError("invalid_input");
         }
+        const priorTag = env.outcome
+          ? ` [prior outcome: ${env.outcome.code} by ${env.outcome.confirmed_by} at ${env.outcome.confirmed_at}]`
+          : "";
+        const maxBase = Math.max(1, 280 - priorTag.length);
+        reason = `${trimmedReason.slice(0, maxBase)}${priorTag}`;
         nextState = "open";
         nextAssignee = null;
         nextOutcome = null;
         nextReopen = existing.reopen_count + 1;
-        reason = trimmedReason;
         break;
       }
     }

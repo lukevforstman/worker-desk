@@ -29,6 +29,12 @@
 | `node --test --test-reporter=tap "src/adapter/meta/**/*.test.ts"` | **PASS 31/31** |
 | `node --test --test-reporter=tap src/integration/inbound-pipeline.integration.test.ts` | **PASS 6/6** (disposable PG removed) |
 
+## S2 Integration Corrections (Part 1)
+- **CREATE** `src/integration/stage1-pipeline.ts` (`createStage1InboundSink`, `createStage1MetaIngress`) wiring signed ENG-01 Meta ingress through ENG-02 `routeInbound` into `persistStage1CaseIntake` (with atomic `SUP-02` acknowledgment text) and `persistInbound` (for FAQ replies, advancing `last_inbound_at`), preserving all classification (`create_case`, `safety_route`, `handoff_human`), scope, and reference validation.
+- **MODIFY** `src/core/cases/lifecycle.ts`: enforce non-blank acknowledgment `text`, strict `safety_route`/`handoff_human` classification invariants, and preserve prior confirmed resolution outcomes inside `history` `reason` (`[prior outcome: <code> by <actor> at <at>]`) + `persistence_audit_log` on reopen (100% compatible with frozen `case.schema.json` and `0002` CHECK constraints).
+- **CREATE** `src/core/cases/lifecycle-probe.ts` & `src/integration/stage1-pipeline.integration.test.ts` (**2/2 PASS**): proves signed payroll dispute → 1 restricted case + 1 pending ack, replay, concurrent convergence with 0 duplicate acks, pre-commit rollback & retry, FAQ/pickup/safety/handoff routes, and genuine OS child-process restart verification.
+- **Full verification:** `127/127 PASS` (`0` fail, `0` skipped, `0` todo; all disposable PG containers removed).
+
 ## S3 Operator Takeover Preparation (`PROPOSED` next slice)
 - **Scope (`A4`, `A4a`):** Transactional `claimCaseWithTakeover` locking `persistence_conversations -> persistence_cases -> persistence_effects` in global lock order: claims case (`expected_version`), flips `persistence_conversations.automation_state = 'human'` (`automation_version + 1`), atomically suppresses all `pending` FAQ replies for that `conversation_id` to terminal `suppressed` (`source: 'core'`), leaves already-`sending`/`accepted` replies honest, and writes redacted audit rows for both case claim and conversation takeover.
 - **Note:** Do not merge stacked S2 before S1 (`d1215af`) passes independent acceptance.
