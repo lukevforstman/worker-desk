@@ -13,6 +13,7 @@
 //      and validates numUpdatedRows === 1.
 import { sql, type Kysely } from "kysely";
 import type { DeliveryObservation } from "../adapter/meta/normalize.ts";
+import { isWithin24hReplyWindow } from "../core/cases/controls.ts";
 import type { PersistenceDatabase } from "../core/persistence/database.ts";
 
 export interface OutboundSendRequest {
@@ -169,35 +170,84 @@ export async function dispatchPendingReplies(
     report.recovered = await recoverInterruptedSends(db, { now });
   }
 
+  // Detect Migration 0002 persistence_controls table once (keeps 100% 0001-only compatibility).
+  const controlsProbe = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
+  `.execute(db);
+  const hasControlsTable = controlsProbe.rows[0]?.exists === true;
+
   for (let i = 0; i < maxBatch; i++) {
     const processed = await db.connection().execute(async (conn) => {
       let lockedEventId: string | null = null;
       try {
         const claimed = await conn.transaction().execute(async (trx) => {
+          const checkNow = now();
+          const checkNowIso = checkNow.toISOString();
+
           // 1. Unlocked peek for one eligible pending reply (zero locks acquired yet),
-          // then lock persistence_conversations FIRST and persistence_effects SECOND
-          // to strictly match claimCaseWithTakeover's global deadlock-free lock order.
-          const peek = await sql<{ event_id: string; conversation_id: string }>`
-            SELECT e.event_id, ev.conversation_id
-            FROM persistence_effects e
-            JOIN persistence_events ev ON ev.event_id = e.event_id
-            JOIN persistence_conversations c ON c.conversation_id = ev.conversation_id
-            WHERE e.kind = 'reply'
-              AND e.envelope->>'state' = 'pending'
-              AND NOT (
-                e.envelope->>'kind' = 'faq'
-                AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
-              )
-            ORDER BY e.event_id
-            LIMIT 1
-          `.execute(trx);
+          // respecting human takeover, global kill switch (if 0002), and 24h reply window (if last_inbound_at set).
+          const peek = hasControlsTable
+            ? await sql<{ event_id: string; conversation_id: string; environment: string }>`
+                SELECT e.event_id, ev.conversation_id, ev.environment
+                FROM persistence_effects e
+                JOIN persistence_events ev ON ev.event_id = e.event_id
+                JOIN persistence_conversations c ON c.conversation_id = ev.conversation_id
+                LEFT JOIN persistence_controls ctrl ON ctrl.environment = ev.environment
+                WHERE e.kind = 'reply'
+                  AND e.envelope->>'state' = 'pending'
+                  AND NOT (
+                    e.envelope->>'kind' = 'faq'
+                    AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
+                  )
+                  AND NOT (
+                    e.envelope->>'kind' = 'faq'
+                    AND COALESCE(ctrl.automation_enabled, true) = false
+                  )
+                  AND (
+                    (to_jsonb(c)->>'last_inbound_at') IS NULL
+                    OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
+                  )
+                ORDER BY e.event_id
+                LIMIT 1
+              `.execute(trx)
+            : await sql<{ event_id: string; conversation_id: string; environment: string }>`
+                SELECT e.event_id, ev.conversation_id, ev.environment
+                FROM persistence_effects e
+                JOIN persistence_events ev ON ev.event_id = e.event_id
+                JOIN persistence_conversations c ON c.conversation_id = ev.conversation_id
+                WHERE e.kind = 'reply'
+                  AND e.envelope->>'state' = 'pending'
+                  AND NOT (
+                    e.envelope->>'kind' = 'faq'
+                    AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
+                  )
+                  AND (
+                    (to_jsonb(c)->>'last_inbound_at') IS NULL
+                    OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
+                  )
+                ORDER BY e.event_id
+                LIMIT 1
+              `.execute(trx);
 
           const candidate = peek.rows[0];
           if (!candidate) return null;
 
-          // 2. Lock persistence_conversations FIRST (strict global lock order).
-          const convLock = await sql<{ automation_state: string }>`
-            SELECT COALESCE(to_jsonb(c)->>'automation_state', 'auto') AS automation_state
+          // 2. Lock persistence_controls FOR SHARE first (if present), then persistence_conversations FOR UPDATE
+          // to strictly preserve global lock order: controls -> conversations -> effects.
+          let automationEnabled = true;
+          if (hasControlsTable) {
+            const ctrlLock = await sql<{ automation_enabled: boolean }>`
+              SELECT automation_enabled
+              FROM persistence_controls
+              WHERE environment = ${candidate.environment}
+              FOR SHARE
+            `.execute(trx);
+            automationEnabled = ctrlLock.rows[0]?.automation_enabled ?? true;
+          }
+
+          const convLock = await sql<{ automation_state: string; last_inbound_at: string | null }>`
+            SELECT COALESCE(to_jsonb(c)->>'automation_state', 'auto') AS automation_state,
+                   (to_jsonb(c)->>'last_inbound_at') AS last_inbound_at
             FROM persistence_conversations c
             WHERE c.conversation_id = ${candidate.conversation_id}
             FOR UPDATE
@@ -230,6 +280,13 @@ export async function dispatchPendingReplies(
           const row = result.rows[0];
           if (!row) return null;
           if (row.envelope.kind === "faq" && convLock.rows[0]?.automation_state === "human") {
+            return null;
+          }
+          if (row.envelope.kind === "faq" && !automationEnabled) {
+            return null;
+          }
+          const lastInboundAt = convLock.rows[0]?.last_inbound_at ?? null;
+          if (lastInboundAt && !isWithin24hReplyWindow(lastInboundAt, checkNow)) {
             return null;
           }
 

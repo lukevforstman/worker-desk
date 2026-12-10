@@ -37,12 +37,17 @@ import type { RoutingContext } from "./inbound-pipeline.ts";
 export const SYNTHETIC_PAYROLL_ACK_TEXT =
   "[SYNTHETIC] Thanks for flagging this payroll issue. Please do not share documents, BSN, or bank details here; a payroll colleague will follow up.";
 
+export const SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT =
+  "[SYNTHETIC] Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";
+
 export type FaqIntakeCheckpoint = (stage: "after_faq_effect" | "after_timestamp") => void | Promise<void>;
 
 export interface Stage1InboundSinkDeps {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
   resolveContext: (event: InboundEvent) => RoutingContext | Promise<RoutingContext | undefined> | undefined;
+  /** Optional approved first-contact disclosure text (FR-01). When set, prepended once atomically on first reply. */
+  firstContactDisclosureText?: string;
   now?: () => Date;
   nextId?: () => string;
   caseCheckpoint?: CaseIntakeCheckpoint;
@@ -67,8 +72,9 @@ function toNormalizedEvent(event: InboundEvent): NormalizedEvent {
 async function persistStage1FaqAtomic(
   db: Kysely<PersistenceDatabase>,
   input: PersistInput,
-  checkpoint?: FaqIntakeCheckpoint,
+  options: { checkpoint?: FaqIntakeCheckpoint; firstContactDisclosureText?: string } = {},
 ): Promise<PersistReceipt> {
+  const { checkpoint, firstContactDisclosureText } = options;
   const { event, decision, effect } = input;
   if (effect.kind !== "reply" || decision.kind !== "answer_faq") {
     throw new PersistenceRejected("references");
@@ -164,6 +170,35 @@ async function persistStage1FaqAtomic(
     `.execute(trx);
     if (checkpoint) await checkpoint("after_timestamp");
 
+    // S6 (FR-01): Atomic first-contact disclosure — prepend once when first_contact_disclosed_at IS NULL.
+    let finalDecision = decision;
+    if (firstContactDisclosureText?.trim() && !conv.first_contact_disclosed_at) {
+      const baseText = typeof decision.text === "string" ? decision.text : "";
+      const combined = `${firstContactDisclosureText.trim()}\n\n${baseText}`.trim();
+      if (Array.from(combined).length > 1000) {
+        throw new PersistenceRejected("references");
+      }
+      finalDecision = { ...decision, text: combined };
+      await trx
+        .updateTable("persistence_conversations")
+        .set({ first_contact_disclosed_at: event.received_at })
+        .where("conversation_id", "=", event.conversation_id)
+        .execute();
+      await trx
+        .insertInto("persistence_audit_log")
+        .values({
+          audit_id: randomUUID(),
+          environment: event.environment,
+          entity_kind: "conversation",
+          entity_id: event.conversation_id,
+          action: "first_contact_disclosed",
+          actor: "system",
+          revision: conv.automation_version,
+          at: event.received_at,
+        })
+        .execute();
+    }
+
     await trx
       .insertInto("persistence_events")
       .values({
@@ -180,9 +215,9 @@ async function persistStage1FaqAtomic(
     await trx
       .insertInto("persistence_decisions")
       .values({
-        action_id: decision.action_id,
+        action_id: finalDecision.action_id,
         event_id: event.event_id,
-        envelope: JSON.stringify(decision),
+        envelope: JSON.stringify(finalDecision),
       })
       .execute();
 
@@ -334,6 +369,9 @@ export function createStage1InboundSink(
       ? {
           ...externalContext,
           automation: existingConv?.automation_state === "human" ? "human" : externalContext.automation,
+          // When approved firstContactDisclosureText is configured, routeInbound can match FAQ cards
+          // for fresh conversations while persistStage1FaqAtomic atomically attaches & records disclosure.
+          firstContact: deps.firstContactDisclosureText ? false : externalContext.firstContact,
         }
       : undefined;
 
@@ -411,7 +449,10 @@ export function createStage1InboundSink(
       return receipt;
     }
 
-    const persisted = await persistStage1FaqAtomic(deps.db, routed.input, deps.faqCheckpoint);
+    const persisted = await persistStage1FaqAtomic(deps.db, routed.input, {
+      checkpoint: deps.faqCheckpoint,
+      firstContactDisclosureText: deps.firstContactDisclosureText,
+    });
     const receipt: DurableReceipt = {
       status: persisted.status,
       dedupe_key: event.dedupe_key,
