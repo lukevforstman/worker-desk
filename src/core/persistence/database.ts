@@ -1,11 +1,17 @@
 import { readFile } from "node:fs/promises";
 import { Kysely, PostgresDialect, sql } from "kysely";
-import type { JSONColumnType } from "kysely";
+import type { Generated, JSONColumnType } from "kysely";
 import { Pool } from "pg";
 import type { PoolConfig } from "pg";
 
 export type Environment = "local" | "staging";
 export type EffectKind = "case" | "reply";
+export type AutomationState = "auto" | "human";
+export type CaseQueue = "intake" | "operations" | "payroll" | "safety" | "restricted_welfare";
+export type CaseVisibility = "queue" | "restricted";
+export type CaseSeverity = "routine" | "time_sensitive" | "urgent";
+export type CaseState = "open" | "claimed" | "waiting" | "resolved";
+export type AuditEntityKind = "conversation" | "case" | "reply" | "control";
 
 export interface Inbox {
   environment: Environment;
@@ -23,7 +29,12 @@ interface ConversationScope {
 
 export interface PersistenceDatabase {
   persistence_inboxes: Inbox;
-  persistence_conversations: ConversationScope;
+  persistence_conversations: ConversationScope & {
+    automation_state: Generated<AutomationState>;
+    automation_version: Generated<number>;
+    first_contact_disclosed_at: Generated<Date | string | null>;
+    last_inbound_at: Generated<Date | string | null>;
+  };
   persistence_events: ConversationScope & {
     event_id: string;
     dedupe_key: string;
@@ -42,16 +53,66 @@ export interface PersistenceDatabase {
     idempotency_key: string | null;
     envelope: JSONColumnType<Record<string, unknown>>;
   };
+  persistence_cases: ConversationScope & {
+    case_id: string;
+    sup_id: string;
+    queue: CaseQueue;
+    visibility: CaseVisibility;
+    severity: CaseSeverity;
+    state: CaseState;
+    assignee: string | null;
+    version: Generated<number>;
+    next_update_due: Date | string | null;
+    reopen_count: Generated<number>;
+    envelope: JSONColumnType<Record<string, unknown>>;
+    created_at: Date | string;
+    updated_at: Date | string;
+  };
+  persistence_case_events: {
+    event_id: string;
+    case_id: string;
+    action_id: string;
+    created_at: Date | string;
+  };
+  persistence_controls: {
+    environment: Environment;
+    automation_enabled: Generated<boolean>;
+    version: Generated<number>;
+    updated_by: string;
+    updated_at: Date | string;
+  };
+  persistence_audit_log: {
+    audit_id: string;
+    environment: Environment;
+    entity_kind: AuditEntityKind;
+    entity_id: string;
+    action: string;
+    actor: string;
+    revision: number | null;
+    at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
   return new Kysely({ dialect: new PostgresDialect({ pool: new Pool(config) }) });
 }
 
-export async function migrateSlice1(db: Kysely<PersistenceDatabase>, direction: "up" | "down"): Promise<void> {
-  const file = direction === "up" ? "0001_slice_1_persistence.up.sql" : "0001_slice_1_persistence.down.sql";
+async function runMigrationFile(db: Kysely<PersistenceDatabase>, file: string): Promise<void> {
   const statement = await readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8");
   await db.transaction().execute(async (trx) => {
     await sql.raw(statement).execute(trx);
   });
+}
+
+export async function migrateSlice1(db: Kysely<PersistenceDatabase>, direction: "up" | "down"): Promise<void> {
+  const file = direction === "up" ? "0001_slice_1_persistence.up.sql" : "0001_slice_1_persistence.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateStage1Lifecycle(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0002_stage1_lifecycle.up.sql" : "0002_stage1_lifecycle.down.sql";
+  await runMigrationFile(db, file);
 }
