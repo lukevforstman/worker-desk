@@ -165,7 +165,7 @@ async function bindConversation(trx: Tx, event: NormalizedEvent): Promise<void> 
   let bound = await select.executeTakeFirst();
   if (!bound) {
     await trx.insertInto("persistence_conversations").values({ conversation_id, worker_ref, environment, inbox_id })
-      .onConflict((conflict) => conflict.column("conversation_id").doNothing()).execute();
+      .onConflict((conflict) => conflict.doNothing()).execute();
     bound = await select.executeTakeFirstOrThrow();
   }
   assertScope(bound, event);
