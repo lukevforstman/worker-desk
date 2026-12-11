@@ -21,7 +21,13 @@ import { createStage1InboundSink } from "../../integration/stage1-pipeline.ts";
 import { createWahaIngress, signWahaPayload, type WahaAdapterConfig } from "./waha-ingress.ts";
 import { createWahaOutboundSender } from "./waha-outbound.ts";
 import { createWahaWebhookHttpServer } from "./waha-server.ts";
-import { ensureWahaRoutesTable, getWahaChatId, saveWahaChatRoute } from "./waha-store.ts";
+import {
+  ensureWahaRoutesTable,
+  getRawWahaProviderMessageId,
+  getWahaChatId,
+  saveWahaChatRoute,
+  saveWahaProviderMessageId,
+} from "./waha-store.ts";
 
 const PG_IMAGE = "postgres:18.7-alpine";
 const WEBHOOK_SECRET = "synthetic-waha-webhook-secret-demo-only";
@@ -340,7 +346,9 @@ describe("WD-2 WAHA prototype adapter (real disposable PostgreSQL)", () => {
         baseUrl: wahaApi.baseUrl,
         apiKey: WAHA_API_KEY,
         session: "default",
+        providerIdSalt: WORKER_REF_SALT,
         resolveChatId: (workerRef) => getWahaChatId(db, workerRef),
+        onProviderMessageId: (mapping) => saveWahaProviderMessageId(db, mapping),
       });
 
       const dispatchResult = await dispatchPendingReplies(db, wahaSender, { maxBatch: 10 });
@@ -355,6 +363,164 @@ describe("WD-2 WAHA prototype adapter (real disposable PostgreSQL)", () => {
       assert.equal(match.body.session, "default");
       assert.equal(typeof match.body.text, "string");
       assert.ok((match.body.text as string).length > 10);
+
+      // Finding 2 test (b): WAHA ID containing phone number + chat ID ("true_31600000222@c.us_WAHA_OUT_01")
+      // MUST NEVER appear raw in core persistence_effects; core stores only an opaque token, while
+      // raw mapping lives strictly in protected desk_waha_message_ids.
+      const replyEffects = await verifierDb
+        .selectFrom("persistence_effects")
+        .selectAll()
+        .where("kind", "=", "reply")
+        .execute();
+      assert.ok(replyEffects.length >= 1);
+      let foundMappedRaw = false;
+      for (const eff of replyEffects) {
+        const env = eff.envelope as Record<string, unknown>;
+        const pmid = env.provider_message_id;
+        assert.equal(typeof pmid, "string");
+        assert.ok((pmid as string).startsWith("wamid.waha_out_"));
+        assert.equal((pmid as string).includes("31600000222"), false, "Core outbox provider_message_id must not contain phone digits");
+        assert.equal((pmid as string).includes("@c.us"), false, "Core outbox provider_message_id must not contain chat ID");
+        assert.equal(JSON.stringify(env).includes("31600000222"), false, "Core outbox envelope must not contain phone digits");
+        const raw = await getRawWahaProviderMessageId(verifierDb, pmid as string);
+        if (raw === "true_31600000222@c.us_WAHA_OUT_01") {
+          foundMappedRaw = true;
+        }
+      }
+      assert.equal(foundMappedRaw, true, "Protected WAHA store must hold opaque -> raw provider ID mapping");
+    } finally {
+      await webhook.close();
+      await wahaApi.close();
+    }
+  });
+
+  it("rejects fabricated acceptance on WAHA 201 without ID (test a) and accepts normal opaque WAHA ID (test c)", async () => {
+    const inboundSink = createStage1InboundSink({
+      db,
+      cards: SYNTHETIC_FAQ_CARDS,
+      resolveContext: () => ({
+        locale: "en",
+        automation: "auto",
+        firstContact: false,
+      }),
+    });
+    const ingress = createWahaIngress(config, {
+      inboundSink,
+      onChatRoute: (route) => saveWahaChatRoute(db, route),
+    });
+    const webhookServer = createWahaWebhookHttpServer({ ingress });
+    const webhook = await listen(webhookServer);
+
+    let nextWahaResponseBody: Record<string, unknown> = {};
+    const wahaServer = createServer(async (_req, res) => {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify(nextWahaResponseBody));
+    });
+    const wahaApi = await listen(wahaServer);
+
+    const wahaSender = createWahaOutboundSender({
+      baseUrl: wahaApi.baseUrl,
+      apiKey: WAHA_API_KEY,
+      session: "default",
+      providerIdSalt: WORKER_REF_SALT,
+      resolveChatId: (workerRef) => getWahaChatId(db, workerRef),
+      onProviderMessageId: (mapping) => saveWahaProviderMessageId(db, mapping),
+    });
+
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      // Test (a): WAHA 201 with NO provider message ID -> NOT accepted, provider_message_id stays null, retryable (failed)
+      nextWahaResponseBody = {};
+      const missingIdPayload = Buffer.from(
+        JSON.stringify({
+          event: "message",
+          session: "default",
+          payload: {
+            id: "false_31600000333@c.us_WAHA_MSG_NO_ID",
+            from: "31600000333@c.us",
+            fromMe: false,
+            body: "My payslip is missing eight hours.",
+            timestamp: nowSec,
+            hasMedia: false,
+          },
+        }),
+        "utf8",
+      );
+      const r1 = await fetch(`${webhook.baseUrl}/webhooks/waha`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-hmac": signWahaPayload(missingIdPayload, WEBHOOK_SECRET),
+          "x-webhook-hmac-algorithm": "sha512",
+        },
+        body: missingIdPayload,
+      });
+      assert.equal(r1.status, 200);
+      const r1Json = (await r1.json()) as { event_id: string };
+
+      const dispatchNoId = await dispatchPendingReplies(db, wahaSender, { maxBatch: 10 });
+      assert.equal(dispatchNoId.accepted, 0, "WAHA 201 without ID must NOT be accepted");
+      assert.equal(dispatchNoId.failed, 1, "WAHA 201 without ID must be marked failed (retryable)");
+
+      const effNoId = await verifierDb
+        .selectFrom("persistence_effects")
+        .selectAll()
+        .where("event_id", "=", r1Json.event_id)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow();
+      const envNoId = effNoId.envelope as Record<string, unknown>;
+      assert.notEqual(envNoId.state, "accepted");
+      assert.equal(envNoId.state, "failed");
+      assert.equal(envNoId.provider_message_id, null);
+
+      // Test (c): Normal WAHA ID -> accepted cleanly with opaque token in core and raw mapping in protected store
+      nextWahaResponseBody = { id: "3EB0C767D097B7C7C030" };
+      const normalIdPayload = Buffer.from(
+        JSON.stringify({
+          event: "message",
+          session: "default",
+          payload: {
+            id: "false_31600000444@c.us_WAHA_MSG_NORMAL_ID",
+            from: "31600000444@c.us",
+            fromMe: false,
+            body: "My payslip is missing eight hours.",
+            timestamp: nowSec,
+            hasMedia: false,
+          },
+        }),
+        "utf8",
+      );
+      const r2 = await fetch(`${webhook.baseUrl}/webhooks/waha`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-hmac": signWahaPayload(normalIdPayload, WEBHOOK_SECRET),
+          "x-webhook-hmac-algorithm": "sha512",
+        },
+        body: normalIdPayload,
+      });
+      assert.equal(r2.status, 200);
+      const r2Json = (await r2.json()) as { event_id: string };
+
+      const dispatchNormal = await dispatchPendingReplies(db, wahaSender, { maxBatch: 10 });
+      assert.equal(dispatchNormal.accepted, 1);
+      assert.equal(dispatchNormal.failed, 0);
+
+      const effNormal = await verifierDb
+        .selectFrom("persistence_effects")
+        .selectAll()
+        .where("event_id", "=", r2Json.event_id)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow();
+      const envNormal = effNormal.envelope as Record<string, unknown>;
+      assert.equal(envNormal.state, "accepted");
+      assert.equal(typeof envNormal.provider_message_id, "string");
+      assert.ok((envNormal.provider_message_id as string).startsWith("wamid.waha_out_"));
+      assert.equal(
+        await getRawWahaProviderMessageId(verifierDb, envNormal.provider_message_id as string),
+        "3EB0C767D097B7C7C030",
+      );
     } finally {
       await webhook.close();
       await wahaApi.close();

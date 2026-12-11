@@ -16,7 +16,12 @@ import { createStage1InboundSink } from "../../integration/stage1-pipeline.ts";
 import { createWahaIngress } from "./waha-ingress.ts";
 import { createWahaOutboundSender } from "./waha-outbound.ts";
 import { createWahaWebhookHttpServer } from "./waha-server.ts";
-import { ensureWahaRoutesTable, getWahaChatId, saveWahaChatRoute } from "./waha-store.ts";
+import {
+  ensureWahaRoutesTable,
+  getWahaChatId,
+  saveWahaChatRoute,
+  saveWahaProviderMessageId,
+} from "./waha-store.ts";
 
 const cards = JSON.parse(
   readFileSync(new URL("../../../fixtures/faq-cards.json", import.meta.url), "utf8"),
@@ -66,7 +71,9 @@ async function main(): Promise<void> {
     baseUrl: wahaBaseUrl,
     apiKey: wahaApiKey,
     session: wahaSession,
+    providerIdSalt: workerRefSalt,
     resolveChatId: (workerRef) => getWahaChatId(db, workerRef),
+    onProviderMessageId: (mapping) => saveWahaProviderMessageId(db, mapping),
   });
 
   const inboundSink = createStage1InboundSink({
