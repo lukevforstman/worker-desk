@@ -433,6 +433,45 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
       })).status,
       400,
     );
+    // Resolve gate: no saved category must fail before any inference
+    const noCatBlocked = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/resolve`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 5, outcome_code: "action_completed" },
+    });
+    assert.equal(noCatBlocked.status, 400);
+    assert.equal(noCatBlocked.json.error, "resolve_gate_failed");
+    assert.deepEqual(noCatBlocked.json.missing, ["category"]);
+
+    // Save category = pay without required pay fields -> blocked on pay.period + pay.hours_disputed
+    assert.equal(
+      (await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/triage`, {
+        method: "PATCH",
+        cookie: joost,
+        body: { category: "pay" },
+      })).status,
+      200,
+    );
+    const gateBlocked = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/resolve`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 5, outcome_code: "action_completed" },
+    });
+    assert.equal(gateBlocked.status, 400);
+    assert.equal(gateBlocked.json.error, "resolve_gate_failed");
+    assert.deepEqual(gateBlocked.json.missing, ["pay.period", "pay.hours_disputed"]);
+
+    // Fill required pay intake fields -> resolve succeeds
+    const payPatch = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/triage`, {
+      method: "PATCH",
+      cookie: joost,
+      body: {
+        category: "pay",
+        intake_form: { period: "Week 48", hours_disputed: 4, docs_status: "received_verified" },
+      },
+    });
+    assert.equal(payPatch.status, 200);
+
     assert.equal(
       (await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/resolve`, {
         method: "POST",

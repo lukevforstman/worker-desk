@@ -1,4 +1,4 @@
-// ENG-03 Staff Desk Frontend (Stage 1, no AI — real PostgreSQL API, D1–D10).
+// ENG-03 Staff Desk Frontend — Triage & Task Desk v1 (Stage 1, no AI — real PostgreSQL API).
 (() => {
   const COPY = {
     en: {
@@ -6,15 +6,23 @@
       username: "Username", password: "Password", loginBtn: "Log in",
       loginNotice: "Stage 1 simple login (username = password). Final invite-only + MFA + recovery (A8e–f) comes later.",
       searchCmd: "Search or run a command", logout: "Log out", dutyOn: "On duty", dutyOff: "Off duty",
-      views: "Views", queues: "Queues", unassigned: "Unassigned", mine: "My cases", waiting: "Waiting", resolved: "Resolved",
+      modeTriage: "Triage", modeTaskDesk: "Task Desk",
+      triageViews: "Triage views", queues: "Queues",
+      unassigned: "Unassigned", mine_due_today: "Mine due today", overdue: "Overdue", urgent: "Urgent",
+      sick_today: "Sick today", pickup: "Pickup", pay: "Pay", waiting: "Waiting",
+      window_closing_4h: "Window <4h", all_open: "All open", resolved: "Resolved",
       all: "All queues", intake: "Intake", operations: "Operations", payroll: "Payroll", safety: "Safety", restricted_welfare: "Restricted welfare",
-      searchPlaceholder: "Filter by worker ref, SUP, queue...", empty: "Nothing waiting here.",
+      grp_overdue: "Overdue", grp_today: "Today", grp_tomorrow: "Tomorrow", grp_later: "Later", grp_waiting: "Waiting",
+      searchPlaceholder: "Search worker ref, name, category, notes...", empty: "Nothing waiting here.",
       noCase: "No case open. Pick a case from the list.", claim: "Claim case", release: "Release", wait: "Set waiting",
       resume: "Resume", resolve: "Resolve", reopen: "Reopen", handback: "Handback to auto",
-      replyTab: "Reply on WhatsApp", noteTab: "Internal note (staff only)", sendReply: "Send reply", saveNote: "Save note",
+      replyTab: "Reply on WhatsApp", noteTab: "Internal note (staff only)", sendReply: "Send reply", sending: "Sending...", saveNote: "Save note",
       claimToReply: "Claim this case to reply. A case has one owner at a time.",
-      windowExpired: "24-hour reply window expired. Free-form WhatsApp replies blocked; internal notes still work.",
-      history: "History", outcome: "Outcome", notResolved: "Not resolved yet", back: "Back",
+      windowExpired: "24-hour WhatsApp window closed. Free-form reply locked; template-only mode active (unapproved templates blocked). Internal notes still work.",
+      history: "History & Audit", outcome: "Outcome", notResolved: "Not resolved yet", back: "Back",
+      workerCard: "Worker profile", triageCard: "Case triage", intakeCard: "Category intake", tasksCard: "Follow-up & Snooze",
+      noDiagnosisNotice: "Operational sick-call details only — never record diagnosis or medical info.",
+      privacyNotice: "No BSN, IBAN, ID number, or payslip uploads in these fields.",
       outcomes: [
         ["answered", "Answered the question"],
         ["action_completed", "Fixed by our team"],
@@ -28,15 +36,23 @@
       username: "Gebruikersnaam", password: "Wachtwoord", loginBtn: "Inloggen",
       loginNotice: "Fase 1 eenvoudige login (gebruikersnaam = wachtwoord). Definitieve uitnodiging + MFA + herstel (A8e–f) volgt later.",
       searchCmd: "Zoek of voer een opdracht uit", logout: "Uitloggen", dutyOn: "Dienst aan", dutyOff: "Dienst uit",
-      views: "Overzichten", queues: "Wachtrijen", unassigned: "Niet toegewezen", mine: "Mijn meldingen", waiting: "Wacht", resolved: "Afgerond",
+      modeTriage: "Triage", modeTaskDesk: "Takenlijst",
+      triageViews: "Triage-overzichten", queues: "Wachtrijen",
+      unassigned: "Niet toegewezen", mine_due_today: "Mijn vandaag", overdue: "Verlopen", urgent: "Urgent",
+      sick_today: "Ziek vandaag", pickup: "Vervoer / Pickup", pay: "Salaris", waiting: "Wachtend",
+      window_closing_4h: "Venster <4u", all_open: "Alles open", resolved: "Afgerond",
       all: "Alle wachtrijen", intake: "Intake", operations: "Uitvoering", payroll: "Salaris", safety: "Veiligheid", restricted_welfare: "Welzijn (afgeschermd)",
-      searchPlaceholder: "Filter op medewerker, SUP, wachtrij...", empty: "Niets te doen hier.",
+      grp_overdue: "Verlopen", grp_today: "Vandaag", grp_tomorrow: "Morgen", grp_later: "Later", grp_waiting: "Wachtend",
+      searchPlaceholder: "Zoek op medewerker, naam, categorie, notities...", empty: "Niets te doen hier.",
       noCase: "Geen melding open. Kies een melding uit de lijst.", claim: "Oppakken", release: "Vrijgeven", wait: "Op wachten zetten",
       resume: "Hervatten", resolve: "Afronden", reopen: "Heropenen", handback: "Terug naar auto",
-      replyTab: "Antwoord via WhatsApp", noteTab: "Interne notitie (alleen team)", sendReply: "Versturen", saveNote: "Notitie opslaan",
+      replyTab: "Antwoord via WhatsApp", noteTab: "Interne notitie (alleen team)", sendReply: "Versturen", sending: "Versturen...", saveNote: "Notitie opslaan",
       claimToReply: "Pak deze melding op om te antwoorden. Een melding heeft altijd één eigenaar.",
-      windowExpired: "24-uurs venster verlopen. Vrije WhatsApp-antwoorden geblokkeerd; interne notities werken nog wel.",
-      history: "Geschiedenis", outcome: "Uitkomst", notResolved: "Nog niet afgerond", back: "Terug",
+      windowExpired: "24-uurs WhatsApp-venster gesloten. Vrije tekst geblokkeerd; alleen goedgekeurde templates. Interne notities werken nog wel.",
+      history: "Geschiedenis & Audit", outcome: "Uitkomst", notResolved: "Nog niet afgerond", back: "Terug",
+      workerCard: "Medewerkerprofiel", triageCard: "Triagevelden", intakeCard: "Categorie-intake", tasksCard: "Opvolging & Snooze",
+      noDiagnosisNotice: "Alleen operationele ziekmelding — nooit diagnose of medische info invoeren.",
+      privacyNotice: "Geen BSN, IBAN, ID-nummer of loonstrook in deze velden.",
       outcomes: [
         ["answered", "Vraag beantwoord"],
         ["action_completed", "Opgelost door ons team"],
@@ -47,6 +63,20 @@
     },
   };
 
+  const TRIAGE_VIEWS = [
+    "unassigned",
+    "mine_due_today",
+    "overdue",
+    "urgent",
+    "sick_today",
+    "pickup",
+    "pay",
+    "waiting",
+    "window_closing_4h",
+    "all_open",
+    "resolved",
+  ];
+
   const state = {
     lang: "en",
     theme: window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light",
@@ -54,19 +84,24 @@
     staff: null,
     data: null,
     detail: null,
-    view: "unassigned",
+    mode: "triage", // "triage" | "task_desk"
+    view: "all_open",
     queue: "all",
     search: "",
     selectedId: null,
     composerMode: "reply",
     draft: "",
+    sendingReply: false,
+    pendingReplyIdemKey: null,
     showResolve: false,
     showReconcile: false,
+    autosaveMsg: "",
   };
 
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const L = () => COPY[state.lang];
+  let presenceTimer = null;
 
   function applyTheme() {
     document.documentElement.dataset.theme = state.theme;
@@ -87,22 +122,122 @@
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const json = await res.json();
-    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const extra = Array.isArray(json.missing) ? ` (missing: ${json.missing.join(", ")})` : "";
+      const err = new Error((json.message || json.error || `HTTP ${res.status}`) + extra);
+      err.payload = json;
+      throw err;
+    }
     return json;
+  }
+
+  function formatWindowBadge(status, remainingMin) {
+    if (status === "closed") return "24h: Closed (template only)";
+    if (remainingMin == null) return "24h: Active";
+    const hrs = Math.floor(remainingMin / 60);
+    const mins = remainingMin % 60;
+    if (status === "closing_soon") return `24h: <4h (${hrs}h ${mins}m)`;
+    return `24h: ${hrs}h ${mins}m`;
+  }
+
+  function toDatetimeLocal(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  }
+
+  function matchesSearch(c, q) {
+    if (!q) return true;
+    const hay = [
+      c.worker_ref,
+      c.worker_profile?.display_name || "",
+      c.sup_id,
+      c.queue,
+      c.category,
+      c.priority,
+      c.summary || "",
+      c.next_action_text || "",
+      c.preview || "",
+      c.notes_text || "",
+      (c.tags || []).join(" "),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  }
+
+  function matchesView(c) {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const nowMs = Date.now();
+    const endOfToday = Date.parse(`${todayStr}T23:59:59.999Z`);
+    const tasks = (state.data?.tasks || []).filter((t) => t.case_id === c.case_id && t.status !== "done");
+
+    if (state.view === "resolved") return c.state === "resolved";
+    if (c.state === "resolved") return false;
+    if (state.view === "all_open") return true;
+    if (state.view === "unassigned") return c.state === "open" && !c.assignee;
+    if (state.view === "mine_due_today") {
+      const ownDue = c.assignee === state.staff.actor && c.due_at && Date.parse(c.due_at) <= endOfToday;
+      const taskDue = tasks.some((t) => t.assignee === state.staff.actor && Date.parse(t.due_at) <= endOfToday);
+      return Boolean(ownDue || taskDue);
+    }
+    if (state.view === "overdue") {
+      const caseOver = c.due_at && Date.parse(c.due_at) < nowMs;
+      const taskOver = tasks.some((t) => Date.parse(t.due_at) < nowMs);
+      return Boolean(caseOver || taskOver);
+    }
+    if (state.view === "urgent") return c.priority === "urgent";
+    if (state.view === "sick_today") {
+      if (c.category !== "sick") return false;
+      const f = c.intake_form || {};
+      return f.first_sick_date === todayStr || String(f.reported_at || "").slice(0, 10) === todayStr || String(c.created_at || "").slice(0, 10) === todayStr;
+    }
+    if (state.view === "pickup") return c.category === "transport";
+    if (state.view === "pay") return c.category === "pay";
+    if (state.view === "waiting") return c.state === "waiting" || c.waiting_on !== "none";
+    if (state.view === "window_closing_4h") return c.window_status === "closing_soon";
+    return true;
   }
 
   function filteredCases() {
     if (!state.data) return [];
     const q = state.search.trim().toLowerCase();
     return state.data.cases.filter((c) => {
-      if (state.view === "unassigned" && c.state !== "open") return false;
-      if (state.view === "mine" && !(c.assignee === state.staff.actor && c.state !== "resolved")) return false;
-      if (state.view === "waiting" && c.state !== "waiting") return false;
-      if (state.view === "resolved" && c.state !== "resolved") return false;
+      if (state.mode === "triage" && !matchesView(c)) return false;
+      if (state.mode === "task_desk" && c.state === "resolved") return false;
       if (state.queue !== "all" && c.queue !== state.queue) return false;
-      if (q && !`${c.worker_ref} ${c.sup_id} ${c.queue} ${c.preview}`.toLowerCase().includes(q)) return false;
+      if (!matchesSearch(c, q)) return false;
       return true;
     });
+  }
+
+  function startPresenceHeartbeat() {
+    if (presenceTimer) clearInterval(presenceTimer);
+    presenceTimer = setInterval(async () => {
+      if (!state.staff || !state.selectedId) return;
+      try {
+        const res = await api(`/api/cases/${encodeURIComponent(state.selectedId)}/presence`, "POST", {});
+        if (state.detail && state.detail.case.case_id === state.selectedId) {
+          state.detail.active_viewers = res.active_viewers || [];
+          renderCollisionBar();
+        }
+      } catch {
+        // Ignore transient presence heartbeat errors
+      }
+    }, 25000);
+  }
+
+  function renderCollisionBar() {
+    const bar = $("#dkCollision");
+    if (!bar || !state.detail) return;
+    const viewers = state.detail.active_viewers || [];
+    if (!viewers.length) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    bar.textContent = `⚠ Collision warning: also viewing this case — ${viewers.map((v) => v.display_name).join(", ")}`;
   }
 
   async function refreshAll(selectId) {
@@ -116,6 +251,32 @@
     }
     state.detail = state.selectedId ? await api(`/api/cases/${encodeURIComponent(state.selectedId)}`) : null;
     render();
+  }
+
+  function renderRowHtml(c) {
+    const isLate = c.due_at && Date.parse(c.due_at) < Date.now() && c.state !== "resolved";
+    const dueText = c.due_at ? new Date(c.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const winClass = c.window_status === "closed" ? "p-closed" : c.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
+    return `
+      <button type="button" role="listitem" class="dk-row" data-id="${esc(c.case_id)}" aria-current="${c.case_id === state.selectedId}">
+        <span class="dk-r1">
+          <span>
+            <span class="dk-pill p-${esc(c.priority)}">${esc(c.priority.toUpperCase())}</span>
+            <span class="dk-pill">${esc(c.category)}</span>
+            <b>${esc(c.worker_profile?.display_name || `Worker ${c.worker_ref.slice(0, 6)}`)}</b>
+          </span>
+          <span class="dk-pill ${winClass}">${esc(formatWindowBadge(c.window_status, c.window_remaining_minutes))}</span>
+        </span>
+        <span class="dk-prev">${esc(c.summary || c.preview)}</span>
+        ${c.next_action_text ? `<span class="dk-meta">Next (${esc(c.next_action_type)}): <b>${esc(c.next_action_text)}</b></span>` : ""}
+        <span class="dk-meta">
+          <span>${esc(c.queue)} · ${esc(c.state)} · ${esc(c.assignee || "unassigned")} · ${esc(c.language.toUpperCase())}</span>
+          ${dueText ? `<span class="dk-due ${isLate ? "late" : ""}">Due ${esc(dueText)}</span>` : ""}
+          ${c.waiting_on !== "none" ? `<span class="dk-pill p-human">Waiting: ${esc(c.waiting_on)}</span>` : ""}
+          ${c.open_tasks_count ? `<span class="dk-pill">Tasks: ${c.open_tasks_count}</span>` : ""}
+        </span>
+        ${c.tags?.length ? `<span class="dk-tags">${c.tags.map((t) => `<span class="dk-tag">#${esc(t)}</span>`).join("")}</span>` : ""}
+      </button>`;
   }
 
   function render() {
@@ -140,57 +301,149 @@
     $("#dkDutyLbl").textContent = state.duty ? L().dutyOn : L().dutyOff;
     $("#dkMe").innerHTML = `<b>${esc(state.staff.displayName)}</b><small>${esc(state.lang === "nl" ? state.staff.roleNl : state.staff.roleEn)}</small>`;
 
+    const tc = state.data.triage_counts || {};
     const cnt = state.data.counts;
     $("#dkToday").innerHTML =
-      `<span class="dk-stat"><b>${cnt.open}</b>${esc(L().unassigned)}</span>` +
-      `<span class="dk-stat"><b>${cnt.claimed}</b>Claimed</span>` +
-      `<span class="dk-stat"><b>${cnt.waiting}</b>${esc(L().waiting)}</span>` +
-      `<span class="dk-stat"><b>${cnt.resolved}</b>${esc(L().resolved)}</span>` +
-      (cnt.overdue ? `<span class="dk-pill p-urgent">Overdue ${cnt.overdue}</span>` : "") +
+      `<span class="dk-stat"><b>${tc.unassigned ?? cnt.open}</b>${esc(L().unassigned)}</span>` +
+      `<span class="dk-stat"><b>${tc.mine_due_today ?? 0}</b>${esc(L().mine_due_today)}</span>` +
+      `<span class="dk-stat"><b>${tc.waiting ?? cnt.waiting}</b>${esc(L().waiting)}</span>` +
+      (tc.overdue ? `<span class="dk-pill p-urgent">Overdue ${tc.overdue}</span>` : "") +
+      (tc.window_closing_4h ? `<span class="dk-pill p-closing_soon">Window &lt;4h: ${tc.window_closing_4h}</span>` : "") +
       (cnt.unknown_outbox ? `<button type="button" class="btn btn-danger" id="dkReconBtn">Unknown outbox (${cnt.unknown_outbox})</button>` : "");
     if ($("#dkReconBtn")) {
       $("#dkReconBtn").onclick = () => { state.showReconcile = !state.showReconcile; renderCase(); };
     }
 
-    // Sidebar: D1 Scoped Views + Queues (locked when not in allowedQueues)
-    const views = [
-      ["unassigned", L().unassigned, cnt.open],
-      ["mine", L().mine, state.data.cases.filter((c) => c.assignee === state.staff.actor && c.state !== "resolved").length],
-      ["waiting", L().waiting, cnt.waiting],
-      ["resolved", L().resolved, cnt.resolved],
-    ];
+    // Left Sidebar: Triage / Task Desk mode switch + 10 Triage views + Queues
     const allQueues = ["all", "intake", "operations", "payroll", "safety", "restricted_welfare"];
     $("#dkSide").innerHTML =
-      `<h2>${esc(L().views)}</h2>` +
-      views.map(([k, lbl, n]) => `<button type="button" class="dk-q" data-view="${k}" aria-current="${state.view === k ? "page" : "false"}"><span>${esc(lbl)}</span><span>${n}</span></button>`).join("") +
+      `<div class="dk-mode-seg" role="group" aria-label="Desk mode">
+        <button type="button" data-mode="triage" aria-pressed="${state.mode === "triage"}">${esc(L().modeTriage)}</button>
+        <button type="button" data-mode="task_desk" aria-pressed="${state.mode === "task_desk"}">${esc(L().modeTaskDesk)}</button>
+      </div>` +
+      `<h2>${esc(L().triageViews)}</h2>` +
+      TRIAGE_VIEWS.map((k) => {
+        const n = tc[k] ?? 0;
+        const cntCls = (k === "overdue" || k === "urgent") && n > 0 ? "alert" : k === "window_closing_4h" && n > 0 ? "warn" : "";
+        return `<button type="button" class="dk-q" data-view="${k}" aria-current="${state.mode === "triage" && state.view === k ? "page" : "false"}"><span>${esc(L()[k] || k)}</span><span class="dk-cnt ${cntCls}">${n}</span></button>`;
+      }).join("") +
       `<hr><h2>${esc(L().queues)}</h2>` +
       allQueues.map((q) => {
         const allowed = q === "all" || state.staff.allowedQueues.includes(q);
         const n = allowed ? state.data.cases.filter((c) => c.state !== "resolved" && (q === "all" || c.queue === q)).length : "🔒";
-        return `<button type="button" class="dk-q" data-queue="${q}" ${allowed ? "" : "disabled"} aria-current="${state.queue === q ? "page" : "false"}"><span>${allowed ? "" : "🔒 "}${esc(L()[q])}</span><span>${n}</span></button>`;
+        return `<button type="button" class="dk-q" data-queue="${q}" ${allowed ? "" : "disabled"} aria-current="${state.queue === q ? "page" : "false"}"><span>${allowed ? "" : "🔒 "}${esc(L()[q])}</span><span class="dk-cnt">${n}</span></button>`;
       }).join("");
 
-    // Case List
+    // Middle Pane: Triage list OR Task Desk grouped list (Overdue/Today/Tomorrow/Later/Waiting — list, NOT kanban)
     const rows = filteredCases();
+    const byId = new Map(rows.map((c) => [c.case_id, c]));
+    let listBody = "";
+    if (state.mode === "task_desk") {
+      const groups = state.data.task_desk_groups || { overdue: [], today: [], tomorrow: [], later: [], waiting: [] };
+      const order = ["overdue", "today", "tomorrow", "later", "waiting"];
+      const sections = order.map((g) => {
+        const items = (groups[g] || []).map((id) => byId.get(id)).filter(Boolean);
+        return `
+          <div class="dk-group-hdr g-${g}"><span>${esc(L()[`grp_${g}`] || g)}</span><span>${items.length}</span></div>
+          ${items.length ? items.map(renderRowHtml).join("") : `<div class="dk-meta" style="padding:8px 14px">${esc(L().empty)}</div>`}`;
+      });
+      listBody = sections.join("");
+    } else {
+      listBody = rows.length ? rows.map(renderRowHtml).join("") : `<div class="dk-empty">${esc(L().empty)}</div>`;
+    }
+
     $("#dkList").innerHTML =
-      `<div class="dk-lhead"><h2>${esc(L()[state.view])}</h2><input type="search" id="dkSearch" value="${esc(state.search)}" placeholder="${esc(L().searchPlaceholder)}"/></div>` +
-      `<div class="dk-rows" role="list">` +
-      (rows.length
-        ? rows.map((c) => `
-          <button type="button" role="listitem" class="dk-row" data-id="${esc(c.case_id)}" aria-current="${c.case_id === state.selectedId}">
-            <span class="dk-r1">
-              <span class="dk-pill p-${c.severity}">${esc(c.sup_id)} · ${esc(c.severity)}</span>
-              <b>Worker ${esc(c.worker_ref.slice(0, 6))}</b>
-              <span class="dk-pill p-${c.automation_state}">${esc(c.automation_state.toUpperCase())}</span>
-            </span>
-            <span class="dk-prev">${esc(c.preview)}</span>
-            <span class="dk-meta">${esc(c.queue)} · ${esc(c.state)} · ${esc(c.assignee || "unassigned")}</span>
-          </button>`).join("")
-        : `<div class="dk-empty">${esc(L().empty)}</div>`) +
-      `</div>`;
+      `<div class="dk-lhead">
+        <div class="dk-lhead-top">
+          <h2>${esc(state.mode === "task_desk" ? L().modeTaskDesk : (L()[state.view] || state.view))}</h2>
+          <span class="dk-pill">${rows.length}</span>
+        </div>
+        <input type="search" id="dkSearch" value="${esc(state.search)}" placeholder="${esc(L().searchPlaceholder)}"/>
+      </div>
+      <div class="dk-rows" role="list">${listBody}</div>`;
 
     $("#dkSearch").oninput = (e) => { state.search = e.target.value; render(); };
     renderCase();
+  }
+
+  function renderIntakeFormFields(category, form) {
+    const f = form || {};
+    if (category === "pay") {
+      return `
+        <div class="dk-form-grid">
+          <label>Period *<input data-intake="period" value="${esc(f.period || "")}" placeholder="e.g. Week 48" /></label>
+          <label>Hours disputed *<input type="number" step="0.5" data-intake="hours_disputed" value="${esc(f.hours_disputed ?? "")}" placeholder="e.g. 6" /></label>
+        </div>
+        <div class="dk-form-col">
+          <label>Docs status
+            <select data-intake="docs_status">
+              <option value="" ${!f.docs_status ? "selected" : ""}>—</option>
+              <option value="none" ${f.docs_status === "none" ? "selected" : ""}>None</option>
+              <option value="requested" ${f.docs_status === "requested" ? "selected" : ""}>Requested</option>
+              <option value="received_verified" ${f.docs_status === "received_verified" ? "selected" : ""}>Received & verified</option>
+            </select>
+          </label>
+        </div>`;
+    }
+    if (category === "sick") {
+      // Strictly NO diagnosis field anywhere!
+      return `
+        <p class="dk-privacy-note">${esc(L().noDiagnosisNotice)}</p>
+        <div class="dk-form-grid">
+          <label>Reported at *<input type="datetime-local" data-intake="reported_at" value="${esc(toDatetimeLocal(f.reported_at))}" /></label>
+          <label>First sick date *<input type="date" data-intake="first_sick_date" value="${esc(f.first_sick_date || "")}" /></label>
+          <label>Expected duration *<input data-intake="expected_duration" value="${esc(f.expected_duration || "")}" placeholder="e.g. 2 days" /></label>
+          <label>Shifts to cover<input data-intake="shifts_to_cover" value="${esc(f.shifts_to_cover || "")}" placeholder="e.g. Thu early" /></label>
+        </div>
+        <label class="dk-chk"><input type="checkbox" data-intake="arbodienst_notified" ${f.arbodienst_notified ? "checked" : ""} /> Arbodienst notified</label>`;
+    }
+    if (category === "transport") {
+      return `
+        <div class="dk-form-grid">
+          <label>Date<input type="date" data-intake="date" value="${esc(f.date || "")}" /></label>
+          <label>Shift<input data-intake="shift" value="${esc(f.shift || "")}" placeholder="e.g. Early 06:00" /></label>
+        </div>
+        <div class="dk-form-col">
+          <label>Pickup point<input data-intake="pickup_point" value="${esc(f.pickup_point || "")}" placeholder="e.g. PICKUP-ZUID-04" /></label>
+          <label class="dk-chk"><input type="checkbox" data-intake="confirmed" ${f.confirmed ? "checked" : ""} /> Pickup confirmed</label>
+        </div>`;
+    }
+    if (category === "housing") {
+      return `
+        <div class="dk-form-col">
+          <label>Location code<input data-intake="location_code" value="${esc(f.location_code || "")}" placeholder="e.g. HSG-ROT-12" /></label>
+          <label>Issue<input data-intake="issue" value="${esc(f.issue || "")}" placeholder="e.g. Boiler no hot water" /></label>
+          <label class="dk-chk"><input type="checkbox" data-intake="safety_flag" ${f.safety_flag ? "checked" : ""} /> Safety flag</label>
+        </div>`;
+    }
+    if (category === "contract") {
+      return `
+        <div class="dk-form-grid">
+          <label>Doc type<input data-intake="doc_type" value="${esc(f.doc_type || "")}" placeholder="e.g. Phase A extension" /></label>
+          <label>Deadline<input type="date" data-intake="deadline" value="${esc(f.deadline || "")}" /></label>
+        </div>`;
+    }
+    return `
+      <div class="dk-form-col">
+        <label>Location code<input data-intake="location_code" value="${esc(f.location_code || "")}" placeholder="Site code" /></label>
+        <label>Summary note<input data-intake="summary_note" value="${esc(f.summary_note || "")}" placeholder="Operational context" /></label>
+        <label class="dk-chk"><input type="checkbox" data-intake="callback_requested" ${f.callback_requested ? "checked" : ""} /> Callback requested</label>
+      </div>`;
+  }
+
+  function missingResolveFields(triage) {
+    const f = triage.intake_form || {};
+    const miss = [];
+    if (triage.category === "pay") {
+      if (!String(f.period ?? "").trim()) miss.push("pay.period");
+      if (f.hours_disputed === undefined || f.hours_disputed === null || String(f.hours_disputed).trim() === "") miss.push("pay.hours_disputed");
+    }
+    if (triage.category === "sick") {
+      if (!String(f.reported_at ?? "").trim()) miss.push("sick.reported_at");
+      if (!String(f.first_sick_date ?? "").trim()) miss.push("sick.first_sick_date");
+      if (!String(f.expected_duration ?? "").trim()) miss.push("sick.expected_duration");
+    }
+    return miss;
   }
 
   function renderCase() {
@@ -214,9 +467,25 @@
       box.innerHTML = `<div class="dk-empty">${esc(L().noCase)}</div>`;
       return;
     }
-    const { case: k, conversation: conv, timeline } = state.detail;
+    const {
+      case: k,
+      conversation: conv,
+      triage,
+      worker_profile: wp,
+      case_events: caseEvents,
+      tasks,
+      suggested_assignee: suggested,
+      staff_directory: staffDir,
+      controlled_tags: allTags,
+      templates,
+      active_viewers: activeViewers,
+      timeline,
+    } = state.detail;
+
     const isMine = k.assignee === state.staff.actor;
-    const canReply = isMine && k.state !== "resolved" && conv.within_24h_window;
+    const isWindowClosed = conv.window_status === "closed" || !conv.within_24h_window;
+    const canFreeReply = isMine && k.state !== "resolved" && !isWindowClosed;
+    const missFields = missingResolveFields(triage);
 
     const actions = [];
     if (k.state === "open") actions.push(`<button type="button" class="btn btn-p" data-act="claim">${esc(L().claim)}</button>`);
@@ -229,29 +498,49 @@
       actions.push(`<button type="button" class="btn" data-act="resume">${esc(L().resume)}</button>`);
       actions.push(`<button type="button" class="btn btn-p" data-act="toggleResolve">${esc(L().resolve)}</button>`);
     }
-    if (k.state === "resolved") {
-      actions.push(`<button type="button" class="btn" data-act="reopen">${esc(L().reopen)}</button>`);
-    }
-    if (conv.automation_state === "human") {
-      actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
-    }
+    if (k.state === "resolved") actions.push(`<button type="button" class="btn" data-act="reopen">${esc(L().reopen)}</button>`);
+    if (conv.automation_state === "human") actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
+
+    const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
+    const winCls = conv.window_status === "closed" ? "p-closed" : conv.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
 
     box.innerHTML = `
+      <div class="dk-collision" id="dkCollision" ${activeViewers?.length ? "" : "hidden"}>
+        ${activeViewers?.length ? `⚠ Collision warning: also viewing this case — ${esc(activeViewers.map((v) => v.display_name).join(", "))}` : ""}
+      </div>
       <div class="dk-chead">
         <div class="dk-chead-row">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <button type="button" class="btn dk-backbtn" data-act="back">← ${esc(L().back)}</button>
-            <h2>Worker ${esc(k.worker_ref.slice(0, 6))}</h2>
-            <span class="dk-pill p-${k.severity}">${esc(k.sup_id)} · ${esc(k.severity)}</span>
+            <h2>${esc(wp.display_name)}</h2>
+            <span class="dk-pill p-${esc(triage.priority)}">${esc(triage.priority.toUpperCase())}</span>
+            <span class="dk-pill">${esc(triage.category)} · ${esc(k.sup_id)}</span>
             <span class="dk-pill">${esc(k.queue)} · ${esc(k.state)} · v${k.version}</span>
             <span class="dk-pill p-${conv.automation_state}">${esc(conv.automation_state.toUpperCase())} v${conv.automation_version}</span>
-            <span class="dk-pill ${conv.within_24h_window ? "p-auto" : "p-urgent"}">24h: ${conv.within_24h_window ? "Active" : "Expired"}</span>
+            <span class="dk-pill ${winCls}">${esc(formatWindowBadge(conv.window_status, conv.window_remaining_minutes))}</span>
             ${k.reopen_count ? `<span class="dk-pill">Reopened ${k.reopen_count}×</span>` : ""}
           </div>
           <div class="dk-cacts">${actions.join("")}</div>
         </div>
-        ${state.showResolve ? `<div class="dk-cacts">${L().outcomes.map(([code, lbl]) => `<button type="button" class="btn btn-p" data-resolve="${code}">${esc(lbl)} (${code})</button>`).join("")}</div>` : ""}
+        <div class="dk-assign-bar">
+          <label>Assignee:
+            <select id="dkAssignSel" ${k.state === "resolved" ? "disabled" : ""}>
+              <option value="">Unassigned</option>
+              ${eligibleStaff.map((s) => `<option value="${esc(s.actor)}" ${k.assignee === s.actor ? "selected" : ""}>${esc(s.display_name)} (${s.on_duty ? "On duty" : "Off"} · ${s.languages.join("/").toUpperCase()} · ${s.open_load} open / ${s.due_today_load} due today)</option>`).join("")}
+            </select>
+          </label>
+          ${suggested && k.state !== "resolved" ? `<span class="dk-suggest">Suggested: <b>${esc(suggested.display_name)}</b> (${esc(suggested.reason)}) ${k.assignee !== suggested.actor ? `<button type="button" class="btn" style="min-height:22px;padding:0 6px;font-size:11px" data-suggest="${esc(suggested.actor)}">Apply</button>` : ""}</span>` : ""}
+        </div>
+        ${state.showResolve ? `
+          <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--line)">
+            ${missFields.length ? `<div class="dk-privacy-note">Resolve gate: fill required fields in sidebar first — <b>${esc(missFields.join(", "))}</b></div>` : ""}
+            <div class="dk-cacts">
+              <span class="dk-pill">Category: ${esc(triage.category)}</span>
+              ${L().outcomes.map(([code, lbl]) => `<button type="button" class="btn btn-p" data-resolve="${code}">${esc(lbl)} (${code})</button>`).join("")}
+            </div>
+          </div>` : ""}
       </div>
+
       <div class="dk-body">
         <div class="dk-thread">
           <div class="dk-conv">
@@ -267,31 +556,190 @@
                 </small>
               </div>`).join("")}
           </div>
+
           <form class="dk-comp" id="dkComp">
             <div class="dk-comp-row">
               <div class="dk-cacts">
                 <button type="button" class="btn ${state.composerMode === "reply" ? "btn-p" : ""}" data-cmode="reply">${esc(L().replyTab)}</button>
                 <button type="button" class="btn ${state.composerMode === "note" ? "btn-warn" : ""}" data-cmode="note">${esc(L().noteTab)}</button>
               </div>
-              ${state.composerMode === "reply" && !canReply ? `<small style="color:var(--urgent)">${esc(!conv.within_24h_window ? L().windowExpired : L().claimToReply)}</small>` : ""}
+              ${state.composerMode === "reply" && !isMine && k.state !== "resolved" ? `<small style="color:var(--urgent)">${esc(L().claimToReply)}</small>` : ""}
             </div>
-            <textarea id="dkDraft" ${state.composerMode === "reply" && !canReply ? "disabled" : ""} placeholder="${esc(state.composerMode === "note" ? L().noteTab : L().replyTab)}">${esc(state.draft)}</textarea>
-            <div class="dk-comp-row">
-              <span style="font-size:12px;color:var(--muted)">Stage 1 · No AI</span>
-              <button type="submit" class="btn ${state.composerMode === "note" ? "btn-warn" : "btn-p"}" ${state.composerMode === "reply" && !canReply ? "disabled" : ""}>${esc(state.composerMode === "note" ? L().saveNote : L().sendReply)}</button>
-            </div>
+
+            ${state.composerMode === "reply" && isWindowClosed ? `
+              <div class="dk-tpl-box">
+                <strong>${esc(L().windowExpired)}</strong>
+                ${(templates || []).map((t) => `
+                  <div class="dk-tpl-item">
+                    <div>
+                      <b>${esc(t.template_name)}</b> <span class="dk-pill">${esc(t.language.toUpperCase())}</span>
+                      <span class="dk-pill ${t.approved ? "p-open" : "p-closed"}">${t.approved ? "APPROVED" : "UNAPPROVED"}</span>
+                      <div style="color:var(--muted);margin-top:2px">${esc(t.body_preview)}</div>
+                    </div>
+                    <button type="button" class="btn" data-tpl-send="${esc(t.template_id)}" ${t.approved && isMine ? "" : "disabled"} title="${t.approved ? "Send approved template" : "Blocked until approved"}">Send template</button>
+                  </div>`).join("")}
+              </div>` : `
+              <textarea id="dkDraft" ${state.composerMode === "reply" && !canFreeReply ? "disabled" : ""} placeholder="${esc(state.composerMode === "note" ? L().noteTab : L().replyTab)}">${esc(state.draft)}</textarea>
+              <div class="dk-comp-row">
+                <span style="font-size:12px;color:var(--muted)">Stage 1 · No AI · Double-send protected</span>
+                <button type="submit" id="dkSendBtn" class="btn ${state.composerMode === "note" ? "btn-warn" : "btn-p"}" ${state.sendingReply || (state.composerMode === "reply" && !canFreeReply) ? "disabled" : ""}>${esc(state.sendingReply ? L().sending : (state.composerMode === "note" ? L().saveNote : L().sendReply))}</button>
+              </div>`}
           </form>
         </div>
-        <aside class="dk-hist">
-          <h3>${esc(L().history)}</h3>
-          <ol>${k.history.map((h) => `<li><b>${new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${esc(h.actor)}</b>${esc(h.from)} → ${esc(h.to)}${h.reason ? ` (${esc(h.reason)})` : ""}</li>`).join("")}</ol>
-          <h3>${esc(L().outcome)}</h3>
-          <p style="margin:0;color:var(--muted)">${k.outcome ? `${esc(k.outcome.code)} by ${esc(k.outcome.confirmed_by)}` : esc(L().notResolved)}</p>
+
+        <aside class="dk-hist" id="dkSidebar">
+          <section class="dk-card">
+            <h3><span>${esc(L().workerCard)}</span><span class="dk-pill">${esc(wp.language.toUpperCase())}</span></h3>
+            <dl class="dk-kv">
+              <dt>Worker ref</dt><dd>${esc(wp.worker_ref)}</dd>
+              <dt>Phone</dt><dd>${esc(wp.masked_phone)}</dd>
+              <dt>Site</dt><dd>${esc(wp.site_code || "—")}</dd>
+              <dt>Pickup</dt><dd>${esc(wp.pickup_code || "—")}</dd>
+              <dt>Housing</dt><dd>${esc(wp.housing_code || "—")}</dd>
+              <dt>Opt-in</dt><dd>${esc(wp.opt_in_status)}</dd>
+            </dl>
+          </section>
+
+          <section class="dk-card">
+            <h3><span>${esc(L().triageCard)}</span><span style="font-size:10px;color:var(--teal-text)" id="dkAutosaveLbl">${esc(state.autosaveMsg)}</span></h3>
+            <div class="dk-form-grid">
+              <label>Category
+                <select data-triage="category">
+                  ${["pay", "sick", "transport", "housing", "contract", "safety", "intake"].map((cat) => `<option value="${cat}" ${triage.category === cat ? "selected" : ""}>${cat}</option>`).join("")}
+                </select>
+              </label>
+              <label>Priority
+                <select data-triage="priority">
+                  ${["urgent", "high", "normal", "low"].map((p) => `<option value="${p}" ${triage.priority === p ? "selected" : ""}>${p}</option>`).join("")}
+                </select>
+              </label>
+              <label>Due at<input type="datetime-local" data-triage="due_at" value="${esc(toDatetimeLocal(triage.due_at))}" /></label>
+              <label>Language
+                <select data-triage="language">
+                  ${["en", "nl", "pl", "ro", "other"].map((lg) => `<option value="${lg}" ${triage.language === lg ? "selected" : ""}>${lg.toUpperCase()}</option>`).join("")}
+                </select>
+              </label>
+              <label>Next action type
+                <select data-triage="next_action_type">
+                  ${["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"].map((at) => `<option value="${at}" ${triage.next_action_type === at ? "selected" : ""}>${at}</option>`).join("")}
+                </select>
+              </label>
+              <label>Waiting on
+                <select data-triage="waiting_on">
+                  ${["none", "worker", "internal"].map((w) => `<option value="${w}" ${triage.waiting_on === w ? "selected" : ""}>${w}</option>`).join("")}
+                </select>
+              </label>
+            </div>
+            <div class="dk-form-col">
+              <label>Next action<input data-triage="next_action_text" value="${esc(triage.next_action_text || "")}" placeholder="Concrete next step..." /></label>
+              <label>Summary<input data-triage="summary" value="${esc(triage.summary || "")}" placeholder="Short case summary..." /></label>
+              ${triage.waiting_since ? `<small style="color:var(--muted)">Waiting since: ${new Date(triage.waiting_since).toLocaleString()}</small>` : ""}
+            </div>
+            <div class="dk-tag-picker">
+              ${(allTags || []).map((tag) => `<button type="button" class="dk-tag-btn ${(triage.tags || []).includes(tag) ? "on" : ""}" data-toggle-tag="${esc(tag)}">#${esc(tag)}</button>`).join("")}
+            </div>
+          </section>
+
+          <section class="dk-card">
+            <h3><span>${esc(L().intakeCard)} (${esc(triage.category)})</span></h3>
+            ${renderIntakeFormFields(triage.category, triage.intake_form)}
+            <small style="color:var(--muted)">${esc(L().privacyNotice)}</small>
+          </section>
+
+          <section class="dk-card">
+            <h3><span>${esc(L().tasksCard)}</span><span>${(tasks || []).filter((t) => t.status !== "done").length}</span></h3>
+            ${(tasks || []).length
+              ? tasks.map((t) => `
+                  <div class="dk-task-item ${t.status === "done" ? "done" : ""}">
+                    <div>
+                      <div><b>${esc(t.title)}</b></div>
+                      <small style="color:var(--muted)">Due ${new Date(t.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} · ${esc(t.status)}</small>
+                    </div>
+                    ${t.status !== "done" ? `
+                      <div style="display:flex;gap:4px">
+                        <button type="button" class="btn" style="min-height:24px;padding:0 6px;font-size:11px" data-task-snooze="${esc(t.task_id)}" title="Snooze +24h">+1d</button>
+                        <button type="button" class="btn btn-p" style="min-height:24px;padding:0 6px;font-size:11px" data-task-done="${esc(t.task_id)}" title="Complete">✓</button>
+                      </div>` : ""}
+                  </div>`).join("")
+              : `<small style="color:var(--muted)">No follow-ups scheduled.</small>`}
+            <form id="dkTaskForm" class="dk-form-col" style="margin-top:4px">
+              <input id="dkTaskTitle" placeholder="Follow-up task title..." required />
+              <div style="display:flex;gap:4px">
+                <input id="dkTaskDue" type="datetime-local" required />
+                <button type="submit" class="btn btn-p" style="min-height:30px;padding:0 10px">Add</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="dk-card">
+            <h3>${esc(L().outcome)}</h3>
+            <p style="margin:0;color:var(--muted)">${k.outcome ? `${esc(k.outcome.code)} by ${esc(k.outcome.confirmed_by)}` : esc(L().notResolved)}</p>
+            <h3>${esc(L().history)}</h3>
+            <ol>
+              ${k.history.map((h) => `<li><b>${new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${esc(h.actor)}</b>${esc(h.from)} → ${esc(h.to)}${h.reason ? ` (${esc(h.reason)})` : ""}</li>`).join("")}
+              ${(caseEvents || []).slice(-8).map((ev) => `<li><b>${new Date(ev.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${esc(ev.actor)}</b>${esc(ev.event_type)}${ev.reason ? ` (${esc(ev.reason)})` : ""}</li>`).join("")}
+            </ol>
+          </section>
         </aside>
       </div>`;
 
     const draftEl = $("#dkDraft");
-    if (draftEl) draftEl.oninput = (e) => { state.draft = e.target.value; };
+    if (draftEl) {
+      draftEl.oninput = (e) => {
+        state.draft = e.target.value;
+        state.pendingReplyIdemKey = null;
+      };
+    }
+
+    const assignSel = $("#dkAssignSel");
+    if (assignSel) {
+      assignSel.onchange = async () => {
+        const target = assignSel.value;
+        if (!target || target === k.assignee) return;
+        let reason;
+        if (k.assignee) {
+          reason = prompt("Reason for reassignment (required for audit):");
+          if (!reason || !reason.trim()) {
+            assignSel.value = k.assignee || "";
+            return;
+          }
+        }
+        await runAction(() => api(`/api/cases/${k.case_id}/assign`, "POST", { target_actor: target, expected_version: k.version, reason }));
+      };
+    }
+  }
+
+  async function saveTriagePatch(patch) {
+    if (!state.detail) return;
+    try {
+      state.autosaveMsg = "Saving...";
+      const lbl = $("#dkAutosaveLbl");
+      if (lbl) lbl.textContent = state.autosaveMsg;
+      await api(`/api/cases/${state.detail.case.case_id}/triage`, "PATCH", patch);
+      state.autosaveMsg = "Saved";
+      await refreshAll(state.selectedId);
+    } catch (err) {
+      state.autosaveMsg = "";
+      showBanner(err.message || "Validation failed", true);
+      await refreshAll(state.selectedId);
+    }
+  }
+
+  function collectIntakeForm() {
+    const out = {};
+    document.querySelectorAll("[data-intake]").forEach((el) => {
+      const key = el.dataset.intake;
+      if (el.type === "checkbox") {
+        out[key] = el.checked;
+      } else if (el.type === "number") {
+        if (el.value !== "") out[key] = Number(el.value);
+      } else if (el.type === "datetime-local") {
+        if (el.value) out[key] = new Date(el.value).toISOString();
+      } else if (el.value !== "") {
+        out[key] = el.value;
+      }
+    });
+    return out;
   }
 
   async function runAction(fn) {
@@ -310,6 +758,7 @@
     try {
       const res = await api("/api/auth/login", "POST", { username: $("#dkUser").value, password: $("#dkPass").value });
       state.staff = res.staff;
+      startPresenceHeartbeat();
       await refreshAll();
     } catch (err) {
       $("#dkLoginErr").textContent = err.message;
@@ -317,6 +766,7 @@
     }
   };
   $("#dkLogout").onclick = async () => {
+    if (presenceTimer) clearInterval(presenceTimer);
     await api("/api/auth/logout", "POST");
     state.staff = null; state.data = null; state.detail = null;
     render();
@@ -325,20 +775,74 @@
     const ctrl = state.data.automation_control;
     await api("/api/controls/automation", "POST", { automation_enabled: !ctrl.automation_enabled, expected_version: ctrl.version });
   });
-  $("#dkDuty").onclick = () => { state.duty = !state.duty; render(); };
+  $("#dkDuty").onclick = () => runAction(async () => {
+    state.duty = !state.duty;
+    await api("/api/staff/duty", "POST", { on_duty: state.duty });
+  });
   $("#dkThemeBtn").onclick = () => { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); };
   document.querySelectorAll("[data-lang]").forEach((b) => { b.onclick = () => { state.lang = b.dataset.lang; render(); }; });
+
   $("#dkSide").onclick = (e) => {
+    const m = e.target.closest("[data-mode]");
+    if (m) { state.mode = m.dataset.mode; state.showReconcile = false; $("#dkApp").classList.remove("show-side"); render(); return; }
     const v = e.target.closest("[data-view]");
-    if (v) { state.view = v.dataset.view; state.showReconcile = false; $("#dkApp").classList.remove("show-side"); render(); return; }
+    if (v) { state.mode = "triage"; state.view = v.dataset.view; state.showReconcile = false; $("#dkApp").classList.remove("show-side"); render(); return; }
     const q = e.target.closest("[data-queue]");
     if (q && !q.disabled) { state.queue = q.dataset.queue; state.showReconcile = false; $("#dkApp").classList.remove("show-side"); render(); }
   };
+
   $("#dkList").onclick = (e) => {
     const row = e.target.closest("[data-id]");
-    if (row) { state.showReconcile = false; state.showResolve = false; $("#dkApp").classList.add("open-case"); void refreshAll(row.dataset.id); }
+    if (row) { state.showReconcile = false; state.showResolve = false; state.autosaveMsg = ""; $("#dkApp").classList.add("open-case"); void refreshAll(row.dataset.id); }
   };
+
+  $("#dkCase").onchange = (e) => {
+    const tr = e.target.closest("[data-triage]");
+    if (tr) {
+      const key = tr.dataset.triage;
+      const val = tr.type === "datetime-local" ? (tr.value ? new Date(tr.value).toISOString() : null) : tr.value;
+      void saveTriagePatch({ [key]: val });
+      return;
+    }
+    const inf = e.target.closest("[data-intake]");
+    if (inf) {
+      void saveTriagePatch({ intake_form: collectIntakeForm() });
+    }
+  };
+
   $("#dkCase").onclick = (e) => {
+    const tagBtn = e.target.closest("[data-toggle-tag]");
+    if (tagBtn && state.detail) {
+      const tag = tagBtn.dataset.toggleTag;
+      const cur = new Set(state.detail.triage.tags || []);
+      if (cur.has(tag)) cur.delete(tag); else cur.add(tag);
+      void saveTriagePatch({ tags: [...cur] });
+      return;
+    }
+    const sug = e.target.closest("[data-suggest]");
+    if (sug && state.detail) {
+      const k = state.detail.case;
+      let reason;
+      if (k.assignee) {
+        reason = prompt("Reason for reassignment (required for audit):");
+        if (!reason || !reason.trim()) return;
+      }
+      void runAction(() => api(`/api/cases/${k.case_id}/assign`, "POST", { target_actor: sug.dataset.suggest, expected_version: k.version, reason }));
+      return;
+    }
+    const td = e.target.closest("[data-task-done]");
+    if (td) { void runAction(() => api(`/api/tasks/${td.dataset.taskDone}/complete`, "POST", {})); return; }
+    const ts = e.target.closest("[data-task-snooze]");
+    if (ts) {
+      const nextDue = new Date(Date.now() + 24 * 3600_000).toISOString();
+      void runAction(() => api(`/api/tasks/${ts.dataset.taskSnooze}/snooze`, "POST", { due_at: nextDue }));
+      return;
+    }
+    const tpl = e.target.closest("[data-tpl-send]");
+    if (tpl && !tpl.disabled && state.detail) {
+      void runAction(() => api(`/api/cases/${state.detail.case.case_id}/template-replies`, "POST", { template_id: tpl.dataset.tplSend }));
+      return;
+    }
     const cm = e.target.closest("[data-cmode]");
     if (cm) { state.composerMode = cm.dataset.cmode; renderCase(); return; }
     const rec = e.target.closest("[data-recon]");
@@ -365,23 +869,53 @@
     }
     if (act.dataset.act === "handback") return void runAction(() => api(`/api/conversations/${encodeURIComponent(conv.conversation_id)}/handback`, "POST", { expected_automation_version: conv.automation_version }));
   };
-  $("#dkCase").onsubmit = (e) => {
+
+  $("#dkCase").onsubmit = async (e) => {
+    if (e.target.id === "dkTaskForm") {
+      e.preventDefault();
+      const title = $("#dkTaskTitle")?.value?.trim() || "";
+      const dueRaw = $("#dkTaskDue")?.value || "";
+      if (!title || !dueRaw || !state.detail) return;
+      await runAction(() => api(`/api/cases/${state.detail.case.case_id}/tasks`, "POST", { title, due_at: new Date(dueRaw).toISOString() }));
+      return;
+    }
     if (e.target.id !== "dkComp") return;
     e.preventDefault();
+    if (state.sendingReply) return;
     const text = state.draft.trim();
-    if (!text) return;
+    if (!text || !state.detail) return;
     const k = state.detail.case;
-    const ep = state.composerMode === "note" ? `/api/cases/${k.case_id}/notes` : `/api/cases/${k.case_id}/replies`;
-    void runAction(async () => { await api(ep, "POST", { body: text }); state.draft = ""; });
+    const isNote = state.composerMode === "note";
+    const ep = isNote ? `/api/cases/${k.case_id}/notes` : `/api/cases/${k.case_id}/replies`;
+    if (!isNote && !state.pendingReplyIdemKey) {
+      state.pendingReplyIdemKey = (typeof crypto !== "undefined" && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+    state.sendingReply = true;
+    const sendBtn = $("#dkSendBtn");
+    if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = L().sending; }
+    try {
+      await api(ep, "POST", isNote ? { body: text } : { body: text, idempotency_key: state.pendingReplyIdemKey });
+      state.draft = "";
+      state.pendingReplyIdemKey = null;
+      await refreshAll(state.selectedId);
+    } catch (err) {
+      showBanner(err.message || "Send failed", true);
+    } finally {
+      state.sendingReply = false;
+      renderCase();
+    }
   };
+
   $("#dkPhoneTabs").onclick = (e) => {
     const b = e.target.closest("[data-ptab]");
     if (!b) return;
     document.querySelectorAll("[data-ptab]").forEach((x) => x.removeAttribute("aria-current"));
     b.setAttribute("aria-current", "page");
     $("#dkApp").classList.remove("open-case", "show-side");
-    if (b.dataset.ptab === "mine") { state.view = "mine"; render(); }
-    else if (b.dataset.ptab === "cases") { state.view = "unassigned"; render(); }
+    if (b.dataset.ptab === "mine") { state.mode = "triage"; state.view = "mine_due_today"; render(); }
+    else if (b.dataset.ptab === "cases") { state.mode = "triage"; state.view = "all_open"; render(); }
     else if (b.dataset.ptab === "queues" || b.dataset.ptab === "more") { $("#dkApp").classList.add("show-side"); }
   };
 
@@ -389,35 +923,37 @@
   let palItems = [], palI = 0;
   function buildPal(q) {
     const all = [
-      { label: "View: Unassigned", run: () => { state.view = "unassigned"; render(); } },
-      { label: "View: My cases", run: () => { state.view = "mine"; render(); } },
-      { label: "View: Waiting", run: () => { state.view = "waiting"; render(); } },
-      { label: "View: Resolved", run: () => { state.view = "resolved"; render(); } },
+      { label: "Mode: Triage Views", run: () => { state.mode = "triage"; render(); } },
+      { label: "Mode: Task Desk (Overdue/Today/Tomorrow/Later/Waiting)", run: () => { state.mode = "task_desk"; render(); } },
+      ...TRIAGE_VIEWS.map((v) => ({ label: `View: ${L()[v] || v}`, run: () => { state.mode = "triage"; state.view = v; render(); } })),
       { label: "Toggle EN / NL", run: () => { state.lang = state.lang === "en" ? "nl" : "en"; render(); } },
       { label: "Toggle Light / Dark", run: () => { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); } },
     ];
     const f = q.trim().toLowerCase();
     palItems = f ? all.filter((x) => x.label.toLowerCase().includes(f)) : all;
-    palI = Math.min(palI, Math.max(0, palItems.length - 1));
+    palI = 0;
     $("#dkPalList").innerHTML = palItems.map((x, i) => `<li role="option" data-pi="${i}" aria-selected="${i === palI}">${esc(x.label)}</li>`).join("");
   }
-  const openPal = () => { $("#dkPal").hidden = false; $("#dkPalIn").value = ""; palI = 0; buildPal(""); $("#dkPalIn").focus(); };
-  const closePal = () => { $("#dkPal").hidden = true; };
+  function openPal() { $("#dkPal").hidden = false; $("#dkPalIn").value = ""; buildPal(""); $("#dkPalIn").focus(); }
+  function closePal() { $("#dkPal").hidden = true; }
   $("#dkCmdBtn").onclick = openPal;
-  $("#dkPalIn").oninput = (e) => { palI = 0; buildPal(e.target.value); };
-  $("#dkPalList").onclick = (e) => { const li = e.target.closest("[data-pi]"); if (li) { palItems[+li.dataset.pi]?.run(); closePal(); } };
-  $("#dkPal").onclick = (e) => { if (e.target.id === "dkPal") closePal(); };
-  addEventListener("keydown", (e) => {
-    if (!state.staff) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#dkPal").hidden ? openPal() : closePal(); return; }
-    if (e.key === "Escape" && !$("#dkPal").hidden) { closePal(); return; }
-    if (!$("#dkPal").hidden) {
-      if (e.key === "ArrowDown") { e.preventDefault(); palI = (palI + 1) % Math.max(1, palItems.length); buildPal($("#dkPalIn").value); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); palI = (palI - 1 + Math.max(1, palItems.length)) % Math.max(1, palItems.length); buildPal($("#dkPalIn").value); }
-      else if (e.key === "Enter") { e.preventDefault(); palItems[palI]?.run(); closePal(); }
-    }
+  $("#dkPal").onclick = (e) => {
+    if (e.target.id === "dkPal") closePal();
+    const li = e.target.closest("[data-pi]");
+    if (li) { palItems[Number(li.dataset.pi)]?.run(); closePal(); }
+  };
+  $("#dkPalIn").oninput = (e) => buildPal(e.target.value);
+  $("#dkPalIn").onkeydown = (e) => {
+    if (e.key === "Escape") closePal();
+    else if (e.key === "ArrowDown") { e.preventDefault(); palI = (palI + 1) % Math.max(1, palItems.length); buildPal($("#dkPalIn").value); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); palI = (palI - 1 + palItems.length) % Math.max(1, palItems.length); buildPal($("#dkPalIn").value); }
+    else if (e.key === "Enter") { e.preventDefault(); palItems[palI]?.run(); closePal(); }
+  };
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.staff) { e.preventDefault(); openPal(); }
   });
 
+  // Boot: restore existing session if cookie is valid
   applyTheme();
-  api("/api/auth/me").then((r) => { state.staff = r.staff; return refreshAll(); }).catch(() => render());
+  api("/api/auth/me").then((r) => { state.staff = r.staff; startPresenceHeartbeat(); return refreshAll(); }).catch(() => render());
 })();

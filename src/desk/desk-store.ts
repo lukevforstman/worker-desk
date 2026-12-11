@@ -22,8 +22,49 @@ import {
   type OutcomeCode,
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
-import type { CaseQueue, Environment, PersistenceDatabase } from "../core/persistence/database.ts";
+import {
+  migrateTriageTaskDeskV1,
+  type CaseQueue,
+  type Environment,
+  type NextActionType,
+  type PersistenceDatabase,
+  type TriageCategory,
+  type TriagePriority,
+  type WaitingOn,
+  type WorkerLanguage,
+} from "../core/persistence/database.ts";
 import { dispatchPendingReplies, type OutboundSender } from "../integration/outbound-dispatch.ts";
+import {
+  CONTROLLED_TAGS,
+  assignOrReassignCase,
+  computeTaskDeskGroups,
+  computeTriageViewCounts,
+  computeWindowBadge,
+  createCaseTask,
+  heartbeatCasePresence,
+  inferDefaultCategory,
+  inferDefaultPriority,
+  isDueTodayOrEarlier,
+  listWhatsappTemplates,
+  sendTemplateReplyGuarded,
+  sortTriageCases,
+  suggestAssigneeForCase,
+  TriageValidationError,
+  updateCaseTask,
+  updateCaseTriageMeta,
+  upsertWorkerProfile,
+  validateResolveGate,
+  type CaseEventRow,
+  type CaseTaskRow,
+  type CaseTriageMeta,
+  type StaffAssigneeInfo,
+  type SuggestedAssignee,
+  type TaskDeskGroups,
+  type TriageViewId,
+  type WhatsappTemplateRow,
+  type WindowBadgeState,
+  type WorkerProfileRow,
+} from "./triage-store.ts";
 
 export const FROZEN_OUTCOME_CODES: readonly OutcomeCode[] = [
   "answered",
@@ -40,6 +81,7 @@ export interface StaffAccount {
   roleEn: string;
   roleNl: string;
   allowedQueues: readonly CaseQueue[];
+  languages: readonly WorkerLanguage[];
   canManageKillSwitch: boolean;
 }
 
@@ -53,6 +95,7 @@ export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
     roleEn: "Operations & Payroll Lead",
     roleNl: "Teamleider Uitvoering & Salaris",
     allowedQueues: ["intake", "operations", "payroll", "safety"],
+    languages: ["nl", "en"],
     canManageKillSwitch: true,
   },
   elvijs: {
@@ -62,6 +105,7 @@ export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
     roleEn: "Intake & Operations Coordinator",
     roleNl: "Coördinator Intake & Uitvoering",
     allowedQueues: ["intake", "operations"],
+    languages: ["en", "nl", "pl"],
     canManageKillSwitch: false,
   },
   dorine: {
@@ -71,6 +115,7 @@ export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
     roleEn: "Welfare & Intake Specialist",
     roleNl: "Welzijn & Intake Specialist",
     allowedQueues: ["intake", "operations", "restricted_welfare"],
+    languages: ["nl", "en", "ro"],
     canManageKillSwitch: false,
   },
 };
@@ -104,6 +149,8 @@ export interface DeskStaffReplyRow {
   state: "pending" | "sending" | "accepted" | "sent" | "delivered" | "read" | "failed" | "unknown";
   retry_of: string | null;
   provider_message_id: string | null;
+  client_idempotency_key?: string | null;
+  deduplicated?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -152,7 +199,20 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
     );
     ALTER TABLE desk_staff_replies
       ADD COLUMN IF NOT EXISTS outbox_event_id uuid NULL REFERENCES persistence_events(event_id);
+    ALTER TABLE desk_staff_replies
+      ADD COLUMN IF NOT EXISTS client_idempotency_key text NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS desk_staff_replies_case_client_idem_uidx
+      ON desk_staff_replies (case_id, client_idempotency_key)
+      WHERE client_idempotency_key IS NOT NULL;
   `.execute(db);
+
+  // Ensure Migration 0003 (Triage & Task Desk v1) tables exist idempotently.
+  const triageExists = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.case_triage_meta') IS NOT NULL AS exists
+  `.execute(db);
+  if (!triageExists.rows[0]?.exists) {
+    await migrateTriageTaskDeskV1(db, "up");
+  }
 }
 
 export async function storeProtectedTranscript(
@@ -231,6 +291,8 @@ export async function createStaffReply(
     at: string;
     now?: Date;
     retry_of?: string | null;
+    /** Client-supplied per-submit idempotency key to prevent double-sends. */
+    idempotency_key?: string | null;
     /** Optional real provider OutboundSender. Without a provider confirmation, reply stays 'pending' in shared outbox. */
     outboundSender?: OutboundSender;
   },
@@ -239,6 +301,10 @@ export async function createStaffReply(
   if (!body || body.length > 1000) {
     throw new CaseLifecycleError("invalid_input");
   }
+  const clientIdemKey =
+    typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0
+      ? input.idempotency_key.trim().slice(0, 128)
+      : null;
 
   const queued = await db.transaction().execute(async (trx) => {
     const kase = await trx
@@ -259,6 +325,40 @@ export async function createStaffReply(
       .where("conversation_id", "=", kase.conversation_id)
       .forUpdate()
       .executeTakeFirstOrThrow();
+
+    // Double-send idempotency check under conversation lock: if this (case_id, client_idempotency_key)
+    // was already submitted, return the exact existing row without creating duplicate outbox entries.
+    if (clientIdemKey) {
+      const existing = await sql<DeskStaffReplyRow>`
+        SELECT r.reply_id,
+               r.outbox_event_id,
+               r.case_id,
+               r.conversation_id,
+               r.environment,
+               r.actor,
+               r.body,
+               COALESCE(pe.envelope->>'state', r.state) AS state,
+               r.retry_of,
+               COALESCE(pe.envelope->>'provider_message_id', r.provider_message_id) AS provider_message_id,
+               r.client_idempotency_key,
+               r.created_at,
+               r.updated_at
+        FROM desk_staff_replies r
+        LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+        WHERE r.case_id = ${kase.case_id}
+          AND r.client_idempotency_key = ${clientIdemKey}
+        LIMIT 1
+      `.execute(trx);
+      const dup = existing.rows[0];
+      if (dup) {
+        return {
+          ...dup,
+          created_at: new Date(dup.created_at).toISOString(),
+          updated_at: new Date(dup.updated_at).toISOString(),
+          deduplicated: true,
+        };
+      }
+    }
 
     // D6 (A10): Enforce 24-hour reply window server-side!
     const checkNow = input.now ?? new Date(input.at);
@@ -357,10 +457,10 @@ export async function createStaffReply(
 
     await sql`
       INSERT INTO desk_staff_replies
-        (reply_id, outbox_event_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, created_at, updated_at)
+        (reply_id, outbox_event_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, client_idempotency_key, created_at, updated_at)
       VALUES
         (${replyId}::uuid, ${outboxEventId}::uuid, ${kase.case_id}, ${kase.conversation_id}, ${kase.environment}, ${input.scope.actor},
-         ${body}, 'pending', ${input.retry_of ?? null}::uuid, NULL, ${input.at}::timestamptz, ${input.at}::timestamptz)
+         ${body}, 'pending', ${input.retry_of ?? null}::uuid, NULL, ${clientIdemKey}, ${input.at}::timestamptz, ${input.at}::timestamptz)
     `.execute(trx);
 
     await trx
@@ -388,10 +488,17 @@ export async function createStaffReply(
       state: "pending" as DeskStaffReplyRow["state"],
       retry_of: input.retry_of ?? null,
       provider_message_id: null as string | null,
+      client_idempotency_key: clientIdemKey,
+      deduplicated: false,
       created_at: input.at,
       updated_at: input.at,
     };
   });
+
+  // Never re-dispatch a deduplicated replay of an already-submitted reply.
+  if (queued.deduplicated) {
+    return queued;
+  }
 
   // If a real OutboundSender is wired, dispatch through the shared outbox dispatcher
   // so only provider-confirmed replies transition to 'accepted' with provider_message_id.
@@ -517,15 +624,95 @@ export async function reconcileUnknownReply(
   });
 }
 
+function defaultWorkerProfile(workerRef: string, environment: Environment, language: WorkerLanguage = "en"): WorkerProfileRow {
+  const short = workerRef.slice(0, 6);
+  return {
+    worker_ref: workerRef,
+    environment,
+    display_name: `Worker ${short}`,
+    language,
+    masked_phone: `+31 6 **** ${short.slice(-4).padStart(4, "0")}`,
+    site_code: null,
+    pickup_code: null,
+    housing_code: null,
+    opt_in_status: "opted_in",
+  };
+}
+
+export async function buildStaffAssigneeDirectory(
+  db: Kysely<PersistenceDatabase>,
+  environment: Environment,
+  inboxId: string,
+  now: Date,
+  dutyMap?: ReadonlyMap<string, boolean>,
+): Promise<StaffAssigneeInfo[]> {
+  const activeCases = await db
+    .selectFrom("persistence_cases")
+    .select(["case_id", "assignee", "state", "next_update_due"])
+    .where("environment", "=", environment)
+    .where("inbox_id", "=", inboxId)
+    .where("state", "!=", "resolved")
+    .execute();
+
+  const caseIds = activeCases.map((c) => c.case_id);
+  const metas = caseIds.length
+    ? await db
+        .selectFrom("case_triage_meta")
+        .select(["case_id", "due_at"])
+        .where("case_id", "in", caseIds)
+        .execute()
+    : [];
+  const metaDue = new Map(
+    metas.map((m) => [m.case_id, m.due_at instanceof Date ? m.due_at.toISOString() : m.due_at]),
+  );
+
+  const openTasks = caseIds.length
+    ? await db
+        .selectFrom("case_tasks")
+        .select(["case_id", "assignee", "due_at", "status"])
+        .where("case_id", "in", caseIds)
+        .where("status", "!=", "done")
+        .execute()
+    : [];
+
+  return Object.values(STAFF_DIRECTORY).map((s) => {
+    const owned = activeCases.filter((c) => c.assignee === s.actor);
+    const dueCases = new Set<string>();
+    for (const c of owned) {
+      const due =
+        metaDue.get(c.case_id) ??
+        (c.next_update_due instanceof Date ? c.next_update_due.toISOString() : c.next_update_due);
+      if (isDueTodayOrEarlier(due, now)) dueCases.add(c.case_id);
+    }
+    for (const t of openTasks) {
+      const tDue = t.due_at instanceof Date ? t.due_at.toISOString() : t.due_at;
+      if (t.assignee === s.actor && isDueTodayOrEarlier(tDue, now)) dueCases.add(t.case_id);
+    }
+    return {
+      actor: s.actor,
+      username: s.username,
+      display_name: s.displayName,
+      allowed_queues: s.allowedQueues,
+      languages: s.languages,
+      on_duty: dutyMap?.has(s.actor) ? dutyMap.get(s.actor)! : true,
+      open_load: owned.length,
+      due_today_load: dueCases.size,
+    };
+  });
+}
+
 export async function loadScopedDeskState(
   db: Kysely<PersistenceDatabase>,
   staff: StaffAccount,
   environment: Environment,
   inboxId: string,
   now: Date = new Date(),
+  dutyMap?: ReadonlyMap<string, boolean>,
 ): Promise<{
   automation_control: AutomationControlState;
   counts: { open: number; claimed: number; waiting: number; resolved: number; overdue: number; unknown_outbox: number };
+  triage_counts: Record<TriageViewId, number>;
+  task_desk_groups: TaskDeskGroups;
   cases: Array<{
     case_id: string;
     conversation_id: string;
@@ -537,6 +724,7 @@ export async function loadScopedDeskState(
     state: "open" | "claimed" | "waiting" | "resolved";
     assignee: string | null;
     version: number;
+    created_at: string;
     next_update_due: string | null;
     reopen_count: number;
     outcome: CaseEnvelopeRecord["outcome"];
@@ -545,10 +733,32 @@ export async function loadScopedDeskState(
     automation_version: number;
     last_inbound_at: string | null;
     within_24h_window: boolean;
+    window_closes_at: string | null;
+    window_status: WindowBadgeState;
+    window_remaining_minutes: number | null;
     pending_auto_reply: boolean;
     attachment_present: boolean;
     preview: string;
+    category: TriageCategory;
+    priority: TriagePriority;
+    due_at: string | null;
+    next_action_text: string;
+    next_action_type: NextActionType;
+    waiting_on: WaitingOn;
+    waiting_since: string | null;
+    summary: string;
+    language: WorkerLanguage;
+    tags: string[];
+    intake_form: Record<string, unknown>;
+    worker_profile: WorkerProfileRow;
+    notes_text: string;
+    open_tasks_count: number;
+    next_task_due_at: string | null;
   }>;
+  tasks: CaseTaskRow[];
+  staff_directory: StaffAssigneeInfo[];
+  controlled_tags: readonly string[];
+  templates: WhatsappTemplateRow[];
   unknown_replies: DeskStaffReplyRow[];
 }> {
   const automationControl = await getAutomationControl(db, environment);
@@ -563,23 +773,76 @@ export async function loadScopedDeskState(
   // D10 (A8d, A8g, I7): Strict server-side RBAC filtering!
   const visibleCases = allCases.filter((c) => staff.allowedQueues.includes(c.queue));
   const convIds = [...new Set(visibleCases.map((c) => c.conversation_id))];
+  const visibleCaseIds = visibleCases.map((c) => c.case_id);
+  const workerRefs = [...new Set(visibleCases.map((c) => c.worker_ref))];
 
-  const convs = convIds.length
-    ? await db
-        .selectFrom("persistence_conversations")
-        .selectAll()
-        .where("conversation_id", "in", convIds)
-        .execute()
-    : [];
+  const [convs, events, triageRows, profileRows, taskRows, noteRows, templates, staffDirectory] = await Promise.all([
+    convIds.length
+      ? db.selectFrom("persistence_conversations").selectAll().where("conversation_id", "in", convIds).execute()
+      : Promise.resolve([]),
+    convIds.length
+      ? db.selectFrom("persistence_events").selectAll().where("conversation_id", "in", convIds).execute()
+      : Promise.resolve([]),
+    visibleCaseIds.length
+      ? db.selectFrom("case_triage_meta").selectAll().where("case_id", "in", visibleCaseIds).execute()
+      : Promise.resolve([]),
+    workerRefs.length
+      ? db
+          .selectFrom("worker_profiles")
+          .selectAll()
+          .where("environment", "=", environment)
+          .where("worker_ref", "in", workerRefs)
+          .execute()
+      : Promise.resolve([]),
+    visibleCaseIds.length
+      ? db
+          .selectFrom("case_tasks")
+          .selectAll()
+          .where("case_id", "in", visibleCaseIds)
+          .orderBy("due_at", "asc")
+          .execute()
+      : Promise.resolve([]),
+    visibleCaseIds.length
+      ? sql<{ case_id: string; body: string }>`
+          SELECT case_id, body FROM desk_internal_notes
+          WHERE case_id = ANY(${visibleCaseIds}::text[])
+          ORDER BY created_at ASC
+        `.execute(db).then((r) => r.rows)
+      : Promise.resolve([]),
+    listWhatsappTemplates(db),
+    buildStaffAssigneeDirectory(db, environment, inboxId, now, dutyMap),
+  ]);
+
   const convMap = new Map(convs.map((c) => [c.conversation_id, c]));
+  const triageMap = new Map(triageRows.map((m) => [m.case_id, m]));
+  const profileMap = new Map(profileRows.map((p) => [p.worker_ref, p]));
+  const notesByCase = new Map<string, string[]>();
+  for (const n of noteRows) {
+    const arr = notesByCase.get(n.case_id) ?? [];
+    arr.push(n.body);
+    notesByCase.set(n.case_id, arr);
+  }
 
-  const events = convIds.length
-    ? await db
-        .selectFrom("persistence_events")
-        .selectAll()
-        .where("conversation_id", "in", convIds)
-        .execute()
-    : [];
+  const normalizedTasks: CaseTaskRow[] = taskRows.map((t) => ({
+    task_id: t.task_id,
+    case_id: t.case_id,
+    environment: t.environment,
+    assignee: t.assignee,
+    title: t.title,
+    due_at: new Date(t.due_at).toISOString(),
+    status: t.status,
+    created_by: t.created_by,
+    created_at: new Date(t.created_at).toISOString(),
+    updated_at: new Date(t.updated_at).toISOString(),
+  }));
+
+  const tasksByCase = new Map<string, CaseTaskRow[]>();
+  for (const t of normalizedTasks) {
+    if (t.status === "done") continue;
+    const arr = tasksByCase.get(t.case_id) ?? [];
+    arr.push(t);
+    tasksByCase.set(t.case_id, arr);
+  }
 
   // D10 (I8): Identify every event linked to an unauthorized/restricted case on these conversations
   // so restricted transcript text can NEVER leak into a permitted case's preview.
@@ -647,7 +910,6 @@ export async function loadScopedDeskState(
     : { rows: [] };
   const pendingAutoSet = new Set(pendingEffects.rows.map((r) => r.conversation_id));
 
-  const visibleCaseIds = visibleCases.map((c) => c.case_id);
   const unknownRes = visibleCaseIds.length
     ? await sql<DeskStaffReplyRow>`
         SELECT r.reply_id,
@@ -672,6 +934,7 @@ export async function loadScopedDeskState(
 
   const mapped = visibleCases.map((c) => {
     const conv = convMap.get(c.conversation_id);
+    const meta = triageMap.get(c.case_id);
     const env = c.envelope as unknown as CaseEnvelopeRecord;
     const linkedIds = eventIdsByCase.get(c.case_id);
     const linkedCaseEvents = linkedIds
@@ -687,11 +950,40 @@ export async function loadScopedDeskState(
     const attachmentPresent = caseEvents.some(
       (e) => (e.envelope as Record<string, unknown>).attachment_present === true,
     );
+    const createdAtIso = c.created_at instanceof Date ? c.created_at.toISOString() : c.created_at;
     const dueIso = c.next_update_due instanceof Date ? c.next_update_due.toISOString() : c.next_update_due;
+    const metaDueIso = meta?.due_at instanceof Date ? meta.due_at.toISOString() : (meta?.due_at ?? null);
+    const effectiveDueAt = metaDueIso ?? dueIso;
     const lastInboundIso =
       conv?.last_inbound_at instanceof Date
         ? conv.last_inbound_at.toISOString()
         : (conv?.last_inbound_at ?? null);
+    const windowInfo = computeWindowBadge(lastInboundIso, now);
+
+    const category = meta?.category ?? inferDefaultCategory(c.sup_id, c.queue);
+    const priority = meta?.priority ?? inferDefaultPriority(c.severity);
+    const waitingOn: WaitingOn = meta?.waiting_on ?? (c.state === "waiting" ? "worker" : "none");
+    const waitingSince =
+      meta?.waiting_since instanceof Date
+        ? meta.waiting_since.toISOString()
+        : (meta?.waiting_since ?? (c.state === "waiting" ? createdAtIso : null));
+    const prof = profileMap.get(c.worker_ref);
+    const language: WorkerLanguage = meta?.language ?? prof?.language ?? "en";
+    const workerProfile: WorkerProfileRow = prof
+      ? {
+          worker_ref: prof.worker_ref,
+          environment: prof.environment,
+          display_name: prof.display_name,
+          language: prof.language,
+          masked_phone: prof.masked_phone,
+          site_code: prof.site_code,
+          pickup_code: prof.pickup_code,
+          housing_code: prof.housing_code,
+          opt_in_status: prof.opt_in_status,
+        }
+      : defaultWorkerProfile(c.worker_ref, environment, language);
+
+    const caseTasks = tasksByCase.get(c.case_id) ?? [];
 
     return {
       case_id: c.case_id,
@@ -704,6 +996,7 @@ export async function loadScopedDeskState(
       state: c.state,
       assignee: c.assignee,
       version: c.version,
+      created_at: createdAtIso,
       next_update_due: dueIso,
       reopen_count: c.reopen_count,
       outcome: env.outcome ?? null,
@@ -712,39 +1005,52 @@ export async function loadScopedDeskState(
       automation_version: conv?.automation_version ?? 0,
       last_inbound_at: lastInboundIso,
       within_24h_window: isWithin24hReplyWindow(lastInboundIso, now),
+      window_closes_at: windowInfo.window_closes_at,
+      window_status: windowInfo.window_status,
+      window_remaining_minutes: windowInfo.window_remaining_minutes,
       pending_auto_reply: pendingAutoSet.has(c.conversation_id),
       attachment_present: attachmentPresent,
       preview,
+      category,
+      priority,
+      due_at: effectiveDueAt,
+      next_action_text: meta?.next_action_text ?? "",
+      next_action_type: meta?.next_action_type ?? "review",
+      waiting_on: waitingOn,
+      waiting_since: waitingSince,
+      summary: meta?.summary ?? "",
+      language,
+      tags: Array.isArray(meta?.tags) ? meta.tags : [],
+      intake_form: (meta?.intake_form ?? {}) as Record<string, unknown>,
+      worker_profile: workerProfile,
+      notes_text: (notesByCase.get(c.case_id) ?? []).join(" "),
+      open_tasks_count: caseTasks.length,
+      next_task_due_at: caseTasks[0]?.due_at ?? null,
     };
   });
 
-  // Sort: urgent first, then earliest next_update_due
-  mapped.sort((a, b) => {
-    if (a.state !== "resolved" && b.state === "resolved") return -1;
-    if (a.state === "resolved" && b.state !== "resolved") return 1;
-    const sevRank = (s: string) => (s === "urgent" ? 0 : s === "time_sensitive" ? 1 : 2);
-    const sd = sevRank(a.severity) - sevRank(b.severity);
-    if (sd !== 0) return sd;
-    const da = a.next_update_due ? Date.parse(a.next_update_due) : Number.MAX_SAFE_INTEGER;
-    const dbTime = b.next_update_due ? Date.parse(b.next_update_due) : Number.MAX_SAFE_INTEGER;
-    return da - dbTime;
-  });
-
-  const overdue = mapped.filter(
-    (c) => c.state !== "resolved" && c.next_update_due && Date.parse(c.next_update_due) < now.getTime(),
-  ).length;
+  // Deterministic Triage sort: priority -> due_at -> waiting longest
+  const sorted = sortTriageCases(mapped);
+  const triageCounts = computeTriageViewCounts(sorted, normalizedTasks, staff.actor, now);
+  const taskDeskGroups = computeTaskDeskGroups(sorted, normalizedTasks, now);
 
   return {
     automation_control: automationControl,
     counts: {
-      open: mapped.filter((c) => c.state === "open").length,
-      claimed: mapped.filter((c) => c.state === "claimed").length,
-      waiting: mapped.filter((c) => c.state === "waiting").length,
-      resolved: mapped.filter((c) => c.state === "resolved").length,
-      overdue,
+      open: sorted.filter((c) => c.state === "open").length,
+      claimed: sorted.filter((c) => c.state === "claimed").length,
+      waiting: sorted.filter((c) => c.state === "waiting").length,
+      resolved: sorted.filter((c) => c.state === "resolved").length,
+      overdue: triageCounts.overdue,
       unknown_outbox: unknownRes.rows.length,
     },
-    cases: mapped,
+    triage_counts: triageCounts,
+    task_desk_groups: taskDeskGroups,
+    cases: sorted,
+    tasks: normalizedTasks,
+    staff_directory: staffDirectory,
+    controlled_tags: CONTROLLED_TAGS,
+    templates,
     unknown_replies: unknownRes.rows,
   };
 }
@@ -756,6 +1062,7 @@ export async function loadScopedCaseDetail(
   environment: Environment,
   inboxId: string,
   now: Date = new Date(),
+  dutyMap?: ReadonlyMap<string, boolean>,
 ) {
   const kase = await db
     .selectFrom("persistence_cases")
@@ -861,24 +1168,91 @@ export async function loadScopedCaseDetail(
     rows: staffRepliesRaw.rows.filter((r) => !unauthorizedCaseIds.has(r.case_id)),
   };
 
-  const notes = await sql<DeskNoteRow>`
-    SELECT note_id, case_id, conversation_id, environment, actor, body, created_at
-    FROM desk_internal_notes
-    WHERE case_id = ${kase.case_id}
-    ORDER BY created_at ASC
-  `.execute(db);
-
-  const audits = await db
-    .selectFrom("persistence_audit_log")
-    .selectAll()
-    .where("environment", "=", environment)
-    .where((eb) => eb("entity_id", "=", kase.case_id).or("entity_id", "=", kase.conversation_id))
-    .orderBy("at", "asc")
-    .execute();
+  const [notes, audits, metaRow, profRow, caseEventRows, taskRows, templates, staffDirectory, activeViewers] =
+    await Promise.all([
+      sql<DeskNoteRow>`
+        SELECT note_id, case_id, conversation_id, environment, actor, body, created_at
+        FROM desk_internal_notes
+        WHERE case_id = ${kase.case_id}
+        ORDER BY created_at ASC
+      `.execute(db),
+      db
+        .selectFrom("persistence_audit_log")
+        .selectAll()
+        .where("environment", "=", environment)
+        .where((eb) => eb("entity_id", "=", kase.case_id).or("entity_id", "=", kase.conversation_id))
+        .orderBy("at", "asc")
+        .execute(),
+      db.selectFrom("case_triage_meta").selectAll().where("case_id", "=", kase.case_id).executeTakeFirst(),
+      db
+        .selectFrom("worker_profiles")
+        .selectAll()
+        .where("environment", "=", environment)
+        .where("worker_ref", "=", kase.worker_ref)
+        .executeTakeFirst(),
+      db
+        .selectFrom("case_events")
+        .selectAll()
+        .where("case_id", "=", kase.case_id)
+        .orderBy("created_at", "asc")
+        .execute(),
+      db
+        .selectFrom("case_tasks")
+        .selectAll()
+        .where("case_id", "=", kase.case_id)
+        .orderBy("due_at", "asc")
+        .execute(),
+      listWhatsappTemplates(db),
+      buildStaffAssigneeDirectory(db, environment, inboxId, now, dutyMap),
+      heartbeatCasePresence(db, {
+        case_id: kase.case_id,
+        actor: staff.actor,
+        display_name: staff.displayName,
+        now,
+      }),
+    ]);
 
   const env = kase.envelope as unknown as CaseEnvelopeRecord;
   const lastInboundIso =
     conv.last_inbound_at instanceof Date ? conv.last_inbound_at.toISOString() : conv.last_inbound_at;
+  const windowInfo = computeWindowBadge(lastInboundIso, now);
+  const createdAtIso = kase.created_at instanceof Date ? kase.created_at.toISOString() : kase.created_at;
+  const dueIso = kase.next_update_due instanceof Date ? kase.next_update_due.toISOString() : kase.next_update_due;
+
+  const triage: CaseTriageMeta = {
+    case_id: kase.case_id,
+    category: metaRow?.category ?? inferDefaultCategory(kase.sup_id, kase.queue),
+    priority: metaRow?.priority ?? inferDefaultPriority(kase.severity),
+    due_at: metaRow?.due_at instanceof Date ? metaRow.due_at.toISOString() : (metaRow?.due_at ?? dueIso),
+    next_action_text: metaRow?.next_action_text ?? "",
+    next_action_type: metaRow?.next_action_type ?? "review",
+    waiting_on: metaRow?.waiting_on ?? (kase.state === "waiting" ? "worker" : "none"),
+    waiting_since:
+      metaRow?.waiting_since instanceof Date
+        ? metaRow.waiting_since.toISOString()
+        : (metaRow?.waiting_since ?? (kase.state === "waiting" ? createdAtIso : null)),
+    summary: metaRow?.summary ?? "",
+    language: metaRow?.language ?? profRow?.language ?? "en",
+    tags: Array.isArray(metaRow?.tags) ? metaRow.tags : [],
+    intake_form: (metaRow?.intake_form ?? {}) as Record<string, unknown>,
+    updated_at: metaRow?.updated_at ? new Date(metaRow.updated_at).toISOString() : createdAtIso,
+  };
+
+  const workerProfile: WorkerProfileRow = profRow
+    ? {
+        worker_ref: profRow.worker_ref,
+        environment: profRow.environment,
+        display_name: profRow.display_name,
+        language: profRow.language,
+        masked_phone: profRow.masked_phone,
+        site_code: profRow.site_code,
+        pickup_code: profRow.pickup_code,
+        housing_code: profRow.housing_code,
+        opt_in_status: profRow.opt_in_status,
+      }
+    : defaultWorkerProfile(kase.worker_ref, environment, triage.language);
+
+  const suggestedAssignee = suggestAssigneeForCase(kase.queue, triage.language, staffDirectory);
 
   const timeline = [
     ...events.map((ev) => {
@@ -888,7 +1262,7 @@ export async function loadScopedCaseDetail(
         id: `ev-${ev.event_id}`,
         kind: "worker" as const,
         at: typeof eEnv.received_at === "string" ? eEnv.received_at : new Date().toISOString(),
-        actor: `Worker ${kase.worker_ref.slice(0, 6)}`,
+        actor: workerProfile.display_name,
         body: (ref && trMap.get(ref)) || "[Protected transcript unavailable]",
         text_ref: ref,
         attachment_present: eEnv.attachment_present === true,
@@ -940,7 +1314,7 @@ export async function loadScopedCaseDetail(
       state: kase.state,
       assignee: kase.assignee,
       version: kase.version,
-      next_update_due: kase.next_update_due instanceof Date ? kase.next_update_due.toISOString() : kase.next_update_due,
+      next_update_due: dueIso,
       reopen_count: kase.reopen_count,
       outcome: env.outcome ?? null,
       history: env.history,
@@ -952,16 +1326,59 @@ export async function loadScopedCaseDetail(
       first_contact_disclosed_at: conv.first_contact_disclosed_at,
       last_inbound_at: lastInboundIso,
       within_24h_window: isWithin24hReplyWindow(lastInboundIso, now),
+      window_closes_at: windowInfo.window_closes_at,
+      window_status: windowInfo.window_status,
+      window_remaining_minutes: windowInfo.window_remaining_minutes,
     },
+    triage,
+    worker_profile: workerProfile,
+    case_events: caseEventRows.map((ev) => ({
+      event_id: ev.event_id,
+      case_id: ev.case_id,
+      environment: ev.environment,
+      actor: ev.actor,
+      event_type: ev.event_type,
+      changes: ev.changes,
+      reason: ev.reason,
+      created_at: new Date(ev.created_at).toISOString(),
+    })),
+    tasks: taskRows.map((t) => ({
+      task_id: t.task_id,
+      case_id: t.case_id,
+      environment: t.environment,
+      assignee: t.assignee,
+      title: t.title,
+      due_at: new Date(t.due_at).toISOString(),
+      status: t.status,
+      created_by: t.created_by,
+      created_at: new Date(t.created_at).toISOString(),
+      updated_at: new Date(t.updated_at).toISOString(),
+    })),
+    suggested_assignee: suggestedAssignee,
+    staff_directory: staffDirectory,
+    controlled_tags: CONTROLLED_TAGS,
+    templates,
+    active_viewers: activeViewers,
     timeline,
     audits,
   };
 }
 
 export {
+  CONTROLLED_TAGS,
+  TriageValidationError,
+  assignOrReassignCase,
   claimCaseWithTakeover,
+  createCaseTask,
   getAutomationControl,
   handbackConversationToAuto,
+  heartbeatCasePresence,
+  listWhatsappTemplates,
+  sendTemplateReplyGuarded,
   setAutomationEnabled,
   transitionCase,
+  updateCaseTask,
+  updateCaseTriageMeta,
+  upsertWorkerProfile,
+  validateResolveGate,
 };
