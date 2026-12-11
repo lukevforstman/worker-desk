@@ -3,6 +3,8 @@
 // can send approved replies back to a linked SPARE WhatsApp number via WAHA without logging
 // raw phone numbers or API keys.
 // - Never fabricates a provider message ID if WAHA returns 2xx without a valid ID.
+// - Strictly validates provider IDs (non-empty string, no whitespace or control characters).
+// - Safely parses 2xx JSON bodies (null/array/primitive/malformed -> ok:false 502, never throws).
 // - Always hands core an opaque keyed-HMAC token (never raw WAHA IDs containing phone/chat IDs).
 import { createHmac } from "node:crypto";
 import type {
@@ -30,9 +32,32 @@ export interface WahaOutboundConfig {
   fetchImpl?: typeof fetch;
 }
 
+// Rejects empty/blank strings, any whitespace (\s), ASCII control chars (\x00-\x1f, \x7f),
+// and C1 control chars (\x80-\x9f). Accepts real WAHA IDs like "3EB0C767D097B7C7C030"
+// and "true_31600000222@c.us_WAHA_OUT_01".
+const VALID_WAHA_PROVIDER_ID = /^[^\s\x00-\x1f\x7f-\x9f]+$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isValidWahaProviderMessageId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value && VALID_WAHA_PROVIDER_ID.test(value);
+}
+
+function extractValidWahaProviderId(body: Record<string, unknown>): string | null {
+  if ("id" in body && body.id !== undefined) {
+    return isValidWahaProviderMessageId(body.id) ? body.id : null;
+  }
+  if (isPlainRecord(body.key) && "id" in body.key && body.key.id !== undefined) {
+    return isValidWahaProviderMessageId(body.key.id) ? body.key.id : null;
+  }
+  return null;
+}
+
 export function deriveOpaqueWahaProviderMessageId(rawProviderMessageId: string, salt: string): string {
   const digest = createHmac("sha256", salt)
-    .update(`waha:out:${rawProviderMessageId.trim()}`)
+    .update(`waha:out:${rawProviderMessageId}`)
     .digest("hex")
     .slice(0, 32);
   return `wamid.waha_out_${digest}`;
@@ -80,21 +105,25 @@ export function createWahaOutboundSender(config: WahaOutboundConfig): OutboundSe
       return { ok: false, error_code: res.status };
     }
 
-    const data = (await res.json().catch(() => ({}))) as { id?: unknown; key?: { id?: unknown } };
-    const rawId =
-      typeof data.id === "string" && data.id.trim()
-        ? data.id.trim()
-        : typeof data.key?.id === "string" && data.key.id.trim()
-          ? data.key.id.trim()
-          : null;
+    // Finding 2: Parse 2xx response body safely — null, array, primitive, or invalid JSON
+    // must NEVER throw (which would land in 'unknown'); return ok:false 502 so reply lands in 'failed'.
+    let parsed: unknown;
+    try {
+      parsed = await res.json();
+    } catch {
+      return { ok: false, error_code: 502 };
+    }
+    if (!isPlainRecord(parsed)) {
+      return { ok: false, error_code: 502 };
+    }
 
-    // Finding 1: Never fabricate a provider message ID from clock or random values.
-    // Without a real provider ID from WAHA, treat the send as not accepted (failure / retryable).
+    // Finding 1: Strictly validate provider ID (no blank, no control chars, no whitespace anywhere).
+    const rawId = extractValidWahaProviderId(parsed);
     if (!rawId) {
       return { ok: false, error_code: 502 };
     }
 
-    // Finding 2: Never persist raw WAHA IDs (which often embed phone numbers / chat IDs) in core.
+    // Never persist raw WAHA IDs (which often embed phone numbers / chat IDs) in core.
     // Hand core an opaque keyed-HMAC token and keep raw mapping only in the protected WAHA store.
     const opaqueId = deriveOpaqueWahaProviderMessageId(rawId, config.providerIdSalt);
     if (config.onProviderMessageId) {

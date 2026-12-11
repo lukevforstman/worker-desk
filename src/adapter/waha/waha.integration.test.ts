@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { after, before, describe, it } from "node:test";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import {
   migrateSlice1,
   migrateStage1Lifecycle,
@@ -521,6 +521,146 @@ describe("WD-2 WAHA prototype adapter (real disposable PostgreSQL)", () => {
         await getRawWahaProviderMessageId(verifierDb, envNormal.provider_message_id as string),
         "3EB0C767D097B7C7C030",
       );
+    } finally {
+      await webhook.close();
+      await wahaApi.close();
+    }
+  });
+
+  it("enforces strict provider ID validation and safe 2xx JSON parsing (edge tests a-e)", async () => {
+    const inboundSink = createStage1InboundSink({
+      db,
+      cards: SYNTHETIC_FAQ_CARDS,
+      resolveContext: () => ({
+        locale: "en",
+        automation: "auto",
+        firstContact: false,
+      }),
+    });
+    const ingress = createWahaIngress(config, {
+      inboundSink,
+      onChatRoute: (route) => saveWahaChatRoute(db, route),
+    });
+    const webhookServer = createWahaWebhookHttpServer({ ingress });
+    const webhook = await listen(webhookServer);
+
+    let nextRawResponse = "null";
+    const wahaServer = createServer(async (_req, res) => {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(nextRawResponse);
+    });
+    const wahaApi = await listen(wahaServer);
+
+    const wahaSender = createWahaOutboundSender({
+      baseUrl: wahaApi.baseUrl,
+      apiKey: WAHA_API_KEY,
+      session: "default",
+      providerIdSalt: WORKER_REF_SALT,
+      resolveChatId: (workerRef) => getWahaChatId(db, workerRef),
+      onProviderMessageId: (mapping) => saveWahaProviderMessageId(db, mapping),
+    });
+
+    const countMappings = async (): Promise<number> => {
+      const res = await sql<{ count: string }>`SELECT count(*) FROM desk_waha_message_ids`.execute(verifierDb);
+      return Number(res.rows[0]?.count ?? 0);
+    };
+
+    const ingestPayroll = async (suffix: string, chatId: string): Promise<string> => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          event: "message",
+          session: "default",
+          payload: {
+            id: `false_${chatId}_WAHA_EDGE_${suffix}`,
+            from: chatId,
+            fromMe: false,
+            body: "My payslip is missing eight hours.",
+            timestamp: Math.floor(Date.now() / 1000),
+            hasMedia: false,
+          },
+        }),
+        "utf8",
+      );
+      const res = await fetch(`${webhook.baseUrl}/webhooks/waha`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-webhook-hmac": signWahaPayload(payload, WEBHOOK_SECRET),
+          "x-webhook-hmac-algorithm": "sha512",
+        },
+        body: payload,
+      });
+      assert.equal(res.status, 200);
+      return ((await res.json()) as { event_id: string }).event_id;
+    };
+
+    try {
+      const rejectedCases: Array<{ label: string; suffix: string; chatId: string; rawBody: string }> = [
+        // (a) control-only ID
+        { label: "a-control-only", suffix: "A1", chatId: "31600000501@c.us", rawBody: JSON.stringify({ id: "\u0000\u0007\u001f" }) },
+        // (b) embedded whitespace & embedded control char
+        { label: "b-embedded-space", suffix: "B1", chatId: "31600000502@c.us", rawBody: JSON.stringify({ id: "3EB0 C767" }) },
+        { label: "b-embedded-ctrl", suffix: "B2", chatId: "31600000503@c.us", rawBody: JSON.stringify({ key: { id: "3EB0\nC767" } }) },
+        // (c) 2xx JSON null body
+        { label: "c-json-null", suffix: "C1", chatId: "31600000504@c.us", rawBody: "null" },
+        // (d) 2xx JSON array, string, and malformed body
+        { label: "d-json-array", suffix: "D1", chatId: "31600000505@c.us", rawBody: JSON.stringify(["3EB0C767"]) },
+        { label: "d-json-string", suffix: "D2", chatId: "31600000506@c.us", rawBody: JSON.stringify("3EB0C767") },
+        { label: "d-malformed-json", suffix: "D3", chatId: "31600000507@c.us", rawBody: "<<<not-json" },
+      ];
+
+      for (const tc of rejectedCases) {
+        const mappingsBefore = await countMappings();
+        nextRawResponse = tc.rawBody;
+        const eventId = await ingestPayroll(tc.suffix, tc.chatId);
+
+        const report = await dispatchPendingReplies(db, wahaSender, { maxBatch: 10 });
+        assert.equal(report.accepted, 0, `${tc.label}: must not be accepted`);
+        assert.equal(report.unknown, 0, `${tc.label}: must land in failed, never unknown`);
+        assert.equal(report.failed, 1, `${tc.label}: must land in failed`);
+
+        const eff = await verifierDb
+          .selectFrom("persistence_effects")
+          .selectAll()
+          .where("event_id", "=", eventId)
+          .where("kind", "=", "reply")
+          .executeTakeFirstOrThrow();
+        const env = eff.envelope as Record<string, unknown>;
+        assert.equal(env.state, "failed", `${tc.label}: persisted state must be failed`);
+        assert.equal(env.provider_message_id, null, `${tc.label}: provider_message_id must be null`);
+        assert.equal(await countMappings(), mappingsBefore, `${tc.label}: must write zero protected mapping rows`);
+      }
+
+      // (e) Both real WAHA ID shapes accepted; phone-bearing ID stays opaque in core outbox
+      const acceptedCases = [
+        { suffix: "E1", chatId: "31600000508@c.us", rawId: "3EB0C767D097B7C7C030", phoneDigits: "31600000508" },
+        { suffix: "E2", chatId: "31600000509@c.us", rawId: "true_31600000509@c.us_WAHA_OUT_99", phoneDigits: "31600000509" },
+      ];
+
+      for (const tc of acceptedCases) {
+        nextRawResponse = JSON.stringify({ id: tc.rawId });
+        const eventId = await ingestPayroll(tc.suffix, tc.chatId);
+
+        const report = await dispatchPendingReplies(db, wahaSender, { maxBatch: 10 });
+        assert.equal(report.accepted, 1);
+        assert.equal(report.failed, 0);
+        assert.equal(report.unknown, 0);
+
+        const eff = await verifierDb
+          .selectFrom("persistence_effects")
+          .selectAll()
+          .where("event_id", "=", eventId)
+          .where("kind", "=", "reply")
+          .executeTakeFirstOrThrow();
+        const env = eff.envelope as Record<string, unknown>;
+        assert.equal(env.state, "accepted");
+        const pmid = env.provider_message_id;
+        assert.equal(typeof pmid, "string");
+        assert.ok((pmid as string).startsWith("wamid.waha_out_"));
+        assert.equal((pmid as string).includes(tc.phoneDigits), false, "Core provider_message_id must not leak phone digits");
+        assert.equal((pmid as string).includes("@c.us"), false, "Core provider_message_id must not leak chat ID");
+        assert.equal(await getRawWahaProviderMessageId(verifierDb, pmid as string), tc.rawId);
+      }
     } finally {
       await webhook.close();
       await wahaApi.close();
