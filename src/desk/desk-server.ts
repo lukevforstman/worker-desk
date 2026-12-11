@@ -16,16 +16,24 @@ import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
   FROZEN_OUTCOME_CODES,
   STAFF_DIRECTORY,
+  TriageValidationError,
   addInternalNote,
+  assignOrReassignCase,
   claimCaseWithTakeover,
+  createCaseTask,
   createStaffReply,
   getAutomationControl,
   handbackConversationToAuto,
+  heartbeatCasePresence,
   loadScopedCaseDetail,
   loadScopedDeskState,
   reconcileUnknownReply,
+  sendTemplateReplyGuarded,
   setAutomationEnabled,
   transitionCase,
+  updateCaseTask,
+  updateCaseTriageMeta,
+  validateResolveGate,
   type StaffAccount,
 } from "./desk-store.ts";
 
@@ -85,6 +93,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
   const { db, environment, inboxId, staticDir } = config;
   const now = config.now ?? (() => new Date());
   const sessions = new Map<string, StaffAccount>();
+  const staffDuty = new Map<string, boolean>(Object.values(STAFF_DIRECTORY).map((s) => [s.actor, true]));
 
   function requireStaff(req: IncomingMessage): StaffAccount | null {
     const cookies = parseCookies(req.headers.cookie);
@@ -162,15 +171,144 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const nowIso = currentNow.toISOString();
 
         if (req.method === "GET" && path === "/api/cases") {
-          const state = await loadScopedDeskState(db, staff, environment, inboxId, currentNow);
+          const state = await loadScopedDeskState(db, staff, environment, inboxId, currentNow, staffDuty);
           sendJson(res, 200, { staff, ...state });
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/staff/duty") {
+          const body = await readJson(req);
+          const onDuty = body.on_duty === true;
+          staffDuty.set(staff.actor, onDuty);
+          sendJson(res, 200, { ok: true, actor: staff.actor, on_duty: onDuty });
           return;
         }
 
         const detailMatch = path.match(/^\/api\/cases\/([^/]+)$/);
         if (req.method === "GET" && detailMatch) {
-          const detail = await loadScopedCaseDetail(db, decodeURIComponent(detailMatch[1]!), staff, environment, inboxId, currentNow);
+          const detail = await loadScopedCaseDetail(
+            db,
+            decodeURIComponent(detailMatch[1]!),
+            staff,
+            environment,
+            inboxId,
+            currentNow,
+            staffDuty,
+          );
           sendJson(res, 200, detail);
+          return;
+        }
+
+        const triageMatch = path.match(/^\/api\/cases\/([^/]+)\/triage$/);
+        if (req.method === "PATCH" && triageMatch) {
+          const body = await readJson(req);
+          const triage = await updateCaseTriageMeta(db, {
+            case_id: decodeURIComponent(triageMatch[1]!),
+            scope,
+            at: nowIso,
+            patch: body as Parameters<typeof updateCaseTriageMeta>[1]["patch"],
+          });
+          sendJson(res, 200, { ok: true, triage });
+          return;
+        }
+
+        const assignMatch = path.match(/^\/api\/cases\/([^/]+)\/assign$/);
+        if (req.method === "POST" && assignMatch) {
+          const body = await readJson(req);
+          const rawTarget = typeof body.target_actor === "string" ? body.target_actor.trim() : "";
+          const targetStaff = Object.values(STAFF_DIRECTORY).find(
+            (s) => s.actor === rawTarget || s.username === rawTarget,
+          );
+          if (!targetStaff) {
+            sendJson(res, 400, { error: "invalid_assignee" });
+            return;
+          }
+          const result = await assignOrReassignCase(db, {
+            case_id: decodeURIComponent(assignMatch[1]!),
+            target_actor: targetStaff.actor,
+            target_allowed_queues: targetStaff.allowedQueues,
+            expected_version: Number(body.expected_version),
+            reason: typeof body.reason === "string" ? body.reason : undefined,
+            scope,
+            at: nowIso,
+          });
+          sendJson(res, 200, { ok: true, result });
+          return;
+        }
+
+        const presenceMatch = path.match(/^\/api\/cases\/([^/]+)\/presence$/);
+        if (req.method === "POST" && presenceMatch) {
+          const cid = decodeURIComponent(presenceMatch[1]!);
+          const kase = await db
+            .selectFrom("persistence_cases")
+            .select(["case_id", "queue"])
+            .where("case_id", "=", cid)
+            .where("environment", "=", environment)
+            .where("inbox_id", "=", inboxId)
+            .executeTakeFirst();
+          if (!kase) throw new CaseLifecycleError("not_found");
+          if (!staff.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
+          const active_viewers = await heartbeatCasePresence(db, {
+            case_id: cid,
+            actor: staff.actor,
+            display_name: staff.displayName,
+            now: currentNow,
+          });
+          sendJson(res, 200, { ok: true, active_viewers });
+          return;
+        }
+
+        const createTaskMatch = path.match(/^\/api\/cases\/([^/]+)\/tasks$/);
+        if (req.method === "POST" && createTaskMatch) {
+          const body = await readJson(req);
+          const task = await createCaseTask(db, {
+            case_id: decodeURIComponent(createTaskMatch[1]!),
+            title: typeof body.title === "string" ? body.title : "",
+            due_at: typeof body.due_at === "string" ? body.due_at : "",
+            assignee: typeof body.assignee === "string" ? body.assignee : undefined,
+            scope,
+            at: nowIso,
+          });
+          sendJson(res, 200, { ok: true, task });
+          return;
+        }
+
+        const completeTaskMatch = path.match(/^\/api\/tasks\/([^/]+)\/complete$/);
+        if (req.method === "POST" && completeTaskMatch) {
+          const task = await updateCaseTask(db, {
+            task_id: decodeURIComponent(completeTaskMatch[1]!),
+            status: "done",
+            scope,
+            at: nowIso,
+          });
+          sendJson(res, 200, { ok: true, task });
+          return;
+        }
+
+        const snoozeTaskMatch = path.match(/^\/api\/tasks\/([^/]+)\/snooze$/);
+        if (req.method === "POST" && snoozeTaskMatch) {
+          const body = await readJson(req);
+          const task = await updateCaseTask(db, {
+            task_id: decodeURIComponent(snoozeTaskMatch[1]!),
+            status: "snoozed",
+            due_at: typeof body.due_at === "string" ? body.due_at : "",
+            scope,
+            at: nowIso,
+          });
+          sendJson(res, 200, { ok: true, task });
+          return;
+        }
+
+        const tplReplyMatch = path.match(/^\/api\/cases\/([^/]+)\/template-replies$/);
+        if (req.method === "POST" && tplReplyMatch) {
+          const body = await readJson(req);
+          const result = await sendTemplateReplyGuarded(db, {
+            case_id: decodeURIComponent(tplReplyMatch[1]!),
+            template_id: typeof body.template_id === "string" ? body.template_id : "",
+            scope,
+            at: nowIso,
+          });
+          sendJson(res, 200, result);
           return;
         }
 
@@ -238,14 +376,25 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const resolveMatch = path.match(/^\/api\/cases\/([^/]+)\/resolve$/);
         if (req.method === "POST" && resolveMatch) {
           const body = await readJson(req);
+          const caseId = decodeURIComponent(resolveMatch[1]!);
           const code = typeof body.outcome_code === "string" ? (body.outcome_code as OutcomeCode) : null;
           if (!code || !FROZEN_OUTCOME_CODES.includes(code)) {
             sendJson(res, 400, { error: "invalid_outcome_code", allowed: FROZEN_OUTCOME_CODES });
             return;
           }
+          const gate = await validateResolveGate(db, {
+            case_id: caseId,
+            outcome_code: code,
+            scope,
+            at: nowIso,
+          });
+          if (!gate.ok) {
+            sendJson(res, 400, { error: "resolve_gate_failed", missing: gate.missing });
+            return;
+          }
           const result = await transitionCase(db, {
             kind: "resolve",
-            case_id: decodeURIComponent(resolveMatch[1]!),
+            case_id: caseId,
             expected_version: Number(body.expected_version),
             outcome: { code, confirmed_by: staff.actor, confirmed_at: nowIso },
             scope,
@@ -293,6 +442,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             at: nowIso,
             now: currentNow,
             retry_of: typeof body.retry_of === "string" ? body.retry_of : null,
+            idempotency_key: typeof body.idempotency_key === "string" ? body.idempotency_key : null,
             outboundSender: config.outboundSender,
           });
           sendJson(res, 200, { ok: true, reply });
@@ -379,6 +529,11 @@ export function createDeskServer(config: DeskServerConfig): Server {
 
       sendJson(res, 404, { error: "not_found" });
     } catch (err) {
+      if (err instanceof TriageValidationError) {
+        const status = err.code === "template_unapproved" ? 403 : 400;
+        sendJson(res, status, { error: err.code, message: err.message, ...(err.details ?? {}) });
+        return;
+      }
       if (err instanceof CaseLifecycleError) {
         const status =
           err.reason === "forbidden" ? 403 : err.reason === "not_found" ? 404 : err.reason === "invalid_input" ? 400 : 409;

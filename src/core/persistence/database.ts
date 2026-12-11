@@ -12,6 +12,12 @@ export type CaseVisibility = "queue" | "restricted";
 export type CaseSeverity = "routine" | "time_sensitive" | "urgent";
 export type CaseState = "open" | "claimed" | "waiting" | "resolved";
 export type AuditEntityKind = "conversation" | "case" | "reply" | "control";
+export type TriageCategory = "pay" | "sick" | "transport" | "housing" | "contract" | "safety" | "intake";
+export type TriagePriority = "urgent" | "high" | "normal" | "low";
+export type NextActionType = "review" | "call" | "reply" | "escalate" | "follow_up" | "verify_docs" | "cover_shift";
+export type WaitingOn = "worker" | "internal" | "none";
+export type WorkerLanguage = "en" | "nl" | "pl" | "ro" | "other";
+export type TaskStatus = "open" | "snoozed" | "done";
 
 export interface Inbox {
   environment: Environment;
@@ -91,6 +97,71 @@ export interface PersistenceDatabase {
     revision: number | null;
     at: Date | string;
   };
+  case_triage_meta: {
+    case_id: string;
+    category: TriageCategory;
+    priority: TriagePriority;
+    due_at: Date | string | null;
+    next_action_text: string;
+    next_action_type: NextActionType;
+    waiting_on: WaitingOn;
+    waiting_since: Date | string | null;
+    summary: string;
+    language: WorkerLanguage;
+    tags: string[];
+    intake_form: JSONColumnType<Record<string, unknown>>;
+    updated_at: Date | string;
+  };
+  case_events: {
+    event_id: string;
+    case_id: string;
+    environment: Environment;
+    actor: string;
+    event_type: string;
+    changes: JSONColumnType<Record<string, unknown>>;
+    reason: string | null;
+    created_at: Date | string;
+  };
+  case_tasks: {
+    task_id: string;
+    case_id: string;
+    environment: Environment;
+    assignee: string;
+    title: string;
+    due_at: Date | string;
+    status: TaskStatus;
+    created_by: string;
+    created_at: Date | string;
+    updated_at: Date | string;
+  };
+  worker_profiles: {
+    worker_ref: string;
+    environment: Environment;
+    display_name: string;
+    language: WorkerLanguage;
+    masked_phone: string;
+    site_code: string | null;
+    pickup_code: string | null;
+    housing_code: string | null;
+    opt_in_status: "opted_in" | "pending" | "opted_out";
+    updated_at: Date | string;
+  };
+  whatsapp_templates: {
+    template_id: string;
+    template_name: string;
+    category: "utility";
+    language: "en" | "nl" | "pl" | "ro";
+    body_preview: string;
+    approved: boolean;
+    approved_by: string | null;
+    updated_at: Date | string;
+  };
+  staff_case_presence: {
+    case_id: string;
+    actor: string;
+    display_name: string;
+    last_seen_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -114,5 +185,13 @@ export async function migrateStage1Lifecycle(
   direction: "up" | "down",
 ): Promise<void> {
   const file = direction === "up" ? "0002_stage1_lifecycle.up.sql" : "0002_stage1_lifecycle.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateTriageTaskDeskV1(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0003_triage_task_desk_v1.up.sql" : "0003_triage_task_desk_v1.down.sql";
   await runMigrationFile(db, file);
 }
