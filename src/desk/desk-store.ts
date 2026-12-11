@@ -23,6 +23,7 @@ import {
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
 import type { CaseQueue, Environment, PersistenceDatabase } from "../core/persistence/database.ts";
+import { dispatchPendingReplies, type OutboundSender } from "../integration/outbound-dispatch.ts";
 
 export const FROZEN_OUTCOME_CODES: readonly OutcomeCode[] = [
   "answered",
@@ -94,6 +95,7 @@ export interface DeskNoteRow {
 
 export interface DeskStaffReplyRow {
   reply_id: string;
+  outbox_event_id?: string | null;
   case_id: string;
   conversation_id: string;
   environment: Environment;
@@ -136,6 +138,7 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
   await sql`
     CREATE TABLE IF NOT EXISTS desk_staff_replies (
       reply_id uuid PRIMARY KEY,
+      outbox_event_id uuid NULL REFERENCES persistence_events(event_id),
       case_id text NOT NULL REFERENCES persistence_cases(case_id),
       conversation_id text NOT NULL REFERENCES persistence_conversations(conversation_id),
       environment text NOT NULL CHECK (environment IN ('local', 'staging')),
@@ -147,6 +150,8 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
       created_at timestamptz NOT NULL,
       updated_at timestamptz NOT NULL
     );
+    ALTER TABLE desk_staff_replies
+      ADD COLUMN IF NOT EXISTS outbox_event_id uuid NULL REFERENCES persistence_events(event_id);
   `.execute(db);
 }
 
@@ -173,13 +178,17 @@ export async function addInternalNote(
   return db.transaction().execute(async (trx) => {
     const kase = await trx
       .selectFrom("persistence_cases")
-      .select(["case_id", "conversation_id", "environment", "inbox_id", "queue"])
+      .select(["case_id", "conversation_id", "environment", "inbox_id", "queue", "state", "assignee"])
       .where("case_id", "=", input.case_id)
       .where("environment", "=", input.scope.environment)
       .where("inbox_id", "=", input.scope.inbox_id)
       .executeTakeFirst();
     if (!kase) throw new CaseLifecycleError("not_found");
     if (!input.scope.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
+    // D2: Owner-only internal notes — case must be claimed by the acting operator first.
+    if (kase.state === "open" || !kase.assignee || kase.assignee !== input.scope.actor) {
+      throw new CaseLifecycleError("forbidden");
+    }
 
     const noteId = randomUUID();
     await sql`
@@ -222,7 +231,8 @@ export async function createStaffReply(
     at: string;
     now?: Date;
     retry_of?: string | null;
-    simulateState?: "accepted" | "failed" | "unknown";
+    /** Optional real provider OutboundSender. Without a provider confirmation, reply stays 'pending' in shared outbox. */
+    outboundSender?: OutboundSender;
   },
 ): Promise<DeskStaffReplyRow> {
   const body = input.body.trim();
@@ -230,7 +240,7 @@ export async function createStaffReply(
     throw new CaseLifecycleError("invalid_input");
   }
 
-  return db.transaction().execute(async (trx) => {
+  const queued = await db.transaction().execute(async (trx) => {
     const kase = await trx
       .selectFrom("persistence_cases")
       .selectAll()
@@ -258,10 +268,15 @@ export async function createStaffReply(
       throw err;
     }
 
-    // D4 (A7c): If retrying, verify target is a known 'failed' reply in the same case.
+    // D4 (A7c): If retrying, verify target is a known 'failed' reply in the same case (checked against shared outbox).
     if (input.retry_of) {
       const prev = await sql<{ reply_id: string; state: string; case_id: string }>`
-        SELECT reply_id, state, case_id FROM desk_staff_replies WHERE reply_id = ${input.retry_of}::uuid
+        SELECT r.reply_id,
+               COALESCE(pe.envelope->>'state', r.state) AS state,
+               r.case_id
+        FROM desk_staff_replies r
+        LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+        WHERE r.reply_id = ${input.retry_of}::uuid
       `.execute(trx);
       const orig = prev.rows[0];
       if (!orig || orig.case_id !== kase.case_id || orig.state !== "failed") {
@@ -270,15 +285,82 @@ export async function createStaffReply(
     }
 
     const replyId = randomUUID();
-    const state = input.simulateState ?? "accepted";
-    const providerMessageId = state === "accepted" ? `wamid.SYNTH-STAFF-${replyId.slice(0, 8)}` : null;
+    const outboxEventId = randomUUID();
+    const outboxActionId = randomUUID();
+    const idempotencyKey = `staff_reply:${replyId}`;
+
+    // D4 (K02 FR-10): Queue staff reply into the REAL shared durable outbox (persistence_effects)
+    // in 'pending' state with provider_message_id = null. Never fabricate local 'accepted' status.
+    await trx
+      .insertInto("persistence_events")
+      .values({
+        event_id: outboxEventId,
+        environment: kase.environment,
+        inbox_id: kase.inbox_id,
+        worker_ref: kase.worker_ref,
+        conversation_id: kase.conversation_id,
+        dedupe_key: `${kase.environment}:${kase.inbox_id}:staff_reply:${replyId}`,
+        envelope: JSON.stringify({
+          event_id: outboxEventId,
+          kind: "staff_reply_trigger",
+          case_id: kase.case_id,
+          actor: input.scope.actor,
+          received_at: input.at,
+        }),
+      })
+      .execute();
+
+    await trx
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: outboxActionId,
+        event_id: outboxEventId,
+        envelope: JSON.stringify({
+          action_id: outboxActionId,
+          event_id: outboxEventId,
+          conversation_id: kase.conversation_id,
+          source: "staff",
+          kind: "staff_reply",
+          text: body,
+        }),
+      })
+      .execute();
+
+    const replyEnvelope = {
+      reply_id: replyId,
+      conversation_id: kase.conversation_id,
+      source_event_id: outboxEventId,
+      case_id: kase.case_id,
+      action_id: outboxActionId,
+      idempotency_key: idempotencyKey,
+      kind: "human",
+      faq: null,
+      actor: input.scope.actor,
+      state: "pending",
+      provider_message_id: null,
+      ...(input.retry_of ? { retry_of: input.retry_of } : {}),
+      history: [{ state: "pending", source: "staff", at: input.at }],
+      created_at: input.at,
+    };
+
+    await trx
+      .insertInto("persistence_effects")
+      .values({
+        event_id: outboxEventId,
+        action_id: outboxActionId,
+        kind: "reply",
+        effect_id: replyId,
+        idempotency_key: idempotencyKey,
+        envelope: JSON.stringify(replyEnvelope),
+      })
+      .execute();
 
     await sql`
       INSERT INTO desk_staff_replies
-        (reply_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, created_at, updated_at)
+        (reply_id, outbox_event_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, created_at, updated_at)
       VALUES
-        (${replyId}::uuid, ${kase.case_id}, ${kase.conversation_id}, ${kase.environment}, ${input.scope.actor},
-         ${body}, ${state}, ${input.retry_of ?? null}::uuid, ${providerMessageId}, ${input.at}::timestamptz, ${input.at}::timestamptz)
+        (${replyId}::uuid, ${outboxEventId}::uuid, ${kase.case_id}, ${kase.conversation_id}, ${kase.environment}, ${input.scope.actor},
+         ${body}, 'pending', ${input.retry_of ?? null}::uuid, NULL, ${input.at}::timestamptz, ${input.at}::timestamptz)
     `.execute(trx);
 
     await trx
@@ -288,7 +370,7 @@ export async function createStaffReply(
         environment: kase.environment,
         entity_kind: "reply",
         entity_id: replyId,
-        action: input.retry_of ? "staff_reply_retry" : "staff_reply_send",
+        action: input.retry_of ? "staff_reply_retry" : "staff_reply_queued",
         actor: input.scope.actor,
         revision: null,
         at: input.at,
@@ -297,30 +379,78 @@ export async function createStaffReply(
 
     return {
       reply_id: replyId,
+      outbox_event_id: outboxEventId,
       case_id: kase.case_id,
       conversation_id: kase.conversation_id,
       environment: kase.environment,
       actor: input.scope.actor,
       body,
-      state,
+      state: "pending" as DeskStaffReplyRow["state"],
       retry_of: input.retry_of ?? null,
-      provider_message_id: providerMessageId,
+      provider_message_id: null as string | null,
       created_at: input.at,
       updated_at: input.at,
     };
   });
+
+  // If a real OutboundSender is wired, dispatch through the shared outbox dispatcher
+  // so only provider-confirmed replies transition to 'accepted' with provider_message_id.
+  if (input.outboundSender) {
+    const dispatchNow = input.now ?? new Date(input.at);
+    await dispatchPendingReplies(db, input.outboundSender, { now: () => dispatchNow, maxBatch: 10 });
+    const synced = await sql<{ state: DeskStaffReplyRow["state"]; provider_message_id: string | null }>`
+      SELECT (envelope->>'state') AS state, (envelope->>'provider_message_id') AS provider_message_id
+      FROM persistence_effects
+      WHERE event_id = ${queued.outbox_event_id}::uuid AND kind = 'reply'
+      LIMIT 1
+    `.execute(db);
+    const latest = synced.rows[0];
+    if (latest) {
+      await sql`
+        UPDATE desk_staff_replies
+        SET state = ${latest.state}, provider_message_id = ${latest.provider_message_id}, updated_at = ${input.at}::timestamptz
+        WHERE reply_id = ${queued.reply_id}::uuid
+      `.execute(db);
+      return {
+        ...queued,
+        state: latest.state,
+        provider_message_id: latest.provider_message_id,
+      };
+    }
+  }
+
+  return queued;
 }
 
 export async function reconcileUnknownReply(
   db: Kysely<PersistenceDatabase>,
-  input: { reply_id: string; resolution: "accepted" | "failed"; scope: CaseActorScope; at: string },
-): Promise<{ reply_id: string; state: "accepted" | "failed" }> {
+  input: {
+    reply_id: string;
+    resolution: "accepted" | "failed";
+    provider_message_id?: string | null;
+    scope: CaseActorScope;
+    at: string;
+  },
+): Promise<{ reply_id: string; state: "accepted" | "failed"; provider_message_id: string | null }> {
   return db.transaction().execute(async (trx) => {
-    const res = await sql<{ reply_id: string; case_id: string; state: string; environment: Environment }>`
-      SELECT reply_id, case_id, state, environment
-      FROM desk_staff_replies
-      WHERE reply_id = ${input.reply_id}::uuid
-      FOR UPDATE
+    const res = await sql<{
+      reply_id: string;
+      outbox_event_id: string | null;
+      case_id: string;
+      state: string;
+      environment: Environment;
+      outbox_envelope: Record<string, unknown> | null;
+    }>`
+      SELECT r.reply_id,
+             r.outbox_event_id,
+             r.case_id,
+             COALESCE(pe.envelope->>'state', r.state) AS state,
+             r.environment,
+             pe.envelope AS outbox_envelope
+      FROM desk_staff_replies r
+      LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+      WHERE r.reply_id = ${input.reply_id}::uuid
+      FOR UPDATE OF r
     `.execute(trx);
     const row = res.rows[0];
     if (!row) throw new CaseLifecycleError("not_found");
@@ -336,10 +466,36 @@ export async function reconcileUnknownReply(
     if (!kase) throw new CaseLifecycleError("not_found");
     if (!input.scope.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
 
-    const pmid = input.resolution === "accepted" ? `wamid.SYNTH-RECON-${row.reply_id.slice(0, 8)}` : null;
+    // Reconciling to 'accepted' requires an actual provider_message_id confirmation; never fabricate one locally.
+    const confirmedPmid =
+      input.resolution === "accepted"
+        ? typeof input.provider_message_id === "string" && input.provider_message_id.trim()
+          ? input.provider_message_id.trim()
+          : null
+        : null;
+    if (input.resolution === "accepted" && !confirmedPmid) {
+      throw new CaseLifecycleError("invalid_input");
+    }
+
+    if (row.outbox_event_id && row.outbox_envelope) {
+      const prevHist = Array.isArray(row.outbox_envelope.history) ? row.outbox_envelope.history : [];
+      const updatedEnv = {
+        ...row.outbox_envelope,
+        state: input.resolution,
+        provider_message_id: confirmedPmid,
+        history: [...prevHist, { state: input.resolution, source: "reconciliation", at: input.at }],
+      };
+      await trx
+        .updateTable("persistence_effects")
+        .set({ envelope: JSON.stringify(updatedEnv) })
+        .where("event_id", "=", row.outbox_event_id)
+        .where("kind", "=", "reply")
+        .execute();
+    }
+
     await sql`
       UPDATE desk_staff_replies
-      SET state = ${input.resolution}, provider_message_id = COALESCE(provider_message_id, ${pmid}), updated_at = ${input.at}::timestamptz
+      SET state = ${input.resolution}, provider_message_id = ${confirmedPmid}, updated_at = ${input.at}::timestamptz
       WHERE reply_id = ${row.reply_id}::uuid
     `.execute(trx);
 
@@ -357,7 +513,7 @@ export async function reconcileUnknownReply(
       })
       .execute();
 
-    return { reply_id: row.reply_id, state: input.resolution };
+    return { reply_id: row.reply_id, state: input.resolution, provider_message_id: confirmedPmid };
   });
 }
 
@@ -425,12 +581,55 @@ export async function loadScopedDeskState(
         .execute()
     : [];
 
-  const transcriptsRes = convIds.length
+  // D10 (I8): Identify every event linked to an unauthorized/restricted case on these conversations
+  // so restricted transcript text can NEVER leak into a permitted case's preview.
+  const allConvCases = convIds.length
+    ? await db
+        .selectFrom("persistence_cases")
+        .select(["case_id", "conversation_id", "queue", "visibility"])
+        .where("conversation_id", "in", convIds)
+        .where("environment", "=", environment)
+        .where("inbox_id", "=", inboxId)
+        .execute()
+    : [];
+  const unauthorizedCaseIds = new Set(
+    allConvCases.filter((c) => !staff.allowedQueues.includes(c.queue)).map((c) => c.case_id),
+  );
+  const caseEventLinks = convIds.length
+    ? await db
+        .selectFrom("persistence_case_events")
+        .select(["event_id", "case_id"])
+        .where("conversation_id", "in", convIds)
+        .execute()
+    : [];
+  const restrictedEventIds = new Set(
+    caseEventLinks.filter((l) => unauthorizedCaseIds.has(l.case_id)).map((l) => l.event_id),
+  );
+  const eventIdsByCase = new Map<string, Set<string>>();
+  for (const link of caseEventLinks) {
+    let set = eventIdsByCase.get(link.case_id);
+    if (!set) {
+      set = new Set();
+      eventIdsByCase.set(link.case_id, set);
+    }
+    set.add(link.event_id);
+  }
+
+  const permittedEvents = events.filter(
+    (e) =>
+      !restrictedEventIds.has(e.event_id) &&
+      (e.envelope as Record<string, unknown>).kind !== "staff_reply_trigger",
+  );
+  const permittedTextRefs = permittedEvents
+    .map((e) => (e.envelope as Record<string, unknown>).text_ref)
+    .filter((v): v is string => typeof v === "string");
+
+  const transcriptsRes = permittedTextRefs.length
     ? await sql<DeskTranscriptRow>`
         SELECT text_ref, conversation_id, environment, body, created_at
         FROM desk_transcripts
         WHERE environment = ${environment}
-          AND conversation_id = ANY(${convIds}::text[])
+          AND text_ref = ANY(${permittedTextRefs}::text[])
       `.execute(db)
     : { rows: [] };
   const transcriptByRef = new Map(transcriptsRes.rows.map((t) => [t.text_ref, t.body]));
@@ -451,18 +650,36 @@ export async function loadScopedDeskState(
   const visibleCaseIds = visibleCases.map((c) => c.case_id);
   const unknownRes = visibleCaseIds.length
     ? await sql<DeskStaffReplyRow>`
-        SELECT reply_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, created_at, updated_at
-        FROM desk_staff_replies
-        WHERE state = 'unknown'
-          AND case_id = ANY(${visibleCaseIds}::text[])
-        ORDER BY created_at DESC
+        SELECT r.reply_id,
+               r.outbox_event_id,
+               r.case_id,
+               r.conversation_id,
+               r.environment,
+               r.actor,
+               r.body,
+               COALESCE(pe.envelope->>'state', r.state) AS state,
+               r.retry_of,
+               COALESCE(pe.envelope->>'provider_message_id', r.provider_message_id) AS provider_message_id,
+               r.created_at,
+               r.updated_at
+        FROM desk_staff_replies r
+        LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+        WHERE COALESCE(pe.envelope->>'state', r.state) = 'unknown'
+          AND r.case_id = ANY(${visibleCaseIds}::text[])
+        ORDER BY r.created_at DESC
       `.execute(db)
     : { rows: [] };
 
   const mapped = visibleCases.map((c) => {
     const conv = convMap.get(c.conversation_id);
     const env = c.envelope as unknown as CaseEnvelopeRecord;
-    const caseEvents = events.filter((e) => e.conversation_id === c.conversation_id);
+    const linkedIds = eventIdsByCase.get(c.case_id);
+    const linkedCaseEvents = linkedIds
+      ? permittedEvents.filter((e) => linkedIds.has(e.event_id))
+      : [];
+    const caseEvents = linkedCaseEvents.length
+      ? linkedCaseEvents
+      : permittedEvents.filter((e) => e.conversation_id === c.conversation_id);
     const lastEv = caseEvents[caseEvents.length - 1];
     const lastEvEnv = (lastEv?.envelope ?? {}) as Record<string, unknown>;
     const textRef = typeof lastEvEnv.text_ref === "string" ? lastEvEnv.text_ref : null;
@@ -556,17 +773,44 @@ export async function loadScopedCaseDetail(
     .where("conversation_id", "=", kase.conversation_id)
     .executeTakeFirstOrThrow();
 
-  const events = await db
+  const convCases = await db
+    .selectFrom("persistence_cases")
+    .select(["case_id", "queue", "visibility"])
+    .where("conversation_id", "=", kase.conversation_id)
+    .where("environment", "=", environment)
+    .where("inbox_id", "=", inboxId)
+    .execute();
+  const unauthorizedCaseIds = new Set(
+    convCases.filter((c) => !staff.allowedQueues.includes(c.queue)).map((c) => c.case_id),
+  );
+  const caseEventLinks = await db
+    .selectFrom("persistence_case_events")
+    .select(["event_id", "case_id"])
+    .where("conversation_id", "=", kase.conversation_id)
+    .execute();
+  const restrictedEventIds = new Set(
+    caseEventLinks.filter((l) => unauthorizedCaseIds.has(l.case_id)).map((l) => l.event_id),
+  );
+
+  const rawEvents = await db
     .selectFrom("persistence_events")
     .selectAll()
     .where("conversation_id", "=", kase.conversation_id)
     .execute();
 
+  // D10 (I8): Exclude events belonging to restricted/unauthorized cases on the same conversation
+  // (and synthetic staff_reply_trigger rows) BEFORE fetching protected transcripts by text_ref.
+  const events = rawEvents.filter(
+    (e) =>
+      !restrictedEventIds.has(e.event_id) &&
+      (e.envelope as Record<string, unknown>).kind !== "staff_reply_trigger",
+  );
+
   const textRefs = events
     .map((e) => (e.envelope as Record<string, unknown>).text_ref)
     .filter((v): v is string => typeof v === "string");
 
-  // D10 (I8): Fetch protected transcripts strictly by text_ref AFTER server-side RBAC check!
+  // D10 (I8): Fetch protected transcripts strictly by authorized text_ref AFTER server-side RBAC check!
   const trRows = textRefs.length
     ? await sql<DeskTranscriptRow>`
         SELECT text_ref, conversation_id, environment, body, created_at
@@ -576,26 +820,46 @@ export async function loadScopedCaseDetail(
     : { rows: [] };
   const trMap = new Map(trRows.rows.map((r) => [r.text_ref, r.body]));
 
-  const sysReplies = await sql<{
+  const sysRepliesRaw = await sql<{
+    event_id: string;
     effect_id: string;
     envelope: Record<string, unknown>;
     decision_text: string | null;
   }>`
-    SELECT e.effect_id, e.envelope, (d.envelope->>'text') AS decision_text
+    SELECT e.event_id, e.effect_id, e.envelope, (d.envelope->>'text') AS decision_text
     FROM persistence_effects e
     JOIN persistence_events ev ON ev.event_id = e.event_id
     JOIN persistence_decisions d ON d.event_id = e.event_id
     WHERE e.kind = 'reply'
+      AND e.envelope->>'kind' <> 'human'
       AND ev.conversation_id = ${kase.conversation_id}
     ORDER BY e.event_id ASC
   `.execute(db);
+  const sysReplies = {
+    rows: sysRepliesRaw.rows.filter((r) => !restrictedEventIds.has(r.event_id)),
+  };
 
-  const staffReplies = await sql<DeskStaffReplyRow>`
-    SELECT reply_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, created_at, updated_at
-    FROM desk_staff_replies
-    WHERE conversation_id = ${kase.conversation_id}
-    ORDER BY created_at ASC
+  const staffRepliesRaw = await sql<DeskStaffReplyRow>`
+    SELECT r.reply_id,
+           r.outbox_event_id,
+           r.case_id,
+           r.conversation_id,
+           r.environment,
+           r.actor,
+           r.body,
+           COALESCE(pe.envelope->>'state', r.state) AS state,
+           r.retry_of,
+           COALESCE(pe.envelope->>'provider_message_id', r.provider_message_id) AS provider_message_id,
+           r.created_at,
+           r.updated_at
+    FROM desk_staff_replies r
+    LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+    WHERE r.conversation_id = ${kase.conversation_id}
+    ORDER BY r.created_at ASC
   `.execute(db);
+  const staffReplies = {
+    rows: staffRepliesRaw.rows.filter((r) => !unauthorizedCaseIds.has(r.case_id)),
+  };
 
   const notes = await sql<DeskNoteRow>`
     SELECT note_id, case_id, conversation_id, environment, actor, body, created_at

@@ -106,7 +106,7 @@ async function persistStage1FaqAtomic(
         inbox_id: event.inbox_id,
         worker_ref: event.worker_ref,
       })
-      .onConflict((oc) => oc.column("conversation_id").doNothing())
+      .onConflict((oc) => oc.doNothing())
       .execute();
 
     const conv = await trx

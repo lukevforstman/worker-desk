@@ -12,6 +12,7 @@ import { ControlError } from "../core/cases/controls.ts";
 import { HandbackError } from "../core/cases/handback.ts";
 import { CaseLifecycleError, type CaseActorScope, type OutcomeCode } from "../core/cases/lifecycle.ts";
 import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
+import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
   FROZEN_OUTCOME_CODES,
   STAFF_DIRECTORY,
@@ -34,6 +35,8 @@ export interface DeskServerConfig {
   inboxId: string;
   staticDir?: string;
   now?: () => Date;
+  /** Optional real OutboundSender for provider-confirmed staff replies via shared outbox. */
+  outboundSender?: OutboundSender;
 }
 
 const SESSION_COOKIE = "wd_desk_session";
@@ -283,10 +286,6 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const replyMatch = path.match(/^\/api\/cases\/([^/]+)\/replies$/);
         if (req.method === "POST" && replyMatch) {
           const body = await readJson(req);
-          const simState =
-            body.simulate_state === "failed" || body.simulate_state === "unknown"
-              ? body.simulate_state
-              : "accepted";
           const reply = await createStaffReply(db, {
             case_id: decodeURIComponent(replyMatch[1]!),
             body: typeof body.body === "string" ? body.body : "",
@@ -294,7 +293,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             at: nowIso,
             now: currentNow,
             retry_of: typeof body.retry_of === "string" ? body.retry_of : null,
-            simulateState: simState,
+            outboundSender: config.outboundSender,
           });
           sendJson(res, 200, { ok: true, reply });
           return;
@@ -311,6 +310,8 @@ export function createDeskServer(config: DeskServerConfig): Server {
           const result = await reconcileUnknownReply(db, {
             reply_id: decodeURIComponent(reconMatch[1]!),
             resolution,
+            provider_message_id:
+              typeof body.provider_message_id === "string" ? body.provider_message_id : null,
             scope,
             at: nowIso,
           });

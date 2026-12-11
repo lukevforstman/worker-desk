@@ -33,6 +33,7 @@ import {
 } from "../core/persistence/database.ts";
 import type { RoutingCard } from "../core/routing/route.ts";
 import { createStage1MetaIngress } from "../integration/stage1-pipeline.ts";
+import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import { createDeskServer } from "./desk-server.ts";
 import { ensureDeskTables, storeProtectedTranscript } from "./desk-store.ts";
 
@@ -245,7 +246,26 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
   const [payrollCase] = await db.selectFrom("persistence_cases").selectAll().execute();
   assert.ok(payrollCase);
 
-  const server: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, now: () => currentClock });
+  let staffSendAttempts = 0;
+  const testSender: OutboundSender = async (req) => {
+    if (req.kind === "human") {
+      staffSendAttempts += 1;
+      if (staffSendAttempts === 1) {
+        // Simulate network/transport uncertainty on first staff reply -> shared outbox marks 'unknown' (A7b)
+        throw new Error("simulated provider timeout");
+      }
+      return { ok: true, provider_message_id: `wamid.PROVIDER-CONFIRMED-${staffSendAttempts}` };
+    }
+    return { ok: true, provider_message_id: `wamid.PROVIDER-ACK-${req.reply_id.slice(0, 8)}` };
+  };
+
+  const server: Server = createDeskServer({
+    db,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    now: () => currentClock,
+    outboundSender: testSender,
+  });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -324,14 +344,28 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
     assert.equal(noteRes.status, 200);
 
     // D4 Outbox: manual staff reply allowed even while Kill Switch is OFF (A7d),
-    // simulate 'unknown' -> appears in reconciliation -> reconcile to 'failed' -> manual retry with retry_of!
+    // queued in shared outbox (persistence_effects); transport error marks 'unknown' ->
+    // appears in reconciliation -> reconcile to 'failed' -> manual retry with retry_of confirmed by provider!
     const unkReply = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/replies`, {
       method: "POST",
       cookie: joost,
-      body: { body: "We are checking your hours now.", simulate_state: "unknown" },
+      body: { body: "We are checking your hours now." },
     });
     assert.equal(unkReply.status, 200);
-    const unkId = (unkReply.json.reply as { reply_id: string }).reply_id;
+    const unkObj = unkReply.json.reply as { reply_id: string; state: string; provider_message_id: string | null };
+    assert.equal(unkObj.state, "unknown");
+    assert.equal(unkObj.provider_message_id, null);
+    const unkId = unkObj.reply_id;
+
+    // Verify shared outbox (persistence_effects) actually holds this reply in 'unknown' state
+    const outboxUnk = await db
+      .selectFrom("persistence_effects")
+      .selectAll()
+      .where("effect_id", "=", unkId)
+      .where("kind", "=", "reply")
+      .executeTakeFirst();
+    assert.ok(outboxUnk, "Staff reply must exist in shared persistence_effects outbox");
+    assert.equal((outboxUnk.envelope as Record<string, unknown>).state, "unknown");
 
     const listWithUnk = await apiReq(baseUrl, "/api/cases", { cookie: joost });
     assert.equal((listWithUnk.json.counts as { unknown_outbox: number }).unknown_outbox, 1);
@@ -351,7 +385,10 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
       body: { body: "We are checking your hours now.", retry_of: unkId },
     });
     assert.equal(retryRes.status, 200);
-    assert.equal((retryRes.json.reply as { retry_of: string }).retry_of, unkId);
+    const retryObj = retryRes.json.reply as { reply_id: string; retry_of: string; state: string; provider_message_id: string | null };
+    assert.equal(retryObj.retry_of, unkId);
+    assert.equal(retryObj.state, "accepted");
+    assert.equal(retryObj.provider_message_id, "wamid.PROVIDER-CONFIRMED-2");
 
     // D6 24-hour window expiry blocks free-form staff reply (409 window_expired) while internal notes stay allowed!
     currentClock = new Date("2026-12-11T12:05:00.000Z"); // >24h after 12:00:00Z
@@ -425,6 +462,145 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
     });
     assert.equal(reopenRes.status, 200);
     assert.equal((reopenRes.json.result as { reopen_count: number }).reopen_count, 1);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("ENG-04 FAIL corrections: D10 same-conversation transcript isolation, D4 shared outbox pending without provider, D2 owner-only internal notes, and credential-free launcher logs", async () => {
+  assert.ok(db && dbConfig);
+  await resetDb();
+
+  const currentClock = new Date("2026-12-10T12:00:00.000Z");
+  const handle = createStage1MetaIngress(adapterConfig(), {
+    db,
+    cards,
+    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    now: () => currentClock,
+  });
+
+  // 1. Create BOTH a restricted payroll case AND a permitted intake case on the EXACT SAME conversation
+  const payrollFx = metaFixture(FIXTURES.missingHours);
+  assert.deepEqual(await handle(signed(payrollFx)), { status: 200, outcome: "processed" });
+
+  // Build a second message from the exact same worker/conversation that routes to intake (SUP-11)
+  const intakeRaw = structuredClone(payrollFx) as {
+    entry: Array<{ changes: Array<{ value: { messages: Array<{ id: string; text: { body: string } }> } }> }>;
+  };
+  intakeRaw.entry[0]!.changes[0]!.value.messages[0]!.id = "wamid.SYNTH-SAME-CONV-INTAKE-001";
+  intakeRaw.entry[0]!.changes[0]!.value.messages[0]!.text.body = "Can someone call me about my schedule next week?";
+  assert.deepEqual(await handle(signed(intakeRaw as unknown as typeof payrollFx)), { status: 200, outcome: "processed" });
+
+  const allCases = await db.selectFrom("persistence_cases").selectAll().execute();
+  const payrollCase = allCases.find((c) => c.queue === "payroll");
+  const intakeCase = allCases.find((c) => c.queue === "intake");
+  assert.ok(payrollCase && intakeCase, "Expected both payroll and intake cases");
+  assert.equal(payrollCase.conversation_id, intakeCase.conversation_id, "Both cases must share one conversation");
+
+  // Store distinct protected transcripts for each event
+  const links = await db.selectFrom("persistence_case_events").selectAll().execute();
+  const events = await db.selectFrom("persistence_events").selectAll().execute();
+  const RESTRICTED_SECRET_MARKER = "RESTRICTED-PAYROLL-TRANSCRIPT-MARKER-9981";
+  const INTAKE_PUBLIC_MARKER = "INTAKE-SCHEDULE-TRANSCRIPT-MARKER-1122";
+
+  for (const ev of events) {
+    const link = links.find((l) => l.event_id === ev.event_id);
+    const ref = String((ev.envelope as Record<string, unknown>).text_ref);
+    await storeProtectedTranscript(db, {
+      text_ref: ref,
+      conversation_id: ev.conversation_id,
+      environment: ev.environment,
+      body: link?.case_id === payrollCase.case_id ? RESTRICTED_SECRET_MARKER : INTAKE_PUBLIC_MARKER,
+    });
+  }
+
+  // Start server WITHOUT outboundSender to verify D4 never fabricates 'accepted' or local provider_message_id
+  const server: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, now: () => currentClock });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const elvijs = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "elvijs", password: "elvijs" } })).cookie!;
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+
+    // D10: Intake-only operator (elvijs) MUST NOT see restricted transcript in /api/cases preview OR /api/cases/:id detail
+    const elvijsList = await apiReq(baseUrl, "/api/cases", { cookie: elvijs });
+    assert.equal(elvijsList.status, 200);
+    assert.equal(JSON.stringify(elvijsList.json).includes(RESTRICTED_SECRET_MARKER), false, "Restricted transcript leaked into /api/cases list");
+
+    const elvijsIntakeDetail = await apiReq(baseUrl, `/api/cases/${intakeCase.case_id}`, { cookie: elvijs });
+    assert.equal(elvijsIntakeDetail.status, 200);
+    const elvijsDetailText = JSON.stringify(elvijsIntakeDetail.json);
+    assert.equal(elvijsDetailText.includes(RESTRICTED_SECRET_MARKER), false, "Restricted transcript leaked via intake case on same conversation");
+    assert.equal(elvijsDetailText.includes(INTAKE_PUBLIC_MARKER), true, "Permitted intake transcript should still be visible");
+
+    // Authorized payroll operator (joost) CAN see the restricted transcript
+    const joostPayrollDetail = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}`, { cookie: joost });
+    assert.equal(joostPayrollDetail.status, 200);
+    assert.equal(JSON.stringify(joostPayrollDetail.json).includes(RESTRICTED_SECRET_MARKER), true);
+
+    // D2: Unclaimed case MUST reject internal note (403) with zero rows written
+    const unclaimedNote = await apiReq(baseUrl, `/api/cases/${intakeCase.case_id}/notes`, {
+      method: "POST",
+      cookie: elvijs,
+      body: { body: "Should fail because case is unclaimed" },
+    });
+    assert.equal(unclaimedNote.status, 403);
+    const notesAfterReject = await sql<{ count: string }>`SELECT count(*) FROM desk_internal_notes WHERE case_id = ${intakeCase.case_id}`.execute(db);
+    assert.equal(Number(notesAfterReject.rows[0]?.count ?? 0), 0);
+
+    // Claim first, THEN internal note succeeds (200)
+    const claimIntake = await apiReq(baseUrl, `/api/cases/${intakeCase.case_id}/claim`, {
+      method: "POST",
+      cookie: elvijs,
+      body: { expected_version: 0 },
+    });
+    assert.equal(claimIntake.status, 200);
+
+    // Non-owner (joost) cannot add internal note to case claimed by elvijs
+    const nonOwnerNote = await apiReq(baseUrl, `/api/cases/${intakeCase.case_id}/notes`, {
+      method: "POST",
+      cookie: joost,
+      body: { body: "Should fail because elvijs owns this case" },
+    });
+    assert.equal(nonOwnerNote.status, 403);
+
+    const claimedNote = await apiReq(baseUrl, `/api/cases/${intakeCase.case_id}/notes`, {
+      method: "POST",
+      cookie: elvijs,
+      body: { body: "Owner note after claim succeeds" },
+    });
+    assert.equal(claimedNote.status, 200);
+
+    // D4: Without provider confirmation, staff reply MUST stay 'pending' with provider_message_id === null
+    // AND MUST write a real shared outbox row in persistence_effects!
+    const effectsBefore = await db.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
+    const staffReplyRes = await apiReq(baseUrl, `/api/cases/${intakeCase.case_id}/replies`, {
+      method: "POST",
+      cookie: elvijs,
+      body: { body: "We will call you about next week's schedule." },
+    });
+    assert.equal(staffReplyRes.status, 200);
+    const queuedReply = staffReplyRes.json.reply as { reply_id: string; state: string; provider_message_id: string | null };
+    assert.equal(queuedReply.state, "pending", "Staff reply must NOT be recorded as accepted without provider confirmation");
+    assert.equal(queuedReply.provider_message_id, null, "Staff reply must NOT invent a local provider_message_id");
+
+    const effectsAfter = await db.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
+    assert.equal(effectsAfter.length, effectsBefore.length + 1, "Staff reply must create a real row in shared persistence_effects outbox");
+    const outboxRow = effectsAfter.find((e) => e.effect_id === queuedReply.reply_id);
+    assert.ok(outboxRow);
+    const outboxEnv = outboxRow.envelope as Record<string, unknown>;
+    assert.equal(outboxEnv.kind, "human", "Staff outbox reply must use frozen reply.schema.json kind='human'");
+    assert.equal(outboxEnv.case_id, intakeCase.case_id, "Human outbox reply must include case_id per reply.schema.json");
+    assert.equal(outboxEnv.state, "pending");
+    assert.equal(outboxEnv.provider_message_id, null);
+
+    // 4. Redaction check: start-desk.ts must not log fixture usernames or passwords
+    const launcherSrc = readFileSync(new URL("./start-desk.ts", import.meta.url), "utf8");
+    const logLines = launcherSrc.split("\n").filter((l) => l.includes("console.log"));
+    for (const line of logLines) {
+      assert.equal(/joost|elvijs|dorine/i.test(line), false, `Launcher log line leaked credentials: ${line}`);
+    }
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

@@ -102,7 +102,7 @@ async function main() {
 
   const server = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-one", staticDir });
   await new Promise<void>((r) => server.listen(PORT, "127.0.0.1", r));
-  console.log(`ENG03_STAFF_DESK_READY http://127.0.0.1:${PORT} (login: joost/joost, elvijs/elvijs, dorine/dorine)`);
+  console.log(`ENG03_STAFF_DESK_READY http://127.0.0.1:${PORT} (Stage 1 simple login enabled; fixture credentials omitted from logs)`);
 
   const shutdown = async () => {
     server.close();

@@ -324,6 +324,9 @@ export async function persistStage1CaseIntake(
       await assertInbox(trx, event);
 
       // Ensure conversation exists first so we can serialize concurrent arrivals on its row lock.
+      // Use targetless ON CONFLICT DO NOTHING because persistence_conversations has two unique
+      // constraints (PK conversation_id and UNIQUE (conversation_id, environment, inbox_id, worker_ref));
+      // targeting only conversation_id can surface 23505 on the second constraint under concurrent inserts.
       await trx
         .insertInto("persistence_conversations")
         .values({
@@ -332,7 +335,7 @@ export async function persistStage1CaseIntake(
           inbox_id: event.inbox_id,
           worker_ref: event.worker_ref,
         })
-        .onConflict((oc) => oc.column("conversation_id").doNothing())
+        .onConflict((oc) => oc.doNothing())
         .execute();
 
       const conv = await trx
