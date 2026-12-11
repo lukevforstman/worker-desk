@@ -99,7 +99,7 @@ export interface PersistenceDatabase {
   };
   case_triage_meta: {
     case_id: string;
-    category: TriageCategory;
+    category: TriageCategory | null;
     priority: TriagePriority;
     due_at: Date | string | null;
     next_action_text: string;

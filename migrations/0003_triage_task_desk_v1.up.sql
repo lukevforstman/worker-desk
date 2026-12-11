@@ -9,8 +9,8 @@
 
 CREATE TABLE IF NOT EXISTS case_triage_meta (
     case_id text PRIMARY KEY REFERENCES persistence_cases(case_id) ON DELETE CASCADE,
-    category text NOT NULL DEFAULT 'intake'
-        CHECK (category IN ('pay', 'sick', 'transport', 'housing', 'contract', 'safety', 'intake')),
+    category text NULL
+        CHECK (category IS NULL OR category IN ('pay', 'sick', 'transport', 'housing', 'contract', 'safety', 'intake')),
     priority text NOT NULL DEFAULT 'normal'
         CHECK (priority IN ('urgent', 'high', 'normal', 'low')),
     due_at timestamptz NULL,

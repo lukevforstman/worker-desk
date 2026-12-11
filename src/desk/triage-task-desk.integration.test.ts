@@ -889,3 +889,230 @@ test("Triage v1: assignment suggestion, audited reassignment with mandatory reas
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Triage v1 ENG-04 Defect 1: numeric BSN, numeric IBAN-like, number in string field, and string in numeric field all rejected with nothing stored", async () => {
+  assert.ok(db);
+  await resetDb();
+  const now = new Date("2026-12-11T12:00:00.000Z");
+
+  await seedSyntheticCase({
+    caseId: "c-def1-sick",
+    workerRef: "wrk-def1-s",
+    queue: "operations",
+    supId: "SUP-04",
+    severity: "routine",
+    state: "claimed",
+    assignee: "staff-joost",
+    createdAt: "2026-12-11T09:00:00.000Z",
+    lastInboundAt: "2026-12-11T09:00:00.000Z",
+  });
+  await seedSyntheticCase({
+    caseId: "c-def1-pay",
+    workerRef: "wrk-def1-p",
+    queue: "payroll",
+    supId: "SUP-02",
+    severity: "routine",
+    state: "claimed",
+    assignee: "staff-joost",
+    createdAt: "2026-12-11T09:00:00.000Z",
+    lastInboundAt: "2026-12-11T09:00:00.000Z",
+  });
+
+  const server: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, now: () => now });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+
+    // 1. Numeric BSN (9 digits) in sick expected_duration -> rejected, nothing stored
+    const numBsnSick = await apiReq(baseUrl, "/api/cases/c-def1-sick/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "sick", intake_form: { expected_duration: 123456789 } },
+    });
+    assert.equal(numBsnSick.status, 400);
+    assert.equal(numBsnSick.json.error, "sensitive_identifier_forbidden");
+
+    // 2. Numeric BSN (9 digits) in pay numeric field hours_disputed -> rejected, nothing stored
+    const numBsnPay = await apiReq(baseUrl, "/api/cases/c-def1-pay/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "pay", intake_form: { period: "Week 48", hours_disputed: 123456789 } },
+    });
+    assert.equal(numBsnPay.status, 400);
+    assert.equal(numBsnPay.json.error, "sensitive_identifier_forbidden");
+
+    // 3. Numeric IBAN-like (12 digits) in sick expected_duration & pay hours_disputed -> rejected, nothing stored
+    const numIbanSick = await apiReq(baseUrl, "/api/cases/c-def1-sick/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "sick", intake_form: { expected_duration: 910417164300 } },
+    });
+    assert.equal(numIbanSick.status, 400);
+    assert.equal(numIbanSick.json.error, "sensitive_identifier_forbidden");
+
+    const numIbanPay = await apiReq(baseUrl, "/api/cases/c-def1-pay/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "pay", intake_form: { period: "Week 48", hours_disputed: 910417164300 } },
+    });
+    assert.equal(numIbanPay.status, 400);
+    assert.equal(numIbanPay.json.error, "sensitive_identifier_forbidden");
+
+    // 4. Number in string field (expected_duration: 3, period: 48) -> rejected invalid_field_type, nothing stored
+    const numInStrSick = await apiReq(baseUrl, "/api/cases/c-def1-sick/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "sick", intake_form: { expected_duration: 3 } },
+    });
+    assert.equal(numInStrSick.status, 400);
+    assert.equal(numInStrSick.json.error, "invalid_field_type");
+
+    const numInStrPay = await apiReq(baseUrl, "/api/cases/c-def1-pay/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "pay", intake_form: { period: 48, hours_disputed: 4 } },
+    });
+    assert.equal(numInStrPay.status, 400);
+    assert.equal(numInStrPay.json.error, "invalid_field_type");
+
+    // 5. String in numeric field (hours_disputed: "8") -> rejected invalid_field_type, nothing stored
+    const strInNumPay = await apiReq(baseUrl, "/api/cases/c-def1-pay/triage", {
+      method: "PATCH",
+      cookie: joost,
+      body: { category: "pay", intake_form: { period: "Week 48", hours_disputed: "8" } },
+    });
+    assert.equal(strInNumPay.status, 400);
+    assert.equal(strInNumPay.json.error, "invalid_field_type");
+
+    // Prove NOTHING was persisted to case_triage_meta for either case
+    const storedRows = await db
+      .selectFrom("case_triage_meta")
+      .selectAll()
+      .where("case_id", "in", ["c-def1-sick", "c-def1-pay"])
+      .execute();
+    assert.equal(storedRows.length, 0, "Rejected payloads must store zero rows in case_triage_meta");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("Triage v1 ENG-04 Defect 2: resolve gate rejects no-category case before inference, keeps case claimed, then resolves once category+outcome+fields saved", async () => {
+  assert.ok(db);
+  await resetDb();
+  const now = new Date("2026-12-11T12:00:00.000Z");
+
+  await seedSyntheticCase({
+    caseId: "c-def2-nocat",
+    workerRef: "wrk-def2-1",
+    queue: "intake",
+    supId: "SUP-11",
+    severity: "routine",
+    state: "claimed",
+    assignee: "staff-joost",
+    createdAt: "2026-12-11T09:00:00.000Z",
+    lastInboundAt: "2026-12-11T09:00:00.000Z",
+  });
+
+  const server: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, now: () => now });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+
+    // 1. Resolve claimed case with NO saved category -> MUST fail 400 resolve_gate_failed (missing: ["category"])
+    const blocked1 = await apiReq(baseUrl, "/api/cases/c-def2-nocat/resolve", {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 0, outcome_code: "answered" },
+    });
+    assert.equal(blocked1.status, 400);
+    assert.equal(blocked1.json.error, "resolve_gate_failed");
+    assert.deepEqual(blocked1.json.missing, ["category"]);
+
+    const rowAfter1 = await db
+      .selectFrom("persistence_cases")
+      .select(["state", "version"])
+      .where("case_id", "=", "c-def2-nocat")
+      .executeTakeFirstOrThrow();
+    assert.equal(rowAfter1.state, "claimed", "Case must remain claimed after resolve gate block");
+    assert.equal(rowAfter1.version, 0);
+
+    // 2. Patching priority/summary WITHOUT category must NOT infer/save category — resolve STILL fails 400!
+    assert.equal(
+      (await apiReq(baseUrl, "/api/cases/c-def2-nocat/triage", {
+        method: "PATCH",
+        cookie: joost,
+        body: { priority: "high", summary: "Waiting on classification" },
+      })).status,
+      200,
+    );
+    const metaNoCat = await db
+      .selectFrom("case_triage_meta")
+      .select(["category"])
+      .where("case_id", "=", "c-def2-nocat")
+      .executeTakeFirstOrThrow();
+    assert.equal(metaNoCat.category, null);
+
+    const blocked2 = await apiReq(baseUrl, "/api/cases/c-def2-nocat/resolve", {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 0, outcome_code: "answered" },
+    });
+    assert.equal(blocked2.status, 400);
+    assert.equal(blocked2.json.error, "resolve_gate_failed");
+    assert.deepEqual(blocked2.json.missing, ["category"]);
+
+    // 3. Set category = sick without required sick fields -> fails on sick fields, stays claimed
+    assert.equal(
+      (await apiReq(baseUrl, "/api/cases/c-def2-nocat/triage", {
+        method: "PATCH",
+        cookie: joost,
+        body: { category: "sick" },
+      })).status,
+      200,
+    );
+    const blocked3 = await apiReq(baseUrl, "/api/cases/c-def2-nocat/resolve", {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 0, outcome_code: "action_completed" },
+    });
+    assert.equal(blocked3.status, 400);
+    assert.equal(blocked3.json.error, "resolve_gate_failed");
+    assert.deepEqual(blocked3.json.missing, ["sick.reported_at", "sick.first_sick_date", "sick.expected_duration"]);
+
+    // 4. Fill required sick fields + resolve with frozen outcome -> HTTP 200 and state === 'resolved'
+    assert.equal(
+      (await apiReq(baseUrl, "/api/cases/c-def2-nocat/triage", {
+        method: "PATCH",
+        cookie: joost,
+        body: {
+          category: "sick",
+          intake_form: {
+            reported_at: "2026-12-11T09:10:00.000Z",
+            first_sick_date: "2026-12-11",
+            expected_duration: "2 days",
+          },
+        },
+      })).status,
+      200,
+    );
+    const resolved = await apiReq(baseUrl, "/api/cases/c-def2-nocat/resolve", {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 0, outcome_code: "action_completed" },
+    });
+    assert.equal(resolved.status, 200);
+
+    const rowFinal = await db
+      .selectFrom("persistence_cases")
+      .select(["state"])
+      .where("case_id", "=", "c-def2-nocat")
+      .executeTakeFirstOrThrow();
+    assert.equal(rowFinal.state, "resolved");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

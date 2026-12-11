@@ -56,14 +56,22 @@ const VALID_LANGUAGES = new Set<WorkerLanguage>(["en", "nl", "pl", "ro", "other"
 // Strictly forbidden privacy/medical field names across ALL forms (especially NO diagnosis on sick!)
 const FORBIDDEN_FIELD_KEY = /diagnosis|diagnose|medical|symptom|illness|disease|condition|bsn|iban|id_number|passport|payslip|bank_account/i;
 
-const ALLOWED_INTAKE_FIELDS: Readonly<Record<TriageCategory, ReadonlySet<string>>> = {
-  pay: new Set(["period", "hours_disputed", "docs_status"]),
-  sick: new Set(["reported_at", "first_sick_date", "expected_duration", "shifts_to_cover", "arbodienst_notified"]),
-  transport: new Set(["date", "shift", "pickup_point", "confirmed"]),
-  housing: new Set(["location_code", "issue", "safety_flag"]),
-  contract: new Set(["doc_type", "deadline"]),
-  safety: new Set(["location_code", "summary_note", "callback_requested"]),
-  intake: new Set(["location_code", "summary_note", "callback_requested"]),
+type IntakeFieldType = "string" | "number" | "boolean";
+
+const INTAKE_FIELD_TYPES: Readonly<Record<TriageCategory, Readonly<Record<string, IntakeFieldType>>>> = {
+  pay: { period: "string", hours_disputed: "number", docs_status: "string" },
+  sick: {
+    reported_at: "string",
+    first_sick_date: "string",
+    expected_duration: "string",
+    shifts_to_cover: "string",
+    arbodienst_notified: "boolean",
+  },
+  transport: { date: "string", shift: "string", pickup_point: "string", confirmed: "boolean" },
+  housing: { location_code: "string", issue: "string", safety_flag: "boolean" },
+  contract: { doc_type: "string", deadline: "string" },
+  safety: { location_code: "string", summary_note: "string", callback_requested: "boolean" },
+  intake: { location_code: "string", summary_note: "string", callback_requested: "boolean" },
 };
 
 export const PRIORITY_RANK: Readonly<Record<TriagePriority, number>> = {
@@ -101,7 +109,7 @@ export class TriageValidationError extends Error {
 
 export interface CaseTriageMeta {
   case_id: string;
-  category: TriageCategory;
+  category: TriageCategory | null;
   priority: TriagePriority;
   due_at: string | null;
   next_action_text: string;
@@ -220,6 +228,31 @@ export function computeWindowBadge(
   return { window_closes_at: closesIso, window_status: "open", window_remaining_minutes: remainingMin };
 }
 
+function containsSensitiveValue(value: unknown): boolean {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    if (containsSensitiveIdentifier(trimmed)) return true;
+    // Catch 9–30 consecutive digits (BSN or numeric IBAN/account-like sequences)
+    if (/(?<!\d)\d{9,30}(?!\d)/u.test(trimmed)) return true;
+    // Catch space/dash/dot-grouped digit-only identifiers with >= 9 digits (excludes 8-digit ISO dates like 2026-12-11)
+    if (/^[\d\s.\-]+$/u.test(trimmed)) {
+      const digitsOnly = trimmed.replace(/\D/g, "");
+      if (digitsOnly.length >= 9) return true;
+    }
+    return false;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return false;
+    const abs = Math.abs(value);
+    const asStr = Number.isInteger(abs) ? Math.trunc(abs).toLocaleString("en-US", { useGrouping: false }) : String(abs);
+    if (containsSensitiveIdentifier(asStr)) return true;
+    const digitsOnly = asStr.replace(/\D/g, "");
+    return digitsOnly.length >= 9;
+  }
+  return false;
+}
+
 function assertNoSensitiveOrForbiddenPayload(obj: Record<string, unknown>, context: string): void {
   for (const [k, v] of Object.entries(obj)) {
     if (FORBIDDEN_FIELD_KEY.test(k)) {
@@ -229,14 +262,27 @@ function assertNoSensitiveOrForbiddenPayload(obj: Record<string, unknown>, conte
         { field: k },
       );
     }
-    if (typeof v === "string" && containsSensitiveIdentifier(v)) {
+    if (containsSensitiveValue(v)) {
       throw new TriageValidationError(
         "sensitive_identifier_forbidden",
         `Field '${k}' contains a sensitive identifier pattern (BSN/IBAN/ID), which is not allowed.`,
         { field: k },
       );
     }
-    if (v && typeof v === "object" && !Array.isArray(v)) {
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        if (containsSensitiveValue(item)) {
+          throw new TriageValidationError(
+            "sensitive_identifier_forbidden",
+            `Field '${k}' contains a sensitive identifier pattern (BSN/IBAN/ID), which is not allowed.`,
+            { field: k },
+          );
+        }
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          assertNoSensitiveOrForbiddenPayload(item as Record<string, unknown>, context);
+        }
+      }
+    } else if (v && typeof v === "object") {
       assertNoSensitiveOrForbiddenPayload(v as Record<string, unknown>, context);
     }
   }
@@ -252,31 +298,49 @@ export function validateIntakeForm(
   if (!rawForm || typeof rawForm !== "object" || Array.isArray(rawForm)) {
     throw new TriageValidationError("invalid_intake_form", "Intake form must be a JSON object");
   }
-  // Check forbidden privacy/medical fields FIRST (e.g., diagnosis on sick form -> explicit 400).
+  // Check forbidden privacy/medical keys and sensitive string/numeric values FIRST.
   assertNoSensitiveOrForbiddenPayload(rawForm, `${category} intake form`);
 
-  const allowed = ALLOWED_INTAKE_FIELDS[category];
+  const schema = INTAKE_FIELD_TYPES[category];
   const cleaned: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rawForm)) {
-    if (!allowed.has(k)) {
+    const expectedType = schema[k];
+    if (!expectedType) {
       throw new TriageValidationError("unknown_field", `Field '${k}' is not valid for category '${category}'`, {
         field: k,
         category,
       });
     }
     if (v === null || v === undefined) continue;
-    if (typeof v === "string") {
+
+    if (expectedType === "string") {
+      if (typeof v !== "string") {
+        throw new TriageValidationError("invalid_field_type", `Field '${k}' must be a string`, {
+          field: k,
+          expected: "string",
+        });
+      }
       const trimmed = v.trim();
       if (trimmed.length > 280) {
         throw new TriageValidationError("field_too_long", `Field '${k}' exceeds 280 characters`, { field: k });
       }
       cleaned[k] = trimmed;
-    } else if (typeof v === "number" || typeof v === "boolean") {
+    } else if (expectedType === "number") {
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1000) {
+        throw new TriageValidationError("invalid_field_type", `Field '${k}' must be a finite number (0..1000)`, {
+          field: k,
+          expected: "number",
+        });
+      }
       cleaned[k] = v;
-    } else {
-      throw new TriageValidationError("invalid_field_type", `Field '${k}' must be string, number, or boolean`, {
-        field: k,
-      });
+    } else if (expectedType === "boolean") {
+      if (typeof v !== "boolean") {
+        throw new TriageValidationError("invalid_field_type", `Field '${k}' must be a boolean`, {
+          field: k,
+          expected: "boolean",
+        });
+      }
+      cleaned[k] = v;
     }
   }
 
@@ -351,6 +415,7 @@ export async function updateCaseTriageMeta(
   },
 ): Promise<CaseTriageMeta> {
   const { patch } = input;
+  assertNoSensitiveOrForbiddenPayload(patch as Record<string, unknown>, "triage patch");
   if (patch.category !== undefined && !VALID_CATEGORIES.has(patch.category)) {
     throw new TriageValidationError("invalid_category", "Invalid category");
   }
@@ -366,7 +431,7 @@ export async function updateCaseTriageMeta(
   if (patch.language !== undefined && !VALID_LANGUAGES.has(patch.language)) {
     throw new TriageValidationError("invalid_language", "Invalid language");
   }
-  if (patch.due_at !== undefined && patch.due_at !== null && Number.isNaN(Date.parse(patch.due_at))) {
+  if (patch.due_at !== undefined && patch.due_at !== null && (typeof patch.due_at !== "string" || Number.isNaN(Date.parse(patch.due_at)))) {
     throw new TriageValidationError("invalid_due_at", "Invalid due_at timestamp");
   }
   if (patch.tags !== undefined) {
@@ -379,11 +444,11 @@ export async function updateCaseTriageMeta(
       }
     }
   }
-  if (patch.summary !== undefined && containsSensitiveIdentifier(patch.summary)) {
-    throw new TriageValidationError("sensitive_identifier_forbidden", "Summary cannot contain BSN/IBAN/ID");
+  if (patch.summary !== undefined && typeof patch.summary !== "string") {
+    throw new TriageValidationError("invalid_field_type", "Summary must be a string", { field: "summary" });
   }
-  if (patch.next_action_text !== undefined && containsSensitiveIdentifier(patch.next_action_text)) {
-    throw new TriageValidationError("sensitive_identifier_forbidden", "Next action cannot contain BSN/IBAN/ID");
+  if (patch.next_action_text !== undefined && typeof patch.next_action_text !== "string") {
+    throw new TriageValidationError("invalid_field_type", "Next action must be a string", { field: "next_action_text" });
   }
 
   return db.transaction().execute(async (trx) => {
@@ -403,8 +468,10 @@ export async function updateCaseTriageMeta(
       .where("case_id", "=", kase.case_id)
       .executeTakeFirst();
 
-    const baseCategory = existing?.category ?? inferDefaultCategory(kase.sup_id, kase.queue);
-    const nextCategory = patch.category ?? baseCategory;
+    // Never silently persist an inferred category when patch.category is omitted;
+    // category stays null until explicitly saved (required by the resolve gate).
+    const baseCategory = existing?.category ?? null;
+    const nextCategory = patch.category !== undefined ? patch.category : baseCategory;
     const nextPriority = patch.priority ?? existing?.priority ?? inferDefaultPriority(kase.severity);
     const existingDue =
       existing?.due_at instanceof Date
@@ -428,12 +495,15 @@ export async function updateCaseTriageMeta(
     const nextTags = patch.tags !== undefined ? [...new Set(patch.tags)] : (existing?.tags ?? []);
 
     const prevForm = (existing?.intake_form ?? {}) as Record<string, unknown>;
-    const nextForm =
-      patch.intake_form !== undefined
-        ? validateIntakeForm(nextCategory, patch.intake_form)
-        : nextCategory !== baseCategory
-          ? {}
-          : prevForm;
+    let nextForm: Record<string, unknown>;
+    if (patch.intake_form !== undefined) {
+      if (!nextCategory) {
+        throw new TriageValidationError("category_required", "Category must be set before saving an intake form");
+      }
+      nextForm = validateIntakeForm(nextCategory, patch.intake_form);
+    } else {
+      nextForm = nextCategory !== baseCategory ? {} : prevForm;
+    }
 
     await sql`
       INSERT INTO case_triage_meta
@@ -517,11 +587,14 @@ export async function validateResolveGate(
     .where("case_id", "=", kase.case_id)
     .executeTakeFirst();
 
-  const category = meta?.category ?? inferDefaultCategory(kase.sup_id, kase.queue);
+  // Strictly require an explicitly saved category; NEVER infer category to satisfy the resolve gate.
+  const savedCategory = meta?.category ?? null;
   const form = (meta?.intake_form ?? {}) as Record<string, unknown>;
   const missing: string[] = [];
 
-  if (!category || !VALID_CATEGORIES.has(category)) missing.push("category");
+  if (!savedCategory || !VALID_CATEGORIES.has(savedCategory)) {
+    missing.push("category");
+  }
   if (!input.outcome_code) missing.push("outcome_code");
 
   const isPresent = (val: unknown): boolean => {
@@ -530,11 +603,11 @@ export async function validateResolveGate(
     return typeof val === "string" && val.trim().length > 0;
   };
 
-  if (category === "pay") {
+  if (savedCategory === "pay") {
     if (!isPresent(form.period)) missing.push("pay.period");
     if (!isPresent(form.hours_disputed)) missing.push("pay.hours_disputed");
   }
-  if (category === "sick") {
+  if (savedCategory === "sick") {
     if (!isPresent(form.reported_at)) missing.push("sick.reported_at");
     if (!isPresent(form.first_sick_date)) missing.push("sick.first_sick_date");
     if (!isPresent(form.expected_duration)) missing.push("sick.expected_duration");
@@ -546,7 +619,7 @@ export async function validateResolveGate(
       environment: kase.environment,
       actor: input.scope.actor,
       event_type: "resolve_gate_blocked",
-      changes: { category, missing },
+      changes: { category: savedCategory, missing },
       at: input.at,
     });
     return { ok: false, missing };
