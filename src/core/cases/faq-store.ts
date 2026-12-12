@@ -90,32 +90,56 @@ const GDPR_RULES: ReadonlyArray<{ kind: string; pattern: RegExp; reason: string 
   { kind: "iban", pattern: /\biban\b/i, reason: "IBAN reference is forbidden" },
   { kind: "iban", pattern: /\b[A-Z]{2}\s?\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}\b/i, reason: "IBAN-like account number is forbidden" },
   { kind: "dob", pattern: /\b(date\s+of\s+birth|dob|geboortedatum|born\s+on|geboren\s+op)\b/i, reason: "Date of birth reference is forbidden" },
-  { kind: "dob", pattern: /\b(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2])[-/.]19\d{2}\b|\b19\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b/, reason: "Date of birth pattern is forbidden" },
+  {
+    kind: "dob",
+    pattern: /\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}\b/,
+    reason: "Date of birth pattern (1900-2099) is forbidden",
+  },
   { kind: "exact_address", pattern: /\b[1-9]\d{3}\s?[A-Z]{2}\b/, reason: "Exact postal code/address is forbidden" },
   {
     kind: "exact_address",
-    pattern: /\b[A-Za-z]{3,}(?:straat|laan|weg|plein|gracht|dijk|kade|street|road|avenue|lane)\s+\d+[A-Za-z]?\b/i,
-    reason: "Exact street address is forbidden",
+    pattern:
+      /\b(?:[A-Za-z]{2,}\s+)?[A-Za-z]{2,}(?:straat|laan|weg|plein|gracht|dijk|kade|singel|hof|steeg)\s+\d+[A-Za-z]?\b|\b[A-Za-z]{2,}(?:[\s-][A-Za-z]{2,}){0,2}\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd)\s+\d+[A-Za-z]?\b/i,
+    reason: "Exact street-name-first address is forbidden",
+  },
+  {
+    kind: "exact_address",
+    pattern:
+      /\b\d+[A-Za-z]?\s+[A-Za-z]{2,}(?:[\s-][A-Za-z]{2,}){0,2}(?:straat|laan|weg|plein|gracht|dijk|kade|singel|hof|steeg|\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|straat|laan|weg|plein|gracht|dijk|kade))\b/i,
+    reason: "Exact number-first street address is forbidden",
   },
   {
     kind: "diagnosis",
-    pattern: /\b(diagnosis|diagnose|medical\s+condition|disease|symptoms?|prescription|medication|icd-?10|cancer|diabetes|depression|anxiety|covid|influenza|flu|migraine|surgery|hospitali[sz]ed)\b/i,
+    pattern:
+      /\b(diagnosis|diagnose|gediagnosticeerd|medical\s+condition|medische\s+aandoening|disease|ziektebeeld|symptoms?|symptomen|prescription|recept|medication|medicatie|medicijnen|icd-?10|cancer|diabetes|depression|anxiety|covid|influenza|flu|migraine|asthma|pneumonia|bronchitis|fracture|epilepsy|allergy|infection|surgery|operatie|hospitali[sz]ed|opgenomen\s+in\s+het\s+ziekenhuis)\b/i,
     reason: "Medical diagnosis or clinical detail is forbidden",
   },
   {
+    kind: "diagnosis",
+    pattern:
+      /\b(?:i\s+have|i['’]ve\s+got|diagnosed\s+with|suffering\s+from|i\s+suffer\s+from|treated\s+for|ill\s+with|sick\s+with)\s+(?:a\s+|an\s+|the\s+)?[A-Za-z][A-Za-z0-9'-]{2,}|\b(?:ik\s+heb(?:\s+last\s+van)?|gediagnosticeerd\s+met|lijd(?:t|en)?\s+aan|ziek\s+door|behandeld\s+voor)\s+(?:een\s+|de\s+|het\s+)?[A-Za-z][A-Za-z0-9'-]{2,}/i,
+    reason: "Named medical condition or illness phrasing is forbidden",
+  },
+  {
     kind: "payslip_document",
-    pattern: /\b(?:payslip|loonstrook)\s*(?:document|file|pdf|attachment|copy|scan|upload|photo|image)\b|\b(?:upload|attach|send|share|copy|scan|photo)\s+(?:your\s+|a\s+|the\s+)?(?:payslip|loonstrook)\b|\b(?:payslip|loonstrook)\.(?:pdf|png|jpe?g|docx?)\b/i,
-    reason: "Payslip document upload/copy reference is forbidden",
+    pattern:
+      /\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b.{0,40}\b(?:payslips?|loonstro(?:ok|ken))\b|\b(?:payslips?|loonstro(?:ok|ken))\b.{0,40}\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b|\b(?:payslips?|loonstro(?:ok|ken))\s*(?:document|file|bestand)\b|\b(?:payslips?|loonstrook)\.(?:pdf|png|jpe?g|docx?)\b/i,
+    reason: "Payslip document upload, photo, or copy request is forbidden",
   },
   {
     kind: "id_copy",
-    pattern: /\b(passport|paspoort|id[\s-]?card|identiteitskaart|id[\s-]?copy|kopie\s+id|copy\s+of\s+(?:your\s+)?id|driver'?s?\s+licen[cs]e|rijbewijs|residence\s+permit|verblijfsvergunning)\b/i,
-    reason: "ID copy or identity document reference is forbidden",
+    pattern:
+      /\b(passport|paspoort|id[\s-]?card|identiteitskaart|identity\s+document|identiteitsbewijs|id[\s-]?copy|kopie\s+id|copy\s+of\s+(?:your\s+)?id|driver'?s?\s+licen[cs]e|rijbewijs|residence\s+permit|verblijfsvergunning)\b|\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b.{0,40}\b(?:id|identiteit)\b|\b(?:id|identiteit)\b.{0,40}\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b/i,
+    reason: "ID copy, photo, or identity document reference is forbidden",
   },
 ];
 
+// Enforced unconditionally on EVERY card (not only sick cards).
 const SICK_NATURE_CAUSE_RULE =
-  /\b(cause\s+of\s+(?:sickness|illness)|nature\s+of\s+(?:sickness|illness)|reason\s+for\s+(?:sickness|illness)|what\s+is\s+wrong|why\s+are\s+you\s+sick|what\s+illness|oorzaak|aard\s+van\s+de\s+ziekte|wat\s+heb\s+je|klachten)\b/i;
+  /\b(what\s+made\s+you\s+(?:unwell|sick|ill)|what\s+is\s+wrong(?:\s+with\s+you)?|why\s+are\s+you\s+(?:sick|ill|unwell|off\s+sick)|what\s+(?:illness|sickness|condition)\s+do\s+you\s+have|what\s+illness|cause\s+of\s+(?:sickness|illness)|nature\s+of\s+(?:sickness|illness)|reason\s+for\s+(?:sickness|illness)|oorzaak(?:\s+van\s+(?:de\s+)?ziekte)?|aard\s+van\s+de\s+ziekte|wat\s+heb\s+je|welke\s+klachten|klachten)\b/i;
+
+// policy_owner / approved_by must be a role/name, never a number-shaped value.
+const OWNER_NUMBER_SHAPED_RULE = /^[\d\s._+-]+$|(?:\d[\s._-]?){6,}/;
 
 export function validateFaqGdpr(card: {
   card_id: string;
@@ -123,25 +147,55 @@ export function validateFaqGdpr(card: {
   intent: string;
   text: string;
   aliases?: readonly string[];
+  policy_owner?: string | null;
+  approved_by?: string | null;
 }): void {
-  const isSickCard =
-    card.sup_id === "SUP-04" || /sick|ziek|illness/i.test(card.intent) || /sick|ziek/i.test(card.card_id);
-  const targets = [card.text, ...(card.aliases ?? [])];
-  for (const sample of targets) {
-    for (const rule of GDPR_RULES) {
-      if (rule.pattern.test(sample)) {
-        throw new FaqStoreError("gdpr_violation", 400, `GDPR minimisation violation: ${rule.reason}.`, {
-          violation: rule.kind,
-        });
-      }
-    }
-    if (isSickCard && SICK_NATURE_CAUSE_RULE.test(sample)) {
+  const fields: Array<{ field: string; value: string }> = [
+    { field: "card_id", value: card.card_id },
+    { field: "intent", value: card.intent },
+    { field: "text", value: card.text },
+    ...(card.aliases ?? []).map((value, idx) => ({ field: `aliases[${idx}]`, value })),
+  ];
+  if (typeof card.policy_owner === "string" && card.policy_owner.trim()) {
+    fields.push({ field: "policy_owner", value: card.policy_owner });
+  }
+  if (typeof card.approved_by === "string" && card.approved_by.trim()) {
+    fields.push({ field: "approved_by", value: card.approved_by });
+  }
+
+  for (const ownerField of ["policy_owner", "approved_by"] as const) {
+    const val = card[ownerField];
+    if (typeof val === "string" && val.trim() && OWNER_NUMBER_SHAPED_RULE.test(val.trim())) {
       throw new FaqStoreError(
         "gdpr_violation",
         400,
-        "GDPR minimisation violation: sick cards must never include medical nature or cause.",
-        { violation: "sick_nature_or_cause" },
+        `GDPR minimisation violation in ${ownerField}: must be a role or name, never a number-shaped value.`,
+        { violation: "number_shaped_owner", field: ownerField },
       );
+    }
+  }
+
+  for (const { field, value } of fields) {
+    // Normalize underscores to spaces in a companion copy so snake_case intents/IDs (e.g. collect_iban_details)
+    // still trigger word-boundary GDPR rules.
+    const candidates = value.includes("_") ? [value, value.replace(/_/g, " ")] : [value];
+    for (const candidate of candidates) {
+      for (const rule of GDPR_RULES) {
+        if (rule.pattern.test(candidate)) {
+          throw new FaqStoreError("gdpr_violation", 400, `GDPR minimisation violation in ${field}: ${rule.reason}.`, {
+            violation: rule.kind,
+            field,
+          });
+        }
+      }
+      if (SICK_NATURE_CAUSE_RULE.test(candidate)) {
+        throw new FaqStoreError(
+          "gdpr_violation",
+          400,
+          `GDPR minimisation violation in ${field}: cards must never ask for or include medical nature or cause of sickness.`,
+          { violation: "sick_nature_or_cause", field },
+        );
+      }
     }
   }
 }
@@ -460,13 +514,15 @@ export async function updateFaqCard(
       );
     }
 
-    // Requirement 8: GDPR minimisation enforced before any DB write.
+    // Requirement 8 + Blocker 2: GDPR minimisation enforced on ALL editable fields before any DB write.
     validateFaqGdpr({
       card_id: current.card_id,
       sup_id: current.sup_id,
       intent: current.intent,
       text: nextText,
       aliases: nextAliases,
+      policy_owner: nextPolicyOwner,
+      approved_by: nextApprovedBy,
     });
 
     // Requirement 5: Conflict guard — block saving as approved if another current approved card shares intent + locale.
@@ -622,30 +678,31 @@ export async function importFaqCardsJson(
 
   const seenKeys = new Set<string>();
   const validated: FaqCardContract[] = [];
-  const errors: Array<{ index: number; error: string }> = [];
+  const errors: Array<{ index: number; error: string; code?: string }> = [];
 
   for (let i = 0; i < parsed.length; i += 1) {
     const item = parsed[i];
     if (!validateFaqCardSchema(item)) {
       const msg = (validateFaqCardSchema.errors ?? []).map((e) => `${e.instancePath || "/"} ${e.message ?? "invalid"}`).join("; ");
-      errors.push({ index: i, error: `Schema invalid: ${msg}` });
+      errors.push({ index: i, error: `Schema invalid: ${msg}`, code: "import_validation_failed" });
       continue;
     }
     const card = item as unknown as FaqCardContract;
     if (!card.text.trim()) {
-      errors.push({ index: i, error: "FAQ text must not be blank." });
+      errors.push({ index: i, error: "FAQ text must not be blank.", code: "import_validation_failed" });
       continue;
     }
     if (card.environment !== input.environment) {
       errors.push({
         index: i,
         error: `Environment mismatch: card is '${card.environment}' but desk is '${input.environment}'.`,
+        code: "import_validation_failed",
       });
       continue;
     }
     const key = `${card.card_id}\n${card.locale}`;
     if (seenKeys.has(key)) {
-      errors.push({ index: i, error: `Duplicate card in file: ${card.card_id} (${card.locale}).` });
+      errors.push({ index: i, error: `Duplicate card in file: ${card.card_id} (${card.locale}).`, code: "import_validation_failed" });
       continue;
     }
     seenKeys.add(key);
@@ -653,15 +710,20 @@ export async function importFaqCardsJson(
     try {
       validateFaqGdpr(card);
     } catch (err) {
-      errors.push({ index: i, error: err instanceof Error ? err.message : "GDPR violation" });
+      errors.push({
+        index: i,
+        error: err instanceof Error ? err.message : "GDPR violation",
+        code: err instanceof FaqStoreError ? err.code : "gdpr_violation",
+      });
       continue;
     }
     validated.push(card);
   }
 
   if (errors.length > 0) {
+    const allGdpr = errors.every((e) => e.code === "gdpr_violation");
     throw new FaqStoreError(
-      "import_validation_failed",
+      allGdpr ? "gdpr_violation" : "import_validation_failed",
       400,
       `Import rejected whole file (${errors.length} card error(s)): ${errors[0]!.error}`,
       { errors },

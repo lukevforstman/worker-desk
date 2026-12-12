@@ -330,17 +330,19 @@ test("Approved-only serving (a, b), approval owner guard (c), and version bump p
   );
 });
 
-test("GDPR minimisation guard rejects BSN-like, IBAN-like, DOB, exact address, diagnosis, payslip doc, ID copy & sick nature/cause (f)", async () => {
+test("GDPR minimisation guard rejects impossible BSN/IBAN/DOB placeholders, exact address, diagnosis, payslip doc, ID copy & sick nature/cause (f)", async () => {
   assert.ok(db);
   await resetDb();
 
+  const checksumInvalidNineDigits = "9".repeat(8) + "1";
   const forbiddenSamples: Array<[string, string]> = [
-    ["BSN-like 9 digits", "[SYNTHETIC] Please send 000000000 to payroll."],
+    ["BSN-like placeholder", "[SYNTHETIC] Please send INVALID-BSN to payroll."],
+    ["BSN-like 9 digits (runtime checksum-invalid)", `[SYNTHETIC] Please send ${checksumInvalidNineDigits} to payroll.`],
     ["BSN keyword", "[SYNTHETIC] Reply with your BSN number here."],
-    ["IBAN-like pattern", "[SYNTHETIC] Transfer to XX00TEST0000000000 directly."],
+    ["IBAN-like impossible placeholder", "[SYNTHETIC] Transfer to XX00INVALID directly."],
     ["IBAN keyword", "[SYNTHETIC] Send your IBAN in WhatsApp chat."],
     ["DOB reference", "[SYNTHETIC] Reply with your date of birth to confirm."],
-    ["DOB pattern", "[SYNTHETIC] Born 1990-01-01 example rejected."],
+    ["DOB impossible 19xx pattern", "[SYNTHETIC] Placeholder 1900-13-99 rejected."],
     ["Exact address postcode", "[SYNTHETIC] Meet at 1234 AB office."],
     ["Exact street address", "[SYNTHETIC] Go to Teststraat 42 right away."],
     ["Medical diagnosis", "[SYNTHETIC] Tell us your diagnosis before calling sick."],
@@ -405,6 +407,247 @@ test("GDPR minimisation guard rejects BSN-like, IBAN-like, DOB, exact address, d
   // Verify lv card text remained untouched after all rejected GDPR saves
   const lv = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv");
   assert.equal(lv?.text, "[SYNTHETIC DRAFT] Latvian wording not approved.");
+});
+
+test("Codex probe 1: post-1999 DOB rejected 400 with no write", async () => {
+  assert.ok(db);
+  await resetDb();
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  for (const sample of [
+    "[SYNTHETIC] Impossible post-1999 ISO date 2005-13-99.",
+    "[SYNTHETIC] Impossible post-1999 hyphen date 99-13-2005.",
+    "[SYNTHETIC] Impossible post-1999 slash date 99/13/2005.",
+    "[SYNTHETIC] Impossible post-1999 dot date 99.13.2005.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+  const afterCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+  assert.equal(afterCard.version, beforeCard.version);
+});
+
+test("Codex probe 2: number-first address rejected 400 with no write", async () => {
+  assert.ok(db);
+  await resetDb();
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  for (const sample of [
+    "[SYNTHETIC] Collect keys at 42 Teststraat.",
+    "[SYNTHETIC] Visit 42 Example Street for badge pickup.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+  const afterCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+});
+
+test("Codex probe 3: named diagnosis rejected 400 with no write", async () => {
+  assert.ok(db);
+  await resetDb();
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  for (const sample of [
+    "[SYNTHETIC] Do not message I have appendicitis here.",
+    "[SYNTHETIC] Worker diagnosed with sciatica.",
+    "[SYNTHETIC] Reply if suffering from vertigo.",
+    "[SYNTHETIC] Note when I suffer from tinnitus.",
+    "[SYNTHETIC] Meld niet: ik heb last van een hernia.",
+    "[SYNTHETIC] Gediagnosticeerd met longontsteking.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+  const afterCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+});
+
+test("Codex probe 4: payslip photo request rejected 400 with no write", async () => {
+  assert.ok(db);
+  await resetDb();
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  for (const sample of [
+    "[SYNTHETIC] Reply with a photo of your payslip.",
+    "[SYNTHETIC] Send a picture of your payslip so we can check.",
+    "[SYNTHETIC] Stuur een foto van je loonstrook in deze chat.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+  const afterCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+});
+
+test("Codex probe 5: ID photo request rejected 400 with no write", async () => {
+  assert.ok(db);
+  await resetDb();
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  for (const sample of [
+    "[SYNTHETIC] Reply with a photo of your passport.",
+    "[SYNTHETIC] Please send a picture of your ID to verify.",
+    "[SYNTHETIC] Upload a scan of your identity document here.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+  const afterCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+});
+
+test("Codex probe 6: sick-cause request on a non-sick card rejected 400 with no write", async () => {
+  assert.ok(db);
+  await resetDb();
+  // FAQ-PAYSLIP-LOCATION (SUP-01, payslip_location) is NOT a sick card — rule must still reject!
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  for (const sample of [
+    "[SYNTHETIC] Tell us what made you unwell before we process payroll.",
+    "[SYNTHETIC] Please describe what is wrong with you.",
+    "[SYNTHETIC] Explain why are you sick in this message.",
+    "[SYNTHETIC] State what illness do you have.",
+    "[SYNTHETIC] Geef de oorzaak van de ziekte en wat heb je door.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+  const afterCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+});
+
+test("Codex probe 7: BSN-shaped policy_owner (plus approved_by, intent, card_id) rejected 400 with no write on save and import", async () => {
+  assert.ok(db);
+  await resetDb();
+  const beforeCard = (await listFaqCards(db, "local")).cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  const checksumInvalidNineDigits = "9".repeat(8) + "1";
+
+  // Reject BSN placeholder, number-shaped owner, and IBAN placeholder in policy_owner & approved_by on save
+  for (const badOwner of ["INVALID-BSN", checksumInvalidNineDigits, "999999", "XX00INVALID"]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          policy_owner: badOwner,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+      `Expected policy_owner rejection for [${badOwner}]`,
+    );
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          approved_by: badOwner,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+      `Expected approved_by rejection for [${badOwner}]`,
+    );
+  }
+
+  // Reject GDPR violations in policy_owner, intent, and card_id on import too (whole-file reject, 0 rows)
+  const baseImportCard: FaqCardContract = {
+    card_id: "FAQ-IMPORT-PROBE",
+    sup_id: "SUP-01",
+    intent: "portal_login_help",
+    version: 1,
+    locale: "en",
+    status: "draft",
+    environment: "local",
+    text: "[SYNTHETIC] Use the worker portal link to reset your password.",
+    aliases: ["reset portal login"],
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: null,
+    source_ref: "notion:export#probe (synthetic)",
+    effective_from: "2026-12-08",
+    review_by: "2027-03-08",
+    fallback_queue: "operations",
+    synthetic: true,
+  };
+  for (const mutated of [
+    { ...baseImportCard, policy_owner: "INVALID-BSN" },
+    { ...baseImportCard, intent: "collect_iban_details" },
+    { ...baseImportCard, card_id: "FAQ-BSN-UPLOAD" },
+  ]) {
+    await assert.rejects(
+      async () =>
+        importFaqCardsJson(db!, {
+          environment: "local",
+          actor: "staff-joost",
+          rawJson: JSON.stringify([mutated]),
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+
+  const listed = await listFaqCards(db, "local");
+  const afterCard = listed.cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.policy_owner, beforeCard.policy_owner);
+  assert.equal(afterCard.approved_by, beforeCard.approved_by);
+  assert.equal(listed.total_count, 4, "Rejected imports must write zero rows");
 });
 
 test("Manual JSON import (Notion sync v1): rejects invalid file whole (g) and imports valid file ONLY as draft (h) + Staff Desk HTTP routes", async () => {

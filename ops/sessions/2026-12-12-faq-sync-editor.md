@@ -1,12 +1,13 @@
 # Session Receipt — Approved FAQ Sync / Editor + Migration 0005
 
-- **Ticket / agent / time (with timezone):** Approved FAQ sync / editor (`feat/faq-sync-editor`) / Antigravity (Builder) / 2026-12-12 20:59 CET
+- **Ticket / agent / time (with timezone):** Approved FAQ sync / editor (`feat/faq-sync-editor`) / Antigravity (Builder) / 2026-12-12 21:15 CET
 - **Repository + branch + full base and tested HEAD SHAs + dirty?:**
   - Repository: `lukevforstman/worker-desk`
   - Branch: `feat/faq-sync-editor`
   - Base `main`: `734e297349ba37b05cac5f299e36af1e9b8e84b9`
-  - Tested commit SHA: recorded on commit & Draft PR (clean working tree)
-  - PR: Draft PR titled `feat(desk): Approved FAQ sync / editor + migration 0005` (NOT merged, NOT deployed)
+  - Prior PR #30 head (Codex ENG-04 FAIL): `6fad93879ea013d3f01b1e11a164d1d84cdfb5dc`
+  - Current fix commit: pushed on `feat/faq-sync-editor` (Draft PR #30, clean working tree)
+  - PR: Draft PR #30 (`https://github.com/lukevforstman/worker-desk/pull/30`) — NOT merged, NOT deployed
 - **Approved scope:**
   - Single-table reversible PostgreSQL store (`migrations/0005_faq_cards.{up,down}.sql`) seeded verbatim from `fixtures/faq-cards.json` (4 synthetic cards, `synthetic = true`, including the seeded `housing_checkin_time / en` A/B conflict).
   - FAQ store (`src/core/cases/faq-store.ts`) enforcing: approval requires both `policy_owner` & `approved_by`; version bumps by `+1` on approved edits preserving old versions in history; approved-only serving (draft, retired, and conflicting cards never served); conflict detection & save guard; GDPR minimisation guard (BSN-like, IBAN-like, DOB, exact address, diagnosis, payslip doc, ID copy, sick-card nature/cause); offline manual JSON import validated against frozen `contracts/faq-card.schema.json` (whole-file reject on any error, imported strictly as `draft` with `approved_by = null`).
@@ -30,16 +31,22 @@
   - `desk/desk.js`
   - `desk/desk.css`
   - `ops/sessions/2026-12-12-faq-sync-editor.md`
-- **Commands run + real results (VERIFIED):**
+- **Commands run + real results (VERIFIED — Post-Fix Run):**
+  - Blocker 3 literal scan (`src/core/cases/faq-store.integration.test.ts`): **PASS** (`NINE_DIGIT_LITERALS=0`, `REAL_FORMAT_IBAN_LITERALS=0`, zero real calendar DOBs)
   - `npm run check` (`tsc --noEmit`): **PASS** (0 errors)
   - `git diff --check`: **PASS** (0 issues)
   - Forbidden-paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FORBIDDEN_CHANGED_COUNT=0`)
   - `npm test`: **PASS** — `21/21` pass, `0` fail, `0` skipped
   - `npm run test:baseline`: **PASS** — `15/15` pass, `0` fail, `0` skipped
-  - `node --test src/core/cases/faq-store.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `4/4` pass, `0` fail, `0` skipped (covers a–h + migration 0005 up/down/reapply + Desk HTTP routes)
-  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `159/159` pass, `0` fail, `0` skipped
-  - Combined total: **195/195 PASS, 0 fail, 0 skipped**
+  - `node --test src/core/cases/faq-store.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `11/11` pass, `0` fail, `0` skipped (4 core tests covering a–h + all 7 named Codex probe tests)
+  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `166/166` pass, `0` fail, `0` skipped
+  - Combined total: **202/202 PASS, 0 fail, 0 skipped**
   - Visual browser check on `http://127.0.0.1:8792/#faqs` (1440x900, disposable PostgreSQL): **VERIFIED** — all 4 seeded cards visible, `1/4 servable`, red conflict banner flags `housing_checkin_time (en): FAQ-HOUSING-CHECKIN-A vs FAQ-HOUSING-CHECKIN-B`, zero JS console errors.
+- **Codex ENG-04 FAIL Blockers Fixed (PR #30 follow-up commit):**
+  - **Blocker 1 (`src/core/cases/faq-store.ts`):** Expanded GDPR guard: DOB covers 1900–2099 (`YYYY-MM-DD`, `DD-MM-YYYY`, `DD/MM/YYYY`, `DD.MM.YYYY`) + EN/NL DOB keywords; exact address covers both street-name-first AND number-first (`42 Teststraat`, `42 Example Street`) + Dutch postcode; diagnosis covers clinical keywords PLUS EN/NL named-condition patterns (`I have`, `diagnosed with`, `suffering from`, `I suffer from`, `ik heb (last van)`, `gediagnosticeerd met`, `lijd aan`); payslip/ID document checks catch send/upload/attach/share/scan/photo/picture/copy in ANY word order; `SICK_NATURE_CAUSE_RULE` runs unconditionally on EVERY card (not only sick cards).
+  - **Blocker 2 (`src/core/cases/faq-store.ts`):** `validateFaqGdpr` now scans `text`, `aliases`, `policy_owner`, `approved_by`, `intent`, and `card_id` (including underscore-normalized `snake_case` tokens) on every save AND every import; rejects number-shaped `policy_owner`/`approved_by` with `400 gdpr_violation`.
+  - **Blocker 3 (`src/core/cases/faq-store.integration.test.ts`):** Removed all 9-digit, real-format IBAN, and real calendar DOB literals; replaced with impossible synthetic placeholders (`INVALID-BSN`, `XX00INVALID`, `1900-13-99`, `2005-13-99`) and runtime-generated checksum-invalid synthetic digits.
+  - **Blocker 4 (`src/core/cases/faq-store.integration.test.ts`):** Added 7 dedicated named tests (`Codex probe 1` through `Codex probe 7`) proving 400 `gdpr_violation` with zero DB write for all 7 failing probes.
 - **Still unverified / NOT done (by design for this slice):**
   - Live Notion API sync (manual offline JSON import v1 only; zero Notion tokens/credentials).
   - Auto-FAQ live WhatsApp routing / Qwen / LLM answering (`src/core/routing/` untouched).
