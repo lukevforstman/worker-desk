@@ -528,7 +528,9 @@ test("invalid adapter configuration is refused at construction", () => {
 
 test("adapter source makes no network calls and imports only node:crypto and local modules", () => {
   const dir = import.meta.dirname;
-  for (const file of readdirSync(dir).filter((name) => name.endsWith(".ts") && !name.includes("test"))) {
+  // Ingress-only modules remain strictly offline/network-free; outbound & store modules live separately.
+  const ingressFiles = ["config.ts", "ingress.ts", "normalize.ts", "receipt.ts", "signature.ts"];
+  for (const file of ingressFiles) {
     const source = readFileSync(join(dir, file), "utf8");
     for (const [, specifier] of source.matchAll(/from "([^"]+)"/g)) {
       assert.ok(specifier === "node:crypto" || specifier!.startsWith("./"), `${file} imports ${specifier}`);

@@ -12,6 +12,7 @@ import { ControlError } from "../core/cases/controls.ts";
 import { HandbackError } from "../core/cases/handback.ts";
 import { CaseLifecycleError, type CaseActorScope, type OutcomeCode } from "../core/cases/lifecycle.ts";
 import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
+import type { MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
   FROZEN_OUTCOME_CODES,
@@ -45,6 +46,8 @@ export interface DeskServerConfig {
   now?: () => Date;
   /** Optional real OutboundSender for provider-confirmed staff replies via shared outbox. */
   outboundSender?: OutboundSender;
+  /** Optional MetaTemplateSender for APPROVED utility templates (unapproved templates stay hard-blocked 403). */
+  templateSender?: MetaTemplateSender;
 }
 
 const SESSION_COOKIE = "wd_desk_session";
@@ -307,6 +310,8 @@ export function createDeskServer(config: DeskServerConfig): Server {
             template_id: typeof body.template_id === "string" ? body.template_id : "",
             scope,
             at: nowIso,
+            idempotency_key: typeof body.idempotency_key === "string" ? body.idempotency_key : null,
+            templateSender: config.templateSender,
           });
           sendJson(res, 200, result);
           return;

@@ -30,6 +30,7 @@ import {
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
 import { containsSensitiveIdentifier } from "../core/routing/route.ts";
+import { isValidMetaWamid, type MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 
 export const CONTROLLED_TAGS: readonly string[] = [
   "urgent_callback",
@@ -998,6 +999,16 @@ export async function listWhatsappTemplates(db: Kysely<PersistenceDatabase>): Pr
   }));
 }
 
+export interface TemplateReplyResult {
+  ok: true;
+  template_id: string;
+  reply_id: string;
+  state: "pending" | "sending" | "accepted" | "sent" | "delivered" | "read" | "failed" | "unknown";
+  provider_message_id: string | null;
+  error_code: number | null;
+  deduplicated: boolean;
+}
+
 export async function sendTemplateReplyGuarded(
   db: Kysely<PersistenceDatabase>,
   input: {
@@ -1005,52 +1016,316 @@ export async function sendTemplateReplyGuarded(
     template_id: string;
     scope: CaseActorScope;
     at: string;
+    idempotency_key?: string | null;
+    templateSender?: MetaTemplateSender;
   },
-): Promise<{ ok: true; template_id: string }> {
-  const kase = await db
-    .selectFrom("persistence_cases")
-    .select(["case_id", "environment", "inbox_id", "queue", "assignee", "state"])
-    .where("case_id", "=", input.case_id)
-    .where("environment", "=", input.scope.environment)
-    .where("inbox_id", "=", input.scope.inbox_id)
-    .executeTakeFirst();
-  if (!kase) throw new CaseLifecycleError("not_found");
-  if (!input.scope.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
-  if (kase.assignee !== input.scope.actor) throw new CaseLifecycleError("forbidden");
+): Promise<TemplateReplyResult> {
+  const clientIdemKey =
+    typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0
+      ? input.idempotency_key.trim().slice(0, 128)
+      : null;
 
-  const tpl = await db
-    .selectFrom("whatsapp_templates")
-    .selectAll()
-    .where("template_id", "=", input.template_id)
-    .executeTakeFirst();
-  if (!tpl) throw new CaseLifecycleError("not_found");
+  const prepared = await db.transaction().execute(async (trx) => {
+    const kase = await trx
+      .selectFrom("persistence_cases")
+      .select(["case_id", "conversation_id", "worker_ref", "environment", "inbox_id", "queue", "assignee", "state"])
+      .where("case_id", "=", input.case_id)
+      .where("environment", "=", input.scope.environment)
+      .where("inbox_id", "=", input.scope.inbox_id)
+      .executeTakeFirst();
+    if (!kase) throw new CaseLifecycleError("not_found");
+    if (!input.scope.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
+    if (kase.assignee !== input.scope.actor) throw new CaseLifecycleError("forbidden");
+    if (kase.state === "resolved") throw new CaseLifecycleError("invalid_transition");
 
-  // Hard block: placeholder utility templates MUST NOT be sent until approved = true.
-  if (tpl.approved !== true) {
-    await appendCaseEvent(db, {
+    const tpl = await trx
+      .selectFrom("whatsapp_templates")
+      .selectAll()
+      .where("template_id", "=", input.template_id)
+      .executeTakeFirst();
+    if (!tpl) throw new CaseLifecycleError("not_found");
+
+    // Hard block: utility templates MUST NOT be sent until approved = true (403 template_unapproved).
+    if (tpl.approved !== true || tpl.category !== "utility") {
+      await appendCaseEvent(trx, {
+        case_id: kase.case_id,
+        environment: kase.environment,
+        actor: input.scope.actor,
+        event_type: "template_send_blocked_unapproved",
+        changes: { template_id: tpl.template_id, language: tpl.language, approved: tpl.approved },
+        at: input.at,
+      });
+      throw new TriageValidationError(
+        "template_unapproved",
+        `Template '${tpl.template_name}' is UNAPPROVED and cannot be sent until approved.`,
+        { template_id: tpl.template_id },
+      );
+    }
+
+    // Lock conversation row for deterministic idempotency deduplication.
+    await trx
+      .selectFrom("persistence_conversations")
+      .select(["conversation_id"])
+      .where("conversation_id", "=", kase.conversation_id)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+
+    if (clientIdemKey) {
+      const existing = await sql<{
+        reply_id: string;
+        state: TemplateReplyResult["state"];
+        provider_message_id: string | null;
+        error_code: number | null;
+      }>`
+        SELECT r.reply_id,
+               COALESCE(pe.envelope->>'state', r.state) AS state,
+               COALESCE(pe.envelope->>'provider_message_id', r.provider_message_id) AS provider_message_id,
+               NULLIF(pe.envelope->>'error_code', '')::int AS error_code
+        FROM desk_staff_replies r
+        LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+        WHERE r.case_id = ${kase.case_id}
+          AND r.client_idempotency_key = ${clientIdemKey}
+        LIMIT 1
+      `.execute(trx);
+      const dup = existing.rows[0];
+      if (dup) {
+        return {
+          deduplicated: true as const,
+          result: {
+            ok: true as const,
+            template_id: tpl.template_id,
+            reply_id: dup.reply_id,
+            state: dup.state,
+            provider_message_id: dup.provider_message_id,
+            error_code: dup.error_code ?? null,
+            deduplicated: true,
+          },
+        };
+      }
+    }
+
+    const replyId = randomUUID();
+    const outboxEventId = randomUUID();
+    const outboxActionId = randomUUID();
+    const idempotencyKey = `staff_template:${replyId}`;
+    const initialState: "pending" | "sending" = input.templateSender ? "sending" : "pending";
+
+    await trx
+      .insertInto("persistence_events")
+      .values({
+        event_id: outboxEventId,
+        environment: kase.environment,
+        inbox_id: kase.inbox_id,
+        worker_ref: kase.worker_ref,
+        conversation_id: kase.conversation_id,
+        dedupe_key: `${kase.environment}:${kase.inbox_id}:staff_template:${replyId}`,
+        envelope: JSON.stringify({
+          event_id: outboxEventId,
+          kind: "staff_reply_trigger",
+          case_id: kase.case_id,
+          actor: input.scope.actor,
+          template_id: tpl.template_id,
+          received_at: input.at,
+        }),
+      })
+      .execute();
+
+    await trx
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: outboxActionId,
+        event_id: outboxEventId,
+        envelope: JSON.stringify({
+          action_id: outboxActionId,
+          event_id: outboxEventId,
+          conversation_id: kase.conversation_id,
+          source: "staff",
+          kind: "staff_template_reply",
+          template_id: tpl.template_id,
+          template_name: tpl.template_name,
+          language: tpl.language,
+          text: tpl.body_preview,
+        }),
+      })
+      .execute();
+
+    const history: Array<{ state: string; source: "staff" | "core"; at: string }> = [
+      { state: "pending", source: "staff", at: input.at },
+    ];
+    if (initialState === "sending") {
+      history.push({ state: "sending", source: "core", at: input.at });
+    }
+
+    // Frozen contracts/reply.schema.json compliant envelope (kind: "follow_up" for utility templates).
+    const replyEnvelope = {
+      reply_id: replyId,
+      conversation_id: kase.conversation_id,
+      source_event_id: outboxEventId,
+      case_id: kase.case_id,
+      action_id: outboxActionId,
+      idempotency_key: idempotencyKey,
+      kind: "follow_up",
+      faq: null,
+      actor: input.scope.actor,
+      state: initialState,
+      provider_message_id: null,
+      history,
+      created_at: input.at,
+    };
+
+    await trx
+      .insertInto("persistence_effects")
+      .values({
+        event_id: outboxEventId,
+        action_id: outboxActionId,
+        kind: "reply",
+        effect_id: replyId,
+        idempotency_key: idempotencyKey,
+        envelope: JSON.stringify(replyEnvelope),
+      })
+      .execute();
+
+    await sql`
+      INSERT INTO desk_staff_replies
+        (reply_id, outbox_event_id, case_id, conversation_id, environment, actor, body, state, retry_of, provider_message_id, client_idempotency_key, created_at, updated_at)
+      VALUES
+        (${replyId}::uuid, ${outboxEventId}::uuid, ${kase.case_id}, ${kase.conversation_id}, ${kase.environment}, ${input.scope.actor},
+         ${`[Template: ${tpl.template_name}] ${tpl.body_preview}`}, ${initialState}, NULL, NULL, ${clientIdemKey}, ${input.at}::timestamptz, ${input.at}::timestamptz)
+    `.execute(trx);
+
+    await trx
+      .insertInto("persistence_audit_log")
+      .values({
+        audit_id: randomUUID(),
+        environment: kase.environment,
+        entity_kind: "reply",
+        entity_id: replyId,
+        action: "staff_template_reply_queued",
+        actor: input.scope.actor,
+        revision: null,
+        at: input.at,
+      })
+      .execute();
+
+    await appendCaseEvent(trx, {
       case_id: kase.case_id,
       environment: kase.environment,
       actor: input.scope.actor,
-      event_type: "template_send_blocked_unapproved",
-      changes: { template_id: tpl.template_id, language: tpl.language, approved: false },
+      event_type: "template_reply_queued",
+      changes: { template_id: tpl.template_id, language: tpl.language, reply_id: replyId },
       at: input.at,
     });
-    throw new TriageValidationError(
-      "template_unapproved",
-      `Template '${tpl.template_name}' is UNAPPROVED and cannot be sent until approved.`,
-      { template_id: tpl.template_id },
-    );
+
+    return {
+      deduplicated: false as const,
+      replyId,
+      outboxEventId,
+      idempotencyKey,
+      replyEnvelope,
+      kase,
+      tpl,
+    };
+  });
+
+  if (prepared.deduplicated) {
+    return prepared.result;
   }
 
-  await appendCaseEvent(db, {
-    case_id: kase.case_id,
-    environment: kase.environment,
-    actor: input.scope.actor,
-    event_type: "template_reply_queued",
-    changes: { template_id: tpl.template_id, language: tpl.language },
-    at: input.at,
+  if (!input.templateSender) {
+    return {
+      ok: true,
+      template_id: prepared.tpl.template_id,
+      reply_id: prepared.replyId,
+      state: "pending",
+      provider_message_id: null,
+      error_code: null,
+      deduplicated: false,
+    };
+  }
+
+  // Dispatch outside DB transaction so network latency never holds PostgreSQL row locks.
+  let sendOutcome: Awaited<ReturnType<MetaTemplateSender>> | null = null;
+  try {
+    sendOutcome = await input.templateSender({
+      reply_id: prepared.replyId,
+      idempotency_key: prepared.idempotencyKey,
+      conversation_id: prepared.kase.conversation_id,
+      environment: prepared.kase.environment,
+      inbox_id: prepared.kase.inbox_id,
+      worker_ref: prepared.kase.worker_ref,
+      template_name: prepared.tpl.template_name,
+      language: prepared.tpl.language,
+      category: prepared.tpl.category,
+      approved: prepared.tpl.approved,
+    });
+  } catch {
+    sendOutcome = null;
+  }
+
+  let finalState: "accepted" | "failed" | "unknown";
+  let providerMessageId: string | null = null;
+  let errorCode: number | null = null;
+  let historySource: "core" | "provider_response";
+
+  if (sendOutcome === null) {
+    finalState = "unknown";
+    historySource = "core";
+  } else if (sendOutcome.ok && isValidMetaWamid(sendOutcome.provider_message_id)) {
+    finalState = "accepted";
+    providerMessageId = sendOutcome.provider_message_id;
+    historySource = "provider_response";
+  } else {
+    finalState = "failed";
+    errorCode = sendOutcome.ok ? 502 : sendOutcome.error_code;
+    historySource = "provider_response";
+  }
+
+  const finalEnvelope = {
+    ...prepared.replyEnvelope,
+    state: finalState,
+    provider_message_id: providerMessageId,
+    ...(errorCode !== null ? { error_code: errorCode } : {}),
+    history: [...prepared.replyEnvelope.history, { state: finalState, source: historySource, at: input.at }],
+  };
+
+  await db.transaction().execute(async (trx) => {
+    await trx
+      .updateTable("persistence_effects")
+      .set({ envelope: JSON.stringify(finalEnvelope) })
+      .where("event_id", "=", prepared.outboxEventId)
+      .where("kind", "=", "reply")
+      .execute();
+
+    await sql`
+      UPDATE desk_staff_replies
+      SET state = ${finalState}, provider_message_id = ${providerMessageId}, updated_at = ${input.at}::timestamptz
+      WHERE reply_id = ${prepared.replyId}::uuid
+    `.execute(trx);
+
+    await appendCaseEvent(trx, {
+      case_id: prepared.kase.case_id,
+      environment: prepared.kase.environment,
+      actor: input.scope.actor,
+      event_type: `template_reply_${finalState}`,
+      changes: {
+        template_id: prepared.tpl.template_id,
+        reply_id: prepared.replyId,
+        state: finalState,
+        error_code: errorCode,
+      },
+      at: input.at,
+    });
   });
-  return { ok: true, template_id: tpl.template_id };
+
+  return {
+    ok: true,
+    template_id: prepared.tpl.template_id,
+    reply_id: prepared.replyId,
+    state: finalState,
+    provider_message_id: providerMessageId,
+    error_code: errorCode,
+    deduplicated: false,
+  };
 }
 
 export interface SortableTriageCase {

@@ -162,6 +162,14 @@ export interface PersistenceDatabase {
     display_name: string;
     last_seen_at: Date | string;
   };
+  desk_meta_routes: {
+    worker_ref: string;
+    environment: Environment;
+    inbox_id: string;
+    conversation_id: string;
+    wa_id: string;
+    updated_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -193,5 +201,13 @@ export async function migrateTriageTaskDeskV1(
   direction: "up" | "down",
 ): Promise<void> {
   const file = direction === "up" ? "0003_triage_task_desk_v1.up.sql" : "0003_triage_task_desk_v1.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateMetaCloudRoutes(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0004_meta_cloud_routes.up.sql" : "0004_meta_cloud_routes.down.sql";
   await runMigrationFile(db, file);
 }
