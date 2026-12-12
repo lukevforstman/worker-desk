@@ -745,3 +745,219 @@ test("Manual JSON import (Notion sync v1): rejects invalid file whole (g) and im
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+function toFullWidthAscii(ascii: string): string {
+  return [...ascii]
+    .map((ch) => {
+      const code = ch.charCodeAt(0);
+      if (code === 0x20) return "\u3000";
+      if (code >= 0x21 && code <= 0x7e) return String.fromCharCode(code + 0xfee0);
+      return ch;
+    })
+    .join("");
+}
+
+test("Codex Round 2 Blocker 1: PUT /api/faqs rejects BSN-shaped or schema-invalid intent and card_id with 400 and zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const server = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-one" });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "joost", password: "joost" }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+
+    const beforeCard = (await listFaqCards(db, "local")).cards.find(
+      (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+    )!;
+    const checksumInvalidNineDigits = "9".repeat(8) + "1";
+
+    const invalidPayloads: Array<[string, Record<string, unknown>, string]> = [
+      ["BSN keyword in intent", { intent: "collect_invalid_bsn", text: "[SYNTHETIC] Must not save 1" }, "gdpr_violation"],
+      ["BSN-shaped digits in intent", { intent: checksumInvalidNineDigits, text: "[SYNTHETIC] Must not save 2" }, "gdpr_violation"],
+      ["empty intent", { intent: "   ", text: "[SYNTHETIC] Must not save 3" }, "invalid_intent"],
+      ["BSN keyword in card_id", { card_id: "FAQ-INVALID-BSN", text: "[SYNTHETIC] Must not save 4" }, "gdpr_violation"],
+      ["BSN-shaped digits in card_id", { card_id: checksumInvalidNineDigits, text: "[SYNTHETIC] Must not save 5" }, "gdpr_violation"],
+      ["schema-invalid card_id", { card_id: "not_a_valid_card", text: "[SYNTHETIC] Must not save 6" }, "invalid_card_id"],
+      ["mismatched card_id", { card_id: "FAQ-OTHER-CARD", text: "[SYNTHETIC] Must not save 7" }, "invalid_card_id"],
+    ];
+
+    for (const [label, body, expectedCode] of invalidPayloads) {
+      const res = await fetch(`${baseUrl}/api/faqs/FAQ-PAYSLIP-LOCATION/lv`, {
+        method: "PUT",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 400, `Expected 400 for [${label}]`);
+      const json = (await res.json()) as { error: string };
+      assert.equal(json.error, expectedCode, `Unexpected error code for [${label}]`);
+    }
+
+    const afterCard = (await listFaqCards(db, "local")).cards.find(
+      (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+    )!;
+    assert.equal(afterCard.text, beforeCard.text, "Stored text must remain unchanged after rejected PUTs");
+    assert.equal(afterCard.intent, beforeCard.intent);
+    assert.equal(afterCard.version, beforeCard.version);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("Codex Round 2 Blocker 2: full-width digits and letters in alias/text/owner rejected 400 after NFKC normalisation, zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const beforeCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  const fullWidthInvalidNineDigits = toFullWidthAscii("9".repeat(8) + "1");
+  const fullWidthInvalidIban = toFullWidthAscii("XX00INVALID");
+  const fullWidthBsnKeyword = toFullWidthAscii("BSN");
+
+  // Full-width BSN-shaped digits and full-width IBAN/BSN placeholders in aliases
+  for (const badAlias of [
+    `send ${fullWidthInvalidNineDigits}`,
+    `account ${fullWidthInvalidIban}`,
+    `share ${fullWidthBsnKeyword}`,
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          aliases: [badAlias],
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+
+  // Full-width number-shaped policy_owner
+  await assert.rejects(
+    async () =>
+      updateFaqCard(db!, {
+        environment: "local",
+        card_id: "FAQ-PAYSLIP-LOCATION",
+        locale: "lv",
+        actor: "staff-joost",
+        policy_owner: toFullWidthAscii("999999"),
+        status: "draft",
+      }),
+    (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+  );
+
+  const afterCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  assert.deepEqual(afterCard.aliases, beforeCard.aliases);
+  assert.equal(afterCard.policy_owner, beforeCard.policy_owner);
+  assert.equal(afterCard.text, beforeCard.text);
+});
+
+test("Codex Round 2 Blocker 3: multiline payslip, ID, diagnosis, and sick-cause requests rejected 400 with zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const beforeCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+
+  for (const sample of [
+    "[SYNTHETIC] Please send a photo\nof your payslip.",
+    "[SYNTHETIC] Stuur een foto\r\nvan je loonstrook.",
+    "[SYNTHETIC] Please send a picture\nof your ID.",
+    "[SYNTHETIC] Reply with a photo\nof your passport.",
+    "[SYNTHETIC] Worker wrote I have\nappendicitis.",
+    "[SYNTHETIC] Tell us what made you\nunwell.",
+  ]) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+    );
+  }
+
+  const afterCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  assert.equal(afterCard.text, beforeCard.text);
+  assert.equal(afterCard.version, beforeCard.version);
+});
+
+test("Codex Round 2 Blocker 4: import batch with DOB-shaped source_ref rejects whole batch 400 gdpr_violation, zero rows written for both cards", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const validCompanion: FaqCardContract = {
+    card_id: "FAQ-VALID-COMPANION",
+    sup_id: "SUP-03",
+    intent: "shift_times_check",
+    version: 1,
+    locale: "en",
+    status: "draft",
+    environment: "local",
+    text: "[SYNTHETIC] Check your weekly shift times in the worker portal.",
+    aliases: ["when is my shift"],
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: null,
+    source_ref: "notion:03#SUP-03 (synthetic)",
+    effective_from: "2026-12-08",
+    review_by: "2027-03-08",
+    fallback_queue: "operations",
+    synthetic: true,
+  };
+
+  const badSourceRefCard: FaqCardContract = {
+    ...validCompanion,
+    card_id: "FAQ-BAD-SOURCEREF",
+    intent: "shift_location_check",
+    source_ref: "notion:03#2005-13-99",
+  };
+
+  await assert.rejects(
+    async () =>
+      importFaqCardsJson(db!, {
+        environment: "local",
+        actor: "staff-joost",
+        rawJson: JSON.stringify([validCompanion, badSourceRefCard]),
+      }),
+    (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+  );
+
+  // Also test full-width impossible DOB in source_ref
+  await assert.rejects(
+    async () =>
+      importFaqCardsJson(db!, {
+        environment: "local",
+        actor: "staff-joost",
+        rawJson: JSON.stringify([
+          validCompanion,
+          { ...badSourceRefCard, source_ref: `notion:03#${toFullWidthAscii("2005-13-99")}` },
+        ]),
+      }),
+    (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+  );
+
+  // Verify ZERO rows written for BOTH the valid companion card and the failing card
+  const listed = await listFaqCards(db, "local");
+  assert.equal(listed.total_count, 4);
+  assert.equal(listed.cards.some((c) => c.card_id === "FAQ-VALID-COMPANION"), false);
+  assert.equal(listed.cards.some((c) => c.card_id === "FAQ-BAD-SOURCEREF"), false);
+});

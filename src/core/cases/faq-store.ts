@@ -74,6 +74,7 @@ export class FaqStoreError extends Error {
 
 const VALID_STATUSES = new Set<FaqStatus>(["draft", "approved", "retired"]);
 const VALID_QUEUES = new Set<CaseQueue>(["intake", "operations", "payroll", "safety", "restricted_welfare"]);
+const CARD_ID_PATTERN = /^FAQ-[A-Z0-9-]+$/;
 const DATE_YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 const faqCardSchema = JSON.parse(
@@ -141,6 +142,19 @@ const SICK_NATURE_CAUSE_RULE =
 // policy_owner / approved_by must be a role/name, never a number-shaped value.
 const OWNER_NUMBER_SHAPED_RULE = /^[\d\s._+-]+$|(?:\d[\s._-]?){6,}/;
 
+/**
+ * Normalises full-width digits/letters/punctuation (Unicode NFKC), Unicode dashes,
+ * and all line breaks / tabs / Unicode spaces into a single ASCII space BEFORE
+ * any GDPR identifier, address, diagnosis, or multiline document rule executes.
+ */
+export function normalizeForGdpr(raw: string): string {
+  return raw
+    .normalize("NFKC")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
+    .trim();
+}
+
 export function validateFaqGdpr(card: {
   card_id: string;
   sup_id: string;
@@ -149,6 +163,7 @@ export function validateFaqGdpr(card: {
   aliases?: readonly string[];
   policy_owner?: string | null;
   approved_by?: string | null;
+  source_ref?: string | null;
 }): void {
   const fields: Array<{ field: string; value: string }> = [
     { field: "card_id", value: card.card_id },
@@ -162,23 +177,31 @@ export function validateFaqGdpr(card: {
   if (typeof card.approved_by === "string" && card.approved_by.trim()) {
     fields.push({ field: "approved_by", value: card.approved_by });
   }
+  if (typeof card.source_ref === "string" && card.source_ref.trim()) {
+    fields.push({ field: "source_ref", value: card.source_ref });
+  }
 
   for (const ownerField of ["policy_owner", "approved_by"] as const) {
     const val = card[ownerField];
-    if (typeof val === "string" && val.trim() && OWNER_NUMBER_SHAPED_RULE.test(val.trim())) {
-      throw new FaqStoreError(
-        "gdpr_violation",
-        400,
-        `GDPR minimisation violation in ${ownerField}: must be a role or name, never a number-shaped value.`,
-        { violation: "number_shaped_owner", field: ownerField },
-      );
+    if (typeof val === "string") {
+      const normalizedOwner = normalizeForGdpr(val);
+      if (normalizedOwner && OWNER_NUMBER_SHAPED_RULE.test(normalizedOwner)) {
+        throw new FaqStoreError(
+          "gdpr_violation",
+          400,
+          `GDPR minimisation violation in ${ownerField}: must be a role or name, never a number-shaped value.`,
+          { violation: "number_shaped_owner", field: ownerField },
+        );
+      }
     }
   }
 
   for (const { field, value } of fields) {
+    const normalized = normalizeForGdpr(value);
+    if (!normalized) continue;
     // Normalize underscores to spaces in a companion copy so snake_case intents/IDs (e.g. collect_iban_details)
     // still trigger word-boundary GDPR rules.
-    const candidates = value.includes("_") ? [value, value.replace(/_/g, " ")] : [value];
+    const candidates = normalized.includes("_") ? [normalized, normalized.replace(/_/g, " ")] : [normalized];
     for (const candidate of candidates) {
       for (const rule of GDPR_RULES) {
         if (rule.pattern.test(candidate)) {
@@ -430,6 +453,12 @@ export interface UpdateFaqCardInput {
   card_id: string;
   locale: string;
   actor: string;
+  /** Optional card_id supplied in request body — validated (GDPR + schema + match) before any write. */
+  requested_card_id?: unknown;
+  /** Optional intent supplied in request body — validated (GDPR + schema) before any write. */
+  intent?: unknown;
+  /** Optional source_ref supplied in request body — validated (GDPR + schema) before any write. */
+  source_ref?: unknown;
   text?: string;
   status?: FaqStatus;
   policy_owner?: string | null;
@@ -480,6 +509,32 @@ export async function updateFaqCard(
     }
     const current = normalizeRow(currentRow);
 
+    // Blocker 1 (Round 2): Validate supplied body card_id / intent / source_ref BEFORE any write
+    // (never silently drop them and persist other fields).
+    let checkedCardId = current.card_id;
+    if (input.requested_card_id !== undefined) {
+      if (typeof input.requested_card_id !== "string" || !input.requested_card_id.trim()) {
+        throw new FaqStoreError("invalid_card_id", 400, "card_id must be a non-empty string matching ^FAQ-[A-Z0-9-]+$.");
+      }
+      checkedCardId = input.requested_card_id.trim();
+    }
+
+    let nextIntent = current.intent;
+    if (input.intent !== undefined) {
+      if (typeof input.intent !== "string" || !input.intent.trim()) {
+        throw new FaqStoreError("invalid_intent", 400, "intent must be a non-empty string.");
+      }
+      nextIntent = input.intent.trim();
+    }
+
+    let nextSourceRef = current.source_ref;
+    if (input.source_ref !== undefined) {
+      if (typeof input.source_ref !== "string" || !input.source_ref.trim()) {
+        throw new FaqStoreError("invalid_source_ref", 400, "source_ref must be a non-empty string.");
+      }
+      nextSourceRef = input.source_ref.trim();
+    }
+
     const nextStatus = input.status ?? current.status;
     if (!VALID_STATUSES.has(nextStatus)) {
       throw new FaqStoreError("invalid_status", 400, "Status must be draft, approved, or retired.");
@@ -505,6 +560,28 @@ export async function updateFaqCard(
         ? input.aliases.filter((a) => typeof a === "string" && a.trim().length > 0).map((a) => a.trim())
         : current.aliases;
 
+    // Requirement 8 + Round 2 Blockers 1-4: GDPR minimisation enforced on ALL fields (including
+    // supplied card_id, intent, source_ref, text, aliases, policy_owner, approved_by) BEFORE any DB write.
+    validateFaqGdpr({
+      card_id: checkedCardId,
+      sup_id: current.sup_id,
+      intent: nextIntent,
+      text: nextText,
+      aliases: nextAliases,
+      policy_owner: nextPolicyOwner,
+      approved_by: nextApprovedBy,
+      source_ref: nextSourceRef,
+    });
+
+    if (input.requested_card_id !== undefined) {
+      if (!CARD_ID_PATTERN.test(checkedCardId)) {
+        throw new FaqStoreError("invalid_card_id", 400, "card_id must match frozen schema pattern ^FAQ-[A-Z0-9-]+$.");
+      }
+      if (checkedCardId !== current.card_id) {
+        throw new FaqStoreError("invalid_card_id", 400, "card_id in body must match the target card_id.");
+      }
+    }
+
     // Requirement 2: Approving REQUIRES both policy_owner and approved_by non-empty strings.
     if (nextStatus === "approved" && (!nextPolicyOwner || !nextApprovedBy)) {
       throw new FaqStoreError(
@@ -514,24 +591,13 @@ export async function updateFaqCard(
       );
     }
 
-    // Requirement 8 + Blocker 2: GDPR minimisation enforced on ALL editable fields before any DB write.
-    validateFaqGdpr({
-      card_id: current.card_id,
-      sup_id: current.sup_id,
-      intent: current.intent,
-      text: nextText,
-      aliases: nextAliases,
-      policy_owner: nextPolicyOwner,
-      approved_by: nextApprovedBy,
-    });
-
     // Requirement 5: Conflict guard — block saving as approved if another current approved card shares intent + locale.
     if (nextStatus === "approved") {
       const peers = await sql<{ card_id: string }>`
         SELECT card_id
         FROM faq_cards
         WHERE environment = ${current.environment}
-          AND intent = ${current.intent}
+          AND intent = ${nextIntent}
           AND locale = ${current.locale}
           AND is_current = true
           AND status = 'approved'
@@ -544,7 +610,7 @@ export async function updateFaqCard(
         throw new FaqStoreError(
           "faq_conflict",
           409,
-          `Conflict: another approved FAQ card already exists for ${current.intent} (${current.locale}): ${peerIds.join(", ")}. Retire the conflicting card first.`,
+          `Conflict: another approved FAQ card already exists for ${nextIntent} (${current.locale}): ${peerIds.join(", ")}. Retire the conflicting card first.`,
           { conflicting_card_ids: peerIds },
         );
       }
@@ -558,7 +624,7 @@ export async function updateFaqCard(
     const candidateContract = toContractObject({
       card_id: current.card_id,
       sup_id: current.sup_id,
-      intent: current.intent,
+      intent: nextIntent,
       version: nextVersion,
       locale: current.locale,
       status: nextStatus,
@@ -567,7 +633,7 @@ export async function updateFaqCard(
       aliases: nextAliases,
       policy_owner: nextPolicyOwner,
       approved_by: nextApprovedBy,
-      source_ref: current.source_ref,
+      source_ref: nextSourceRef,
       effective_from: current.effective_from,
       review_by: nextReviewBy,
       fallback_queue: nextFallbackQueue,
@@ -596,9 +662,9 @@ export async function updateFaqCard(
           synthetic, is_current, updated_by, created_at, updated_at
         )
         VALUES (
-          ${current.environment}, ${current.card_id}, ${current.sup_id}, ${current.intent},
+          ${current.environment}, ${current.card_id}, ${current.sup_id}, ${nextIntent},
           ${nextVersion}, ${current.locale}, ${nextStatus}, ${nextText}, ${nextAliases},
-          ${nextPolicyOwner}, ${nextApprovedBy}, ${current.source_ref},
+          ${nextPolicyOwner}, ${nextApprovedBy}, ${nextSourceRef},
           ${current.effective_from}::date, ${nextReviewBy}::date, ${nextFallbackQueue},
           ${current.synthetic}, true, ${input.actor}, ${nowIso}::timestamptz, ${nowIso}::timestamptz
         )
@@ -617,6 +683,8 @@ export async function updateFaqCard(
     const upd = await sql<RawFaqRow>`
       UPDATE faq_cards
       SET
+        intent = ${nextIntent},
+        source_ref = ${nextSourceRef},
         status = ${nextStatus},
         text = ${nextText},
         aliases = ${nextAliases},

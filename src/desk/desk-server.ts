@@ -540,18 +540,41 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const faqCardMatch = path.match(/^\/api\/faqs\/([^/]+)\/([^/]+)$/);
         if (req.method === "PUT" && faqCardMatch) {
           const body = await readJson(req);
+          if (body.text !== undefined && typeof body.text !== "string") {
+            sendJson(res, 400, { error: "invalid_text", message: "text must be a string." });
+            return;
+          }
+          if (body.status !== undefined && typeof body.status !== "string") {
+            sendJson(res, 400, { error: "invalid_status", message: "status must be a string." });
+            return;
+          }
+          if (body.review_by !== undefined && typeof body.review_by !== "string") {
+            sendJson(res, 400, { error: "invalid_date", message: "review_by must be a string." });
+            return;
+          }
+          if (body.fallback_queue !== undefined && typeof body.fallback_queue !== "string") {
+            sendJson(res, 400, { error: "invalid_queue", message: "fallback_queue must be a string." });
+            return;
+          }
+          if (body.aliases !== undefined && (!Array.isArray(body.aliases) || body.aliases.some((a) => typeof a !== "string"))) {
+            sendJson(res, 400, { error: "invalid_aliases", message: "aliases must be an array of strings." });
+            return;
+          }
           const updated = await updateFaqCard(db, {
             environment,
             card_id: decodeURIComponent(faqCardMatch[1]!),
             locale: decodeURIComponent(faqCardMatch[2]!),
             actor: staff.actor,
-            text: typeof body.text === "string" ? body.text : undefined,
-            status: typeof body.status === "string" ? (body.status as FaqStatus) : undefined,
+            requested_card_id: "card_id" in body ? body.card_id : undefined,
+            intent: "intent" in body ? body.intent : undefined,
+            source_ref: "source_ref" in body ? body.source_ref : undefined,
+            text: body.text as string | undefined,
+            status: body.status as FaqStatus | undefined,
             policy_owner: body.policy_owner !== undefined ? (body.policy_owner as string | null) : undefined,
             approved_by: body.approved_by !== undefined ? (body.approved_by as string | null) : undefined,
-            review_by: typeof body.review_by === "string" ? body.review_by : undefined,
-            fallback_queue: typeof body.fallback_queue === "string" ? (body.fallback_queue as CaseQueue) : undefined,
-            aliases: Array.isArray(body.aliases) ? (body.aliases as string[]) : undefined,
+            review_by: body.review_by as string | undefined,
+            fallback_queue: body.fallback_queue as CaseQueue | undefined,
+            aliases: body.aliases as string[] | undefined,
             at: nowIso,
           });
           sendJson(res, 200, { ok: true, card: updated });
