@@ -170,6 +170,15 @@ export interface PersistenceDatabase {
     wa_id: string;
     updated_at: Date | string;
   };
+  desk_meta_message_ids: {
+    environment: Environment;
+    inbox_id: string;
+    opaque_provider_message_id: string;
+    raw_provider_message_id: string;
+    reply_id: string;
+    conversation_id: string;
+    created_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {

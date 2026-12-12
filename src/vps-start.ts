@@ -19,6 +19,8 @@ import {
   ensureMetaRoutesTable,
   extractMetaRoutesFromVerifiedWebhook,
   getMetaWaId,
+  getOpaqueMetaProviderMessageId,
+  saveMetaProviderMessageId,
   saveMetaWaRoute,
 } from "./adapter/meta/meta-store.ts";
 import { verifySignature } from "./adapter/meta/signature.ts";
@@ -75,6 +77,7 @@ export interface MetaRuntimeOptions {
   stagingBsuidAllowlist?: readonly string[];
   graphApiVersion?: string;
   graphBaseUrl?: string;
+  timeoutMs?: number;
   webhookPath?: string;
   staticDir?: string;
   now?: () => Date;
@@ -105,11 +108,15 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
   const outboundConfig = {
     phoneNumberId: options.phoneNumberId,
     accessToken: options.accessToken,
+    providerIdSalt: options.workerRefSalt,
     graphApiVersion: options.graphApiVersion,
     graphBaseUrl: options.graphBaseUrl,
+    timeoutMs: options.timeoutMs,
     fetchImpl: options.fetchImpl,
     resolveWaId: (lookup: { workerRef: string; environment: Environment; inboxId: string }) =>
       getMetaWaId(options.db, lookup),
+    onProviderMessageId: (mapping: Parameters<typeof saveMetaProviderMessageId>[1]) =>
+      saveMetaProviderMessageId(options.db, mapping),
   };
   const metaOutboundSender = createMetaOutboundSender(outboundConfig);
   const metaTemplateSender = createMetaTemplateSender(outboundConfig);
@@ -124,7 +131,20 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
       firstContact: false,
     }),
     statusSink: async (observation) => {
-      await applyDeliveryStatus(options.db, observation, { now });
+      // Translate incoming raw Meta wamid -> opaque core HMAC token via protected desk_meta_message_ids.
+      const opaqueId = await getOpaqueMetaProviderMessageId(options.db, {
+        environment: observation.environment,
+        inboxId: observation.inbox_id,
+        rawProviderMessageId: observation.provider_message_id,
+      });
+      if (!opaqueId) {
+        return;
+      }
+      await applyDeliveryStatus(
+        options.db,
+        { ...observation, provider_message_id: opaqueId },
+        { now },
+      );
     },
   });
 

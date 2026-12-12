@@ -1,7 +1,8 @@
-// Protected PostgreSQL store for Meta WhatsApp Cloud API recipient routing (worker_ref -> wa_id).
+// Protected PostgreSQL store for Meta WhatsApp Cloud API recipient routing (worker_ref -> wa_id)
+// and opaque <-> raw provider message ID mapping (desk_meta_message_ids).
 // Strictly isolated from frozen core tables (persistence_events, persistence_cases, persistence_effects,
-// persistence_audit_log), which store ONLY opaque salted worker_ref and conversation_id tokens.
-// PUBLIC privileges are revoked on desk_meta_routes. Never logs raw phone numbers / wa_ids.
+// persistence_audit_log, desk_staff_replies), which store ONLY opaque salted tokens.
+// PUBLIC privileges are revoked on both protected tables. Never logs raw phone numbers or raw wamids.
 import { createHash, createHmac } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import {
@@ -21,18 +22,29 @@ export interface MetaWaRouteRecord {
   waId: string;
 }
 
+export interface MetaProviderMessageIdMapping {
+  environment: Environment;
+  inboxId: string;
+  opaqueProviderMessageId: string;
+  rawProviderMessageId: string;
+  replyId: string;
+  conversationId: string;
+}
+
 export function isValidMetaWaId(value: unknown): value is string {
   return typeof value === "string" && VALID_WA_ID.test(value);
 }
 
 export async function ensureMetaRoutesTable(db: Kysely<PersistenceDatabase>): Promise<void> {
-  const existsRes = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.desk_meta_routes') IS NOT NULL AS exists
+  const existsRes = await sql<{ routes_ok: boolean; ids_ok: boolean }>`
+    SELECT
+      to_regclass('public.desk_meta_routes') IS NOT NULL AS routes_ok,
+      to_regclass('public.desk_meta_message_ids') IS NOT NULL AS ids_ok
   `.execute(db);
-  if (!existsRes.rows[0]?.exists) {
+  if (!existsRes.rows[0]?.routes_ok || !existsRes.rows[0]?.ids_ok) {
     await migrateMetaCloudRoutes(db, "up");
   }
-  await sql`REVOKE ALL ON TABLE desk_meta_routes FROM PUBLIC`.execute(db);
+  await sql`REVOKE ALL ON TABLE desk_meta_routes, desk_meta_message_ids FROM PUBLIC`.execute(db);
 }
 
 export async function saveMetaWaRoute(
@@ -70,6 +82,35 @@ export async function getMetaWaId(
   `.execute(db);
   const waId = res.rows[0]?.wa_id;
   return isValidMetaWaId(waId) ? waId : undefined;
+}
+
+export async function saveMetaProviderMessageId(
+  db: Kysely<PersistenceDatabase>,
+  input: MetaProviderMessageIdMapping,
+): Promise<void> {
+  await sql`
+    INSERT INTO desk_meta_message_ids
+      (environment, inbox_id, opaque_provider_message_id, raw_provider_message_id, reply_id, conversation_id, created_at)
+    VALUES
+      (${input.environment}, ${input.inboxId}, ${input.opaqueProviderMessageId}, ${input.rawProviderMessageId},
+       ${input.replyId}, ${input.conversationId}, NOW())
+    ON CONFLICT (environment, inbox_id, opaque_provider_message_id) DO NOTHING
+  `.execute(db);
+}
+
+export async function getOpaqueMetaProviderMessageId(
+  db: Kysely<PersistenceDatabase>,
+  lookup: { environment: Environment; inboxId: string; rawProviderMessageId: string },
+): Promise<string | undefined> {
+  const res = await sql<{ opaque_provider_message_id: string }>`
+    SELECT opaque_provider_message_id
+    FROM desk_meta_message_ids
+    WHERE environment = ${lookup.environment}
+      AND inbox_id = ${lookup.inboxId}
+      AND raw_provider_message_id = ${lookup.rawProviderMessageId}
+    LIMIT 1
+  `.execute(db);
+  return res.rows[0]?.opaque_provider_message_id;
 }
 
 /**

@@ -1,12 +1,18 @@
 // Official Meta WhatsApp Cloud API Outbound Adapter & Runtime Integration Tests (real PostgreSQL 18.7).
 // Verifies:
-//   1. Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC on desk_meta_routes
-//   2. Strict wamid validation, malformed/null/array/control-char 2xx -> retryable 'failed' (never fabricated, never 'unknown'),
-//      Graph API non-2xx error codes, and timeout -> 'unknown' (redacted error, no auto-resend)
-//   3. Full WHATSAPP_TRANSPORT=meta HTTP runtime (GET verify challenge, signed POST intake, zero raw phone/token in core,
-//      staff double-send idempotency, and forward-only statusSink delivery ticks sent -> delivered -> read, late failed ignored)
-//   4. Template dispatch guard: approved=false stays hard 403 (0 Graph API calls); approved=true dispatches utility template
-//      through Graph API even outside 24h window with frozen reply.schema.json validation + double-send idempotency
+//   1. Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC on desk_meta_routes & desk_meta_message_ids
+//   2. Blocker 1 (PII / phone-bearing wamid isolation): strict wamid syntax + containsPhoneOrReversiblePhone
+//      detector (recipient raw, different fictional phone, grouped digits, base64, hex) + mandatory
+//      irreversible keyed-HMAC opaque token (wamid.meta_out_<32hex>) handed to core while raw wamid stays
+//      exclusively in protected desk_meta_message_ids (PUBLIC revoked); malformed/control/null 2xx -> 502
+//      with zero mapping rows.
+//   3. Blocker 2 (end-to-end deadline): timeout covers BOTH headers AND body read; immediate 200 headers
+//      followed by delayed body past timeoutMs aborts cleanly, lands in 'unknown' with provider_message_id
+//      null, writes zero desk_meta_message_ids rows, and performs zero auto-resend.
+//   4. Full WHATSAPP_TRANSPORT=meta HTTP runtime (GET verify challenge, signed POST intake, zero raw/encoded
+//      phone or token across all 8 core tables, double-send idempotency, raw-wamid statusSink translation
+//      for forward-only sent -> delivered -> read & late failed ignored, approved=false 403 vs approved=true
+//      utility template dispatch + delayed-body timeout -> unknown).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -30,11 +36,21 @@ import { ensureDeskTables } from "../../desk/desk-store.ts";
 import { dispatchPendingReplies } from "../../integration/outbound-dispatch.ts";
 import { buildMetaTransportRuntime, parseWhatsAppTransport } from "../../vps-start.ts";
 import {
+  containsPhoneOrReversiblePhone,
   createMetaOutboundSender,
   createMetaTemplateSender,
+  deriveOpaqueMetaProviderMessageId,
+  isOpaqueCoreMetaWamid,
+  isSafeCoreMetaWamid,
   isValidMetaWamid,
 } from "./meta-outbound.ts";
-import { ensureMetaRoutesTable, getMetaWaId, saveMetaWaRoute } from "./meta-store.ts";
+import {
+  ensureMetaRoutesTable,
+  getMetaWaId,
+  getOpaqueMetaProviderMessageId,
+  saveMetaProviderMessageId,
+  saveMetaWaRoute,
+} from "./meta-store.ts";
 import {
   APP_SECRET,
   FIXTURES,
@@ -116,13 +132,23 @@ async function apiReq(
   return { status: res.status, json, cookie: setCookie ? setCookie.split(";")[0] : undefined };
 }
 
+type MockGraphReply = {
+  status: number;
+  rawBody?: string;
+  json?: unknown;
+  /** Delay BEFORE sending response headers. */
+  delayMs?: number;
+  /** Flush response headers immediately, then delay BEFORE sending the response body. */
+  bodyDelayMs?: number;
+};
+
 async function startMockGraphServer(
   handler: (req: {
     url: string;
     method: string;
     auth: string | undefined;
     body: Record<string, unknown>;
-  }) => Promise<{ status: number; rawBody?: string; json?: unknown; delayMs?: number }>,
+  }) => Promise<MockGraphReply>,
 ): Promise<{ baseUrl: string; server: Server; requests: Array<{ url: string; auth: string | undefined; body: Record<string, unknown> }> }> {
   const requests: Array<{ url: string; auth: string | undefined; body: Record<string, unknown> }> = [];
   const server = createServer(async (req, res) => {
@@ -139,11 +165,80 @@ async function startMockGraphServer(
     }
     if (res.writableEnded || res.destroyed) return;
     res.writeHead(reply.status, { "content-type": "application/json" });
+    if (reply.bodyDelayMs) {
+      res.flushHeaders();
+      await new Promise((r) => setTimeout(r, reply.bodyDelayMs));
+      if (res.writableEnded || res.destroyed) return;
+    }
     res.end(reply.rawBody !== undefined ? reply.rawBody : JSON.stringify(reply.json ?? {}));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return { baseUrl, server, requests };
+}
+
+async function seedPendingReply(conversationId: string, workerRef: string, text: string) {
+  assert.ok(db);
+  const evId = randomUUID();
+  const actId = randomUUID();
+  const repId = randomUUID();
+  await db
+    .insertInto("persistence_conversations")
+    .values({
+      conversation_id: conversationId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: workerRef,
+      automation_state: "human",
+      automation_version: 1,
+      last_inbound_at: "2026-12-12T12:00:00.000Z",
+    })
+    .onConflict((oc) => oc.column("conversation_id").doNothing())
+    .execute();
+  await db
+    .insertInto("persistence_events")
+    .values({
+      event_id: evId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: workerRef,
+      conversation_id: conversationId,
+      dedupe_key: `local:${inbox.inbox_id}:seed:${evId}`,
+      envelope: JSON.stringify({ event_id: evId, kind: "staff_reply_trigger" }),
+    })
+    .execute();
+  await db
+    .insertInto("persistence_decisions")
+    .values({
+      action_id: actId,
+      event_id: evId,
+      envelope: JSON.stringify({ action_id: actId, event_id: evId, text }),
+    })
+    .execute();
+  await db
+    .insertInto("persistence_effects")
+    .values({
+      event_id: evId,
+      action_id: actId,
+      kind: "reply",
+      effect_id: repId,
+      idempotency_key: `staff_reply:${repId}`,
+      envelope: JSON.stringify({
+        reply_id: repId,
+        idempotency_key: `staff_reply:${repId}`,
+        conversation_id: conversationId,
+        case_id: `case-${repId.slice(0, 8)}`,
+        kind: "human",
+        faq: null,
+        actor: "staff-joost",
+        state: "pending",
+        provider_message_id: null,
+        history: [{ state: "pending", source: "staff", at: "2026-12-12T12:00:00.000Z" }],
+        created_at: "2026-12-12T12:00:00.000Z",
+      }),
+    })
+    .execute();
+  return { evId, actId, repId };
 }
 
 before(async () => {
@@ -188,7 +283,7 @@ after(async () => {
   }
 });
 
-test("Meta Cloud API: Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC + transport parser", async () => {
+test("Meta Cloud API: Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC on both protected tables + transport parser", async () => {
   assert.ok(db);
   await resetDb();
 
@@ -197,22 +292,26 @@ test("Meta Cloud API: Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC + 
   assert.equal(parseWhatsAppTransport("META"), "meta");
   assert.throws(() => parseWhatsAppTransport("invalid_engine"), /Invalid WHATSAPP_TRANSPORT/);
 
-  // Reversible down -> gone -> up -> exists with PUBLIC revoked
+  // Reversible down -> both protected tables gone -> up -> both recreated with PUBLIC revoked
   await migrateMetaCloudRoutes(db, "down");
-  const afterDown = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.desk_meta_routes') IS NOT NULL AS exists
+  const afterDown = await sql<{ routes_exists: boolean; ids_exists: boolean }>`
+    SELECT
+      to_regclass('public.desk_meta_routes') IS NOT NULL AS routes_exists,
+      to_regclass('public.desk_meta_message_ids') IS NOT NULL AS ids_exists
   `.execute(db);
-  assert.equal(afterDown.rows[0]?.exists, false);
+  assert.deepEqual(afterDown.rows[0], { routes_exists: false, ids_exists: false });
 
   await migrateMetaCloudRoutes(db, "up");
-  const privs = await sql<{ sel: boolean; ins: boolean; upd: boolean; del: boolean }>`
-    SELECT
-      has_table_privilege('public', 'desk_meta_routes', 'SELECT') AS sel,
-      has_table_privilege('public', 'desk_meta_routes', 'INSERT') AS ins,
-      has_table_privilege('public', 'desk_meta_routes', 'UPDATE') AS upd,
-      has_table_privilege('public', 'desk_meta_routes', 'DELETE') AS del
-  `.execute(db);
-  assert.deepEqual(privs.rows[0], { sel: false, ins: false, upd: false, del: false });
+  for (const tbl of ["desk_meta_routes", "desk_meta_message_ids"] as const) {
+    const privs = await sql<{ sel: boolean; ins: boolean; upd: boolean; del: boolean }>`
+      SELECT
+        has_table_privilege('public', ${tbl}, 'SELECT') AS sel,
+        has_table_privilege('public', ${tbl}, 'INSERT') AS ins,
+        has_table_privilege('public', ${tbl}, 'UPDATE') AS upd,
+        has_table_privilege('public', ${tbl}, 'DELETE') AS del
+    `.execute(db);
+    assert.deepEqual(privs.rows[0], { sel: false, ins: false, upd: false, del: false }, `PUBLIC must be revoked on ${tbl}`);
+  }
 
   // Scoped route save + lookup; invalid non-digit wa_id rejected
   await saveMetaWaRoute(db, {
@@ -226,7 +325,6 @@ test("Meta Cloud API: Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC + 
     await getMetaWaId(db, { workerRef: "opaque-worker-ref-1", environment: "local", inboxId: inbox.inbox_id }),
     "31600000111",
   );
-  // Cross-environment lookup returns undefined
   assert.equal(
     await getMetaWaId(db, { workerRef: "opaque-worker-ref-1", environment: "staging", inboxId: inbox.inbox_id }),
     undefined,
@@ -242,14 +340,66 @@ test("Meta Cloud API: Migration 0004 up/down/reapply + REVOKE ALL FROM PUBLIC + 
       }),
     /meta_invalid_wa_id/,
   );
+
+  // Scoped opaque <-> raw provider message ID mapping
+  const rawWamid = "wamid.HBgLMTU1NTAwMDAxMDFWAgARGBI5";
+  const opaqueId = deriveOpaqueMetaProviderMessageId(rawWamid, WORKER_SALT);
+  await saveMetaProviderMessageId(db, {
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    opaqueProviderMessageId: opaqueId,
+    rawProviderMessageId: rawWamid,
+    replyId: randomUUID(),
+    conversationId: "conv-meta-1",
+  });
+  assert.equal(
+    await getOpaqueMetaProviderMessageId(db, {
+      environment: "local",
+      inboxId: inbox.inbox_id,
+      rawProviderMessageId: rawWamid,
+    }),
+    opaqueId,
+  );
+  assert.equal(
+    await getOpaqueMetaProviderMessageId(db, {
+      environment: "staging",
+      inboxId: inbox.inbox_id,
+      rawProviderMessageId: rawWamid,
+    }),
+    undefined,
+  );
 });
 
-test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed (502), non-2xx -> failed, timeout -> unknown", async () => {
+test("Meta Cloud API outbound: Blocker 1 (phone-bearing wamid -> opaque HMAC in core, zero PII) & Blocker 2 (delayed body past deadline -> unknown, zero auto-resend)", async () => {
   assert.ok(db);
   await resetDb();
 
-  // Unit matrix for strict wamid validation
-  assert.equal(isValidMetaWamid("wamid.HBgLMzE2MDAwMDAxMTIVAgARGBI5", "31600000111"), true);
+  // --- BLOCKER 1 UNIT MATRIX: raw, different fictional phone, grouped digits, base64, hex ---
+  const phoneBearingProbes: Array<[string, string]> = [
+    ["recipient raw phone", "wamid.31600000111_raw_phone_leak"],
+    ["different fictional phone", "wamid.31699998888_other_phone"],
+    ["grouped digits hyphens", "wamid.1555-000-0101"],
+    ["grouped digits underscores", "wamid.316_000_00111"],
+    ["grouped digits dots", "wamid.316.000.00111"],
+    ["grouped digits plus", "wamid.1555+000+0101"],
+    ["recipient base64 (Meta shape)", "wamid.HBgLMTU1NTAwMDAxMDFWAgARGBI5"],
+    ["recipient base64 offset", "wamid.a-MTU1NTAwMDAxMDE"],
+    ["recipient hex even", "wamid.3135353530303030313031"],
+    ["recipient hex odd offset", "wamid.f3135353530303030313031"],
+  ];
+  for (const [label, candidate] of phoneBearingProbes) {
+    assert.equal(
+      containsPhoneOrReversiblePhone(candidate, "31600000111"),
+      true,
+      `Expected phone/encoding detector to catch [${label}]: ${candidate}`,
+    );
+    assert.equal(
+      isSafeCoreMetaWamid(candidate, "31600000111"),
+      false,
+      `Expected core safety gate to reject raw [${label}]: ${candidate}`,
+    );
+  }
+  // Structural bad syntax
   for (const bad of [
     "",
     "   ",
@@ -260,15 +410,16 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
     "wamid.abc\ndef",
     "wamid.abc\u007fdef",
     "HBgLMzE2MDAwMDAxMTI=",
-    "wamid.31600000111_raw_phone_leak",
     "wamid.true_31600000111@c.us_01",
+    "wamid.true_31600000111@s.whatsapp.net_01",
     null,
     12345,
   ]) {
-    assert.equal(isValidMetaWamid(bad, "31600000111"), false, `Expected invalid wamid: ${JSON.stringify(bad)}`);
+    assert.equal(isValidMetaWamid(bad), false, `Expected invalid wamid syntax: ${JSON.stringify(bad)}`);
+    assert.equal(isSafeCoreMetaWamid(bad), false);
   }
 
-  let nextMockResponse: { status: number; rawBody?: string; json?: unknown; delayMs?: number } = {
+  let nextMockResponse: MockGraphReply = {
     status: 200,
     json: { messaging_product: "whatsapp", messages: [{ id: "wamid.META_OK_001" }] },
   };
@@ -278,10 +429,12 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
     const sender = createMetaOutboundSender({
       phoneNumberId: PHONE_NUMBER_ID,
       accessToken: SYNTH_ACCESS_TOKEN,
+      providerIdSalt: WORKER_SALT,
       graphApiVersion: "v21.0",
       graphBaseUrl: mockGraph.baseUrl,
       timeoutMs: 80,
       resolveWaId: async () => "31600000111",
+      onProviderMessageId: (mapping) => saveMetaProviderMessageId(db!, mapping),
     });
 
     const baseReq = {
@@ -295,9 +448,12 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
       text: "Synthetic reply body",
     };
 
-    // 1. Valid Graph API 200 response -> accepted with exact wamid
+    // 1. Valid Graph API 200 response -> accepted with opaque keyed-HMAC token (never raw wamid)
+    const expectedOkOpaque = deriveOpaqueMetaProviderMessageId("wamid.META_OK_001", WORKER_SALT);
+    assert.equal(isOpaqueCoreMetaWamid(expectedOkOpaque), true);
+    assert.equal(isSafeCoreMetaWamid(expectedOkOpaque), true);
     const okRes = await sender(baseReq);
-    assert.deepEqual(okRes, { ok: true, provider_message_id: "wamid.META_OK_001" });
+    assert.deepEqual(okRes, { ok: true, provider_message_id: expectedOkOpaque });
     assert.equal(mockGraph.requests[0]?.url, `/v21.0/${PHONE_NUMBER_ID}/messages`);
     assert.equal(mockGraph.requests[0]?.auth, `Bearer ${SYNTH_ACCESS_TOKEN}`);
     assert.deepEqual(mockGraph.requests[0]?.body, {
@@ -308,8 +464,47 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
       text: { preview_url: false, body: "Synthetic reply body" },
     });
 
-    // 2. Malformed / null / array / invalid JSON / control-char / blank / missing wamid 2xx -> ok:false 502 (NEVER throws!)
-    const malformedCases: Array<[string, { status: number; rawBody?: string; json?: unknown }]> = [
+    // 2. BLOCKER 1 LIVE PG PROBES: phone-bearing wamids (different phone, encoded base64/hex, grouped digits)
+    //    must NEVER be stored raw in persistence_effects; core gets ONLY irreversible HMAC token; raw stays ONLY in desk_meta_message_ids.
+    const livePhoneWamids: Array<[string, string, string]> = [
+      ["different fictional phone", "wamid.31699998888_other", "31699998888"],
+      ["recipient base64 encoded", "wamid.HBgLMTU1NTAwMDAxMDFWAgARGBI5", "MTU1NTAwMDAxMDE"],
+      ["recipient hex encoded", "wamid.3135353530303030313031", "3135353530303030313031"],
+      ["grouped digits", "wamid.1555-000-0101", "1555-000-0101"],
+    ];
+    for (const [label, rawWamid, forbiddenSubstr] of livePhoneWamids) {
+      nextMockResponse = { status: 200, json: { messaging_product: "whatsapp", messages: [{ id: rawWamid }] } };
+      const { evId } = await seedPendingReply(`conv-b1-${evSlug(label)}`, `worker-b1-${evSlug(label)}`, `Probe: ${label}`);
+      const disp = await dispatchPendingReplies(db, sender, { now: () => new Date("2026-12-12T12:01:00.000Z") });
+      assert.equal(disp.accepted, 1, label);
+
+      const stored = await db
+        .selectFrom("persistence_effects")
+        .select(["envelope"])
+        .where("event_id", "=", evId)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow();
+      const env = stored.envelope as Record<string, unknown>;
+      const expectedOpaque = deriveOpaqueMetaProviderMessageId(rawWamid, WORKER_SALT);
+      assert.equal(env.state, "accepted", label);
+      assert.equal(env.provider_message_id, expectedOpaque, label);
+      assert.equal(isOpaqueCoreMetaWamid(env.provider_message_id), true, label);
+      assert.equal(JSON.stringify(env).includes(forbiddenSubstr), false, `Core leaked ${label} substring`);
+      assert.equal(JSON.stringify(env).includes(rawWamid), false, `Core stored raw wamid for ${label}`);
+      assert.equal(validateReplyContract(env), true, `${label}: ${JSON.stringify(validateReplyContract.errors)}`);
+
+      // Protected desk_meta_message_ids holds the exact raw -> opaque reverse lookup
+      const mapped = await getOpaqueMetaProviderMessageId(db, {
+        environment: "local",
+        inboxId: inbox.inbox_id,
+        rawProviderMessageId: rawWamid,
+      });
+      assert.equal(mapped, expectedOpaque, `Protected mapping missing for ${label}`);
+    }
+
+    // 3. Malformed / null / array / invalid JSON / control-char / blank / JID / missing wamid 2xx -> ok:false 502 (NEVER throws, ZERO mapping rows!)
+    const mappingCountBeforeMalformed = (await db.selectFrom("desk_meta_message_ids").selectAll().execute()).length;
+    const malformedCases: Array<[string, MockGraphReply]> = [
       ["2xx JSON null", { status: 200, rawBody: "null" }],
       ["2xx JSON array", { status: 200, rawBody: "[]" }],
       ["2xx JSON string", { status: 200, rawBody: '"ok"' }],
@@ -320,22 +515,25 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
       ["2xx control-char id", { status: 200, json: { messages: [{ id: "wamid.\u0007\u001f" }] } }],
       ["2xx whitespace id", { status: 200, json: { messages: [{ id: "wamid.bad id" }] } }],
       ["2xx non-wamid id", { status: 200, json: { messages: [{ id: "3EB0C767D097B7" }] } }],
-      ["2xx phone-bearing id", { status: 200, json: { messages: [{ id: "wamid.31600000111_leak" }] } }],
+      ["2xx jid-bearing id", { status: 200, json: { messages: [{ id: "wamid.true_31600000111@c.us_01" }] } }],
     ];
     for (const [label, resp] of malformedCases) {
       nextMockResponse = resp;
       const r = await sender(baseReq);
       assert.deepEqual(r, { ok: false, error_code: 502 }, label);
     }
+    const mappingCountAfterMalformed = (await db.selectFrom("desk_meta_message_ids").selectAll().execute()).length;
+    assert.equal(mappingCountAfterMalformed, mappingCountBeforeMalformed, "Malformed 2xx responses must write 0 mapping rows");
 
-    // 3. Non-2xx Graph API error returns Meta error code (e.g. 131047 24h window expired)
+    // 4. Non-2xx Graph API error returns Meta error code (e.g. 131047 24h window expired)
     nextMockResponse = { status: 400, json: { error: { code: 131047, message: "Re-engagement message" } } };
     assert.deepEqual(await sender(baseReq), { ok: false, error_code: 131047 });
 
-    // 3b. Defense-in-depth: direct createMetaTemplateSender call refuses approved:false with 403 (0 network calls)
+    // 4b. Defense-in-depth: direct createMetaTemplateSender call refuses approved:false with 403 (0 network calls)
     const directTplSender = createMetaTemplateSender({
       phoneNumberId: PHONE_NUMBER_ID,
       accessToken: SYNTH_ACCESS_TOKEN,
+      providerIdSalt: WORKER_SALT,
       graphApiVersion: "v21.0",
       graphBaseUrl: mockGraph.baseUrl,
       resolveWaId: async () => "31600000111",
@@ -356,8 +554,8 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
     assert.deepEqual(directBlocked, { ok: false, error_code: 403 });
     assert.equal(mockGraph.requests.length, reqCountBefore);
 
-    // 4. Timeout -> throws redacted transport error (zero token or phone leak) -> core marks 'unknown'
-    nextMockResponse = { status: 200, delayMs: 250, json: { messages: [{ id: "wamid.TOO_LATE" }] } };
+    // 5a. Pre-header timeout -> throws redacted transport error -> core marks 'unknown', zero auto-resend
+    nextMockResponse = { status: 200, delayMs: 250, json: { messages: [{ id: "wamid.TOO_LATE_HEADERS" }] } };
     await assert.rejects(
       async () => sender(baseReq),
       (err: unknown) => {
@@ -369,102 +567,88 @@ test("Meta Cloud API outbound: strict wamid validation, malformed 2xx -> failed 
       },
     );
 
-    // Prove timeout lands in 'unknown' via dispatchPendingReplies on real PostgreSQL (no auto-resend)
-    const evId = randomUUID();
-    const actId = randomUUID();
-    const repId = randomUUID();
-    await db
-      .insertInto("persistence_conversations")
-      .values({
-        conversation_id: "conv-timeout-1",
-        environment: "local",
-        inbox_id: inbox.inbox_id,
-        worker_ref: "opaque-worker-timeout",
-        automation_state: "human",
-        automation_version: 1,
-        last_inbound_at: "2026-12-12T12:00:00.000Z",
-      })
-      .execute();
-    await db
-      .insertInto("persistence_events")
-      .values({
-        event_id: evId,
-        environment: "local",
-        inbox_id: inbox.inbox_id,
-        worker_ref: "opaque-worker-timeout",
-        conversation_id: "conv-timeout-1",
-        dedupe_key: `local:${inbox.inbox_id}:timeout:${evId}`,
-        envelope: JSON.stringify({ event_id: evId, kind: "staff_reply_trigger" }),
-      })
-      .execute();
-    await db
-      .insertInto("persistence_decisions")
-      .values({
-        action_id: actId,
-        event_id: evId,
-        envelope: JSON.stringify({ action_id: actId, event_id: evId, text: "Checking now" }),
-      })
-      .execute();
-    await db
-      .insertInto("persistence_effects")
-      .values({
-        event_id: evId,
-        action_id: actId,
-        kind: "reply",
-        effect_id: repId,
-        idempotency_key: `staff_reply:${repId}`,
-        envelope: JSON.stringify({
-          reply_id: repId,
-          idempotency_key: `staff_reply:${repId}`,
-          conversation_id: "conv-timeout-1",
-          case_id: "case-timeout-1",
-          kind: "human",
-          faq: null,
-          actor: "staff-joost",
-          state: "pending",
-          provider_message_id: null,
-          history: [{ state: "pending", source: "staff", at: "2026-12-12T12:00:00.000Z" }],
-          created_at: "2026-12-12T12:00:00.000Z",
-        }),
-      })
-      .execute();
+    // 5b. BLOCKER 2 PROBE: HTTP 200 headers flushed IMMEDIATELY (t=0), response body delayed 250ms (> timeoutMs=80)!
+    //     Must abort across body read, throw redacted transport error, land in 'unknown' with provider_message_id=null,
+    //     write ZERO desk_meta_message_ids rows, and perform ZERO auto-resend on subsequent dispatch!
+    const mappingCountBeforeDelayedBody = (await db.selectFrom("desk_meta_message_ids").selectAll().execute()).length;
+    nextMockResponse = {
+      status: 200,
+      bodyDelayMs: 250,
+      json: { messaging_product: "whatsapp", messages: [{ id: "wamid.DELAYED_BODY_MUST_ABORT" }] },
+    };
+    const { evId: delayedEvId } = await seedPendingReply("conv-timeout-body-1", "opaque-worker-timeout-body", "Delayed body probe");
 
-    const report = await dispatchPendingReplies(db, sender, {
-      now: () => new Date("2026-12-12T12:01:00.000Z"),
+    const delayedReport = await dispatchPendingReplies(db, sender, {
+      now: () => new Date("2026-12-12T12:02:00.000Z"),
     });
-    assert.equal(report.unknown, 1);
-    const stored = await db
+    assert.equal(delayedReport.unknown, 1, "Delayed body past deadline must land in unknown");
+    assert.equal(delayedReport.accepted, 0, "Delayed body past deadline must NEVER be accepted");
+
+    const delayedStored = await db
       .selectFrom("persistence_effects")
       .select(["envelope"])
-      .where("event_id", "=", evId)
+      .where("event_id", "=", delayedEvId)
       .where("kind", "=", "reply")
       .executeTakeFirstOrThrow();
-    const env = stored.envelope as Record<string, unknown>;
-    assert.equal(env.state, "unknown");
-    assert.equal(env.provider_message_id, null);
-    assert.equal(validateReplyContract(env), true, `Reply envelope violated frozen schema: ${JSON.stringify(validateReplyContract.errors)}`);
+    const delayedEnv = delayedStored.envelope as Record<string, unknown>;
+    assert.equal(delayedEnv.state, "unknown");
+    assert.equal(delayedEnv.provider_message_id, null);
+    assert.equal(validateReplyContract(delayedEnv), true, `Delayed-body envelope violated frozen schema: ${JSON.stringify(validateReplyContract.errors)}`);
+
+    // Wait past the server's 250ms body delay to prove no late write or mapping row ever materializes
+    await new Promise((r) => setTimeout(r, 300));
+    const mappingCountAfterDelayedBody = (await db.selectFrom("desk_meta_message_ids").selectAll().execute()).length;
+    assert.equal(mappingCountAfterDelayedBody, mappingCountBeforeDelayedBody, "Aborted delayed body must write 0 mapping rows");
+
+    // Second dispatch run MUST perform ZERO auto-resend for the 'unknown' reply!
+    const graphReqsBeforeSecondDispatch = mockGraph.requests.length;
+    const secondRun = await dispatchPendingReplies(db, sender, {
+      now: () => new Date("2026-12-12T12:03:00.000Z"),
+    });
+    assert.equal(secondRun.attempted, 0, "Unknown reply must NEVER be auto-resent");
+    assert.equal(mockGraph.requests.length, graphReqsBeforeSecondDispatch, "Zero outbound HTTP calls on unknown reply");
   } finally {
     await new Promise<void>((r) => mockGraph.server.close(() => r()));
   }
 });
 
-test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolation, double-send idempotency, forward-only status ticks, and template guard", async () => {
+function evSlug(label: string): string {
+  return label.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+}
+
+test("Meta Cloud API full E2E runtime: webhook verify, signed intake, opaque HMAC + zero PII in all 8 core tables, double-send idempotency, raw-wamid statusSink translation, and template guard + delayed-body timeout", async () => {
   assert.ok(db);
   await resetDb();
 
   let currentNow = new Date("2026-12-12T12:00:00.000Z");
-  let wamidCounter = 0;
+  const RAW_ACK_WAMID = "wamid.31699998888_ack_other"; // different fictional phone
+  const RAW_STAFF_WAMID = "wamid.HBgLMTU1NTAwMDAxMDFWAgARGBI5"; // real Meta shape: base64 of recipient 15550000101
+  const RAW_TPL_WAMID = "wamid.1555-000-0101_tpl"; // grouped digits
+  let textCount = 0;
+  let tplCount = 0;
+  let delayNextTemplateBody = false;
+
   const mockGraph = await startMockGraphServer(async (req) => {
-    wamidCounter += 1;
     if (req.body.type === "template") {
+      tplCount += 1;
+      if (delayNextTemplateBody) {
+        delayNextTemplateBody = false;
+        return {
+          status: 200,
+          bodyDelayMs: 250,
+          json: { messaging_product: "whatsapp", messages: [{ id: "wamid.TPL_DELAYED_BODY_ABORT" }] },
+        };
+      }
       return {
         status: 200,
-        json: { messaging_product: "whatsapp", messages: [{ id: `wamid.META_TPL_${wamidCounter}` }] },
+        json: { messaging_product: "whatsapp", messages: [{ id: RAW_TPL_WAMID }] },
       };
     }
+    textCount += 1;
+    const rawId = textCount === 1 ? RAW_ACK_WAMID : RAW_STAFF_WAMID;
     return {
       status: 200,
-      json: { messaging_product: "whatsapp", messages: [{ id: `wamid.META_TXT_${wamidCounter}` }] },
+      json: { messaging_product: "whatsapp", messages: [{ id: rawId }] },
     };
   });
 
@@ -481,6 +665,7 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
     workerRefSalt: WORKER_SALT,
     graphApiVersion: "v21.0",
     graphBaseUrl: mockGraph.baseUrl,
+    timeoutMs: 80,
     webhookPath: "/webhooks/whatsapp",
     now: () => currentNow,
   });
@@ -513,20 +698,18 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
     assert.equal(badPost.status, 401);
     assert.equal((await db.selectFrom("desk_meta_routes").selectAll().execute()).length, 0);
 
-    // 3. Signed Meta POST -> 200, creates restricted payroll case + protected desk_meta_routes row
+    // 3. Signed Meta POST -> 200, creates restricted payroll case + protected desk_meta_routes row + ack with opaque HMAC ID
     const okPost = await fetch(`${hookUrl}/webhooks/whatsapp`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-hub-signature-256": sign(rawBody) },
       body: rawBody,
     });
     assert.equal(okPost.status, 200);
-    // Allow background ack dispatch to settle
     await new Promise((r) => setTimeout(r, 80));
 
     const [payrollCase] = await db.selectFrom("persistence_cases").selectAll().execute();
     assert.ok(payrollCase && payrollCase.queue === "payroll");
 
-    // Protected route holds wa_id "15550000101" scoped to opaque worker_ref
     const routeWaId = await getMetaWaId(db, {
       workerRef: payrollCase.worker_ref,
       environment: "local",
@@ -561,15 +744,18 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
     assert.equal(r2.status, 200);
     const rep1 = r1.json.reply as { reply_id: string; state: string; provider_message_id: string; deduplicated: boolean };
     const rep2 = r2.json.reply as { reply_id: string; state: string; provider_message_id: string; deduplicated: boolean };
+    const expectedStaffOpaque = deriveOpaqueMetaProviderMessageId(RAW_STAFF_WAMID, WORKER_SALT);
     assert.equal(rep1.reply_id, rep2.reply_id);
     assert.equal(rep1.state, "accepted");
-    assert.ok(rep1.provider_message_id.startsWith("wamid.META_TXT_"));
+    assert.equal(rep1.provider_message_id, expectedStaffOpaque, "Staff reply must store opaque HMAC token, never raw base64 wamid");
+    assert.equal(isOpaqueCoreMetaWamid(rep1.provider_message_id), true);
     assert.equal(rep1.deduplicated, false);
     assert.equal(rep2.deduplicated, true);
     assert.equal(mockGraph.requests.length - callsBeforeStaffReply, 1, "Double-send must call Graph API only once");
 
-    // 5. Forward-only statusSink delivery ticks via signed Meta status webhooks (sent -> delivered -> read; late failed ignored)
-    const postStatus = async (status: string, tsSec: string, errorCode?: number) => {
+    // 5. Forward-only statusSink delivery ticks via signed Meta status webhooks carrying the RAW base64 wamid!
+    //    Proves statusSink resolves raw -> opaque via protected desk_meta_message_ids and advances sent -> delivered -> read (late failed ignored).
+    const postStatus = async (rawProviderId: string, status: string, tsSec: string, errorCode?: number) => {
       const payload = {
         object: "whatsapp_business_account",
         entry: [
@@ -583,7 +769,7 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
                   metadata: { display_phone_number: "15550000999", phone_number_id: PHONE_NUMBER_ID },
                   statuses: [
                     {
-                      id: rep1.provider_message_id,
+                      id: rawProviderId,
                       status,
                       timestamp: tsSec,
                       recipient_id: "15550000101",
@@ -615,16 +801,17 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
       return row.envelope as Record<string, unknown>;
     };
 
-    await postStatus("sent", "1765540900");
+    await postStatus(RAW_STAFF_WAMID, "sent", "1765540900");
     assert.equal((await getOutboxState(rep1.reply_id)).state, "sent");
-    await postStatus("delivered", "1765540920");
+    await postStatus(RAW_STAFF_WAMID, "delivered", "1765540920");
     assert.equal((await getOutboxState(rep1.reply_id)).state, "delivered");
-    await postStatus("read", "1765540940");
+    await postStatus(RAW_STAFF_WAMID, "read", "1765540940");
     assert.equal((await getOutboxState(rep1.reply_id)).state, "read");
     // Late 'failed' MUST NEVER downgrade 'read'
-    await postStatus("failed", "1765540960", 131026);
+    await postStatus(RAW_STAFF_WAMID, "failed", "1765540960", 131026);
     const finalStaffEnv = await getOutboxState(rep1.reply_id);
     assert.equal(finalStaffEnv.state, "read");
+    assert.equal(finalStaffEnv.provider_message_id, expectedStaffOpaque);
     assert.equal(validateReplyContract(finalStaffEnv), true);
 
     // 6. Template guard: approved=false stays hard 403 (0 Graph API calls)
@@ -639,7 +826,7 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
     assert.equal(unapprovedRes.json.error, "template_unapproved");
     assert.equal(mockGraph.requests.length, callsBeforeUnapproved, "Unapproved template must never call Graph API");
 
-    // 7. Approve tpl_followup_en -> dispatches via Graph API even outside 24h window + frozen schema valid + idempotent!
+    // 7. Approve tpl_followup_en -> dispatches via Graph API even outside 24h window + opaque HMAC ID + frozen schema valid + idempotent!
     await db
       .updateTable("whatsapp_templates")
       .set({ approved: true, approved_by: "luke" })
@@ -657,9 +844,11 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
       cookie: joost,
       body: { template_id: "tpl_followup_en", idempotency_key: tplIdemKey },
     });
+    const expectedTplOpaque = deriveOpaqueMetaProviderMessageId(RAW_TPL_WAMID, WORKER_SALT);
     assert.equal(tpl1.status, 200);
     assert.equal(tpl2.status, 200);
     assert.equal(tpl1.json.state, "accepted");
+    assert.equal(tpl1.json.provider_message_id, expectedTplOpaque);
     assert.equal(tpl1.json.reply_id, tpl2.json.reply_id);
     assert.equal(tpl1.json.deduplicated, false);
     assert.equal(tpl2.json.deduplicated, true);
@@ -675,13 +864,44 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
     const tplOutboxEnv = await getOutboxState(String(tpl1.json.reply_id));
     assert.equal(tplOutboxEnv.kind, "follow_up");
     assert.equal(tplOutboxEnv.state, "accepted");
+    assert.equal(tplOutboxEnv.provider_message_id, expectedTplOpaque);
     assert.equal(
       validateReplyContract(tplOutboxEnv),
       true,
       `Template reply envelope violated frozen schema: ${JSON.stringify(validateReplyContract.errors)}`,
     );
 
-    // 8. PII & Secret Isolation Proof: raw phone "15550000101" and access token MUST NEVER appear in any core table!
+    // 7b. Delayed-body timeout on approved template -> state 'unknown', provider_message_id null, 0 extra mapping rows
+    const mappingsBeforeDelayedTpl = (await db.selectFrom("desk_meta_message_ids").selectAll().execute()).length;
+    delayNextTemplateBody = true;
+    const delayedTpl = await apiReq(deskUrl, `/api/cases/${payrollCase.case_id}/template-replies`, {
+      method: "POST",
+      cookie: joost,
+      body: { template_id: "tpl_followup_en", idempotency_key: `tpl-delayed-${randomUUID()}` },
+    });
+    assert.equal(delayedTpl.status, 200);
+    assert.equal(delayedTpl.json.state, "unknown");
+    assert.equal(delayedTpl.json.provider_message_id, null);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(
+      (await db.selectFrom("desk_meta_message_ids").selectAll().execute()).length,
+      mappingsBeforeDelayedTpl,
+      "Delayed-body aborted template must write 0 mapping rows",
+    );
+
+    // 8. FULL PII & SECRET ISOLATION PROOF across ALL 8 core tables:
+    //    Zero raw recipient phone, zero different fictional phone, zero grouped digits, zero base64/hex phone, zero access token!
+    const forbiddenCoreStrings = [
+      "15550000101",
+      "31699998888",
+      "1555-000-0101",
+      "MTU1NTAwMDAxMDE",
+      "3135353530303030313031",
+      RAW_ACK_WAMID,
+      RAW_STAFF_WAMID,
+      RAW_TPL_WAMID,
+      SYNTH_ACCESS_TOKEN,
+    ];
     const coreTables = [
       "persistence_events",
       "persistence_conversations",
@@ -697,10 +917,16 @@ test("Meta Cloud API full E2E runtime: webhook verify, signed intake, PII isolat
         SELECT row_to_json(t)::text AS row_text FROM ${sql.table(table)} t
       `.execute(db);
       for (const r of dump.rows) {
-        assert.equal(r.row_text.includes("15550000101"), false, `Raw phone leaked in ${table}`);
-        assert.equal(r.row_text.includes(SYNTH_ACCESS_TOKEN), false, `Access token leaked in ${table}`);
+        for (const forbidden of forbiddenCoreStrings) {
+          assert.equal(
+            r.row_text.includes(forbidden),
+            false,
+            `Forbidden PII/raw-wamid/token [${forbidden}] leaked in core table ${table}`,
+          );
+        }
       }
     }
+    assert.equal(tplCount, 2);
   } finally {
     await new Promise<void>((r) => deskServer.close(() => r()));
     await new Promise<void>((r) => webhookServer.close(() => r()));

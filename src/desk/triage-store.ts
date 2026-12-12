@@ -30,7 +30,7 @@ import {
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
 import { containsSensitiveIdentifier } from "../core/routing/route.ts";
-import { isValidMetaWamid, type MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
+import { isSafeCoreMetaWamid, type MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 
 export const CONTROLLED_TAGS: readonly string[] = [
   "urgent_callback",
@@ -1270,7 +1270,7 @@ export async function sendTemplateReplyGuarded(
   if (sendOutcome === null) {
     finalState = "unknown";
     historySource = "core";
-  } else if (sendOutcome.ok && isValidMetaWamid(sendOutcome.provider_message_id)) {
+  } else if (sendOutcome.ok && isSafeCoreMetaWamid(sendOutcome.provider_message_id)) {
     finalState = "accepted";
     providerMessageId = sendOutcome.provider_message_id;
     historySource = "provider_response";
