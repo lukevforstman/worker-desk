@@ -85,6 +85,16 @@ const ajv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(ajv);
 const validateFaqCardSchema = ajv.compile(faqCardSchema);
 
+const MONTH_NAMES =
+  "(?:january|januari|jan\\.?|february|februari|feb\\.?|march|maart|mar\\.?|mrt\\.?|april|apr\\.?|may|mei|june|juni|jun\\.?|july|juli|jul\\.?|august|augustus|aug\\.?|september|sept\\.?|sep\\.?|october|oktober|oct\\.?|okt\\.?|november|nov\\.?|december|dec\\.?)";
+
+const SPELLED_MONTH_DOB_RE = new RegExp(
+  `\\b(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?[\\s,./-]+${MONTH_NAMES}[\\s,./-]+(?:19|20)\\d{2}\\b` +
+    `|\\b${MONTH_NAMES}[\\s,./-]+(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?[\\s,./-]+(?:19|20)\\d{2}\\b` +
+    `|\\b(?:19|20)\\d{2}[\\s,./-]+${MONTH_NAMES}[\\s,./-]+(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\b`,
+  "i",
+);
+
 const GDPR_RULES: ReadonlyArray<{ kind: string; pattern: RegExp; reason: string }> = [
   { kind: "bsn", pattern: /\b(bsn|burgerservicenummer)\b/i, reason: "BSN reference is forbidden" },
   { kind: "bsn", pattern: /(?<!\d)(?:\d[-.\s]?){9}(?!\d)/, reason: "BSN-like 9-digit number is forbidden" },
@@ -95,6 +105,11 @@ const GDPR_RULES: ReadonlyArray<{ kind: string; pattern: RegExp; reason: string 
     kind: "dob",
     pattern: /\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}\b/,
     reason: "Date of birth pattern (1900-2099) is forbidden",
+  },
+  {
+    kind: "dob",
+    pattern: SPELLED_MONTH_DOB_RE,
+    reason: "Spelled-out month birth date (EN/NL, 1900-2099) is forbidden",
   },
   { kind: "exact_address", pattern: /\b[1-9]\d{3}\s?[A-Z]{2}\b/, reason: "Exact postal code/address is forbidden" },
   {
@@ -142,14 +157,38 @@ const SICK_NATURE_CAUSE_RULE =
 // policy_owner / approved_by must be a role/name, never a number-shaped value.
 const OWNER_NUMBER_SHAPED_RULE = /^[\d\s._+-]+$|(?:\d[\s._-]?){6,}/;
 
+// Build complete Unicode General_Category=Decimal_Number (Nd) -> ASCII 0-9 lookup table
+// covering all 76 Unicode decimal digit scripts (Arabic-Indic, Extended Arabic-Indic,
+// Devanagari, Bengali, Thai, Lao, Fullwidth, Mathematical, etc.).
+function buildUnicodeNdDigitMap(): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const isNd = /^\p{Nd}$/u;
+  let offset = 0;
+  for (let cp = 0; cp <= 0x1ffff; cp += 1) {
+    const ch = String.fromCodePoint(cp);
+    if (isNd.test(ch)) {
+      map.set(ch, String(offset));
+      offset = (offset + 1) % 10;
+    } else if (offset !== 0) {
+      offset = 0;
+    }
+  }
+  return map;
+}
+
+const UNICODE_ND_DIGIT_MAP = buildUnicodeNdDigitMap();
+const UNICODE_ND_RE = /\p{Nd}/gu;
+
 /**
- * Normalises full-width digits/letters/punctuation (Unicode NFKC), Unicode dashes,
- * and all line breaks / tabs / Unicode spaces into a single ASCII space BEFORE
- * any GDPR identifier, address, diagnosis, or multiline document rule executes.
+ * Normalises Unicode NFKC (full-width digits/letters/punctuation), EVERY Unicode Nd decimal
+ * digit (Arabic-Indic, Extended Arabic-Indic, Devanagari, Bengali, Thai, Lao, etc.) to ASCII 0-9,
+ * Unicode dashes to '-', and all line breaks / tabs / Unicode spaces to a single ASCII space
+ * BEFORE any GDPR identifier, address, diagnosis, or multiline document rule executes.
  */
 export function normalizeForGdpr(raw: string): string {
   return raw
     .normalize("NFKC")
+    .replace(UNICODE_ND_RE, (ch) => UNICODE_ND_DIGIT_MAP.get(ch) ?? ch)
     .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
     .trim();

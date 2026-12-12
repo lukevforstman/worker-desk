@@ -961,3 +961,170 @@ test("Codex Round 2 Blocker 4: import batch with DOB-shaped source_ref rejects w
   assert.equal(listed.cards.some((c) => c.card_id === "FAQ-VALID-COMPANION"), false);
   assert.equal(listed.cards.some((c) => c.card_id === "FAQ-BAD-SOURCEREF"), false);
 });
+
+function toScriptDigits(asciiDigits: string, zeroCodePoint: number): string {
+  return [...asciiDigits]
+    .map((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x30 && code <= 0x39 ? String.fromCodePoint(zeroCodePoint + (code - 0x30)) : ch;
+    })
+    .join("");
+}
+
+test("Codex Round 3 Blocker 1: Arabic-Indic, Extended Arabic-Indic, Devanagari, and Thai BSN-shaped digits rejected 400 with zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const beforeCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  const invalidDigits = "9".repeat(8) + "1";
+  const scriptSamples: Array<[string, string]> = [
+    ["Arabic-Indic U+0660", toScriptDigits(invalidDigits, 0x0660)],
+    ["Extended Arabic-Indic U+06F0", toScriptDigits(invalidDigits, 0x06f0)],
+    ["Devanagari U+0966", toScriptDigits(invalidDigits, 0x0966)],
+    ["Thai U+0E50", toScriptDigits(invalidDigits, 0x0e50)],
+  ];
+
+  for (const [label, encodedDigits] of scriptSamples) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: `[SYNTHETIC] Reply with ${encodedDigits} to payroll.`,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+      `Expected 400 gdpr_violation in text for [${label}]`,
+    );
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          policy_owner: encodedDigits,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+      `Expected 400 gdpr_violation in policy_owner for [${label}]`,
+    );
+  }
+
+  // Also prove Arabic-Indic digits in source_ref reject import batch cleanly with zero writes
+  await assert.rejects(
+    async () =>
+      importFaqCardsJson(db!, {
+        environment: "local",
+        actor: "staff-joost",
+        rawJson: JSON.stringify([
+          {
+            card_id: "FAQ-ND-IMPORT",
+            sup_id: "SUP-01",
+            intent: "portal_help",
+            version: 1,
+            locale: "en",
+            status: "draft",
+            environment: "local",
+            text: "[SYNTHETIC] Portal login guidance.",
+            aliases: ["portal help"],
+            policy_owner: "SYNTH-OWNER-OPS",
+            approved_by: null,
+            source_ref: `notion:03#${toScriptDigits(invalidDigits, 0x0660)}`,
+            effective_from: "2026-12-08",
+            review_by: "2027-03-08",
+            fallback_queue: "operations",
+            synthetic: true,
+          },
+        ]),
+      }),
+    (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+  );
+
+  const listed = await listFaqCards(db, "local");
+  const afterCard = listed.cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+  assert.equal(afterCard.policy_owner, beforeCard.policy_owner);
+  assert.equal(listed.total_count, 4);
+});
+
+test("Codex Round 3 Blocker 2: spelled-out month birth dates in EN and NL rejected 400 with zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const beforeCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  const day = String(10 + 2);
+  const year = String(2000 + 5);
+  const oldYear = String(1900 + 88);
+  const arabicDay = toScriptDigits(day, 0x0660);
+  const arabicYear = toScriptDigits(year, 0x0660);
+
+  const spelledMonthSamples: Array<[string, string]> = [
+    ["EN Day Month Year", `[SYNTHETIC] Verify ${day} January ${year} in profile.`],
+    ["EN Month Day, Year", `[SYNTHETIC] Verify January ${day}, ${year} in profile.`],
+    ["EN abbreviated month + born", `[SYNTHETIC] Worker born ${day} Jan ${oldYear}.`],
+    ["EN born on Month Day, Year", `[SYNTHETIC] Worker born on October ${day}, ${year}.`],
+    ["NL Day Month Year", `[SYNTHETIC] Controleer ${day} januari ${year} in het portaal.`],
+    ["NL abbreviated mrt", `[SYNTHETIC] Bevestig ${day} mrt ${year} voor toegang.`],
+    ["NL abbreviated okt + geboren op", `[SYNTHETIC] Medewerker geboren op ${day} okt ${oldYear}.`],
+    ["Arabic-Indic digits + NL month", `[SYNTHETIC] Datum ${arabicDay} januari ${arabicYear}.`],
+  ];
+
+  for (const [label, sample] of spelledMonthSamples) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+      `Expected 400 gdpr_violation for [${label}]`,
+    );
+  }
+
+  // Also reject spelled-out month DOB in imported source_ref with zero writes
+  await assert.rejects(
+    async () =>
+      importFaqCardsJson(db!, {
+        environment: "local",
+        actor: "staff-joost",
+        rawJson: JSON.stringify([
+          {
+            card_id: "FAQ-MONTH-DOB-IMPORT",
+            sup_id: "SUP-01",
+            intent: "portal_help",
+            version: 1,
+            locale: "en",
+            status: "draft",
+            environment: "local",
+            text: "[SYNTHETIC] Portal login guidance.",
+            aliases: ["portal help"],
+            policy_owner: "SYNTH-OWNER-OPS",
+            approved_by: null,
+            source_ref: `notion:03#${day} januari ${year}`,
+            effective_from: "2026-12-08",
+            review_by: "2027-03-08",
+            fallback_queue: "operations",
+            synthetic: true,
+          },
+        ]),
+      }),
+    (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+  );
+
+  const listed = await listFaqCards(db, "local");
+  const afterCard = listed.cards.find((c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv")!;
+  assert.equal(afterCard.text, beforeCard.text);
+  assert.equal(afterCard.version, beforeCard.version);
+  assert.equal(listed.total_count, 4);
+});

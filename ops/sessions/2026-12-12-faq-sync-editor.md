@@ -1,12 +1,12 @@
 # Session Receipt — Approved FAQ Sync / Editor + Migration 0005
 
-- **Ticket / agent / time (with timezone):** Approved FAQ sync / editor (`feat/faq-sync-editor`) / Antigravity (Builder) / 2026-12-12 21:39 CET
+- **Ticket / agent / time (with timezone):** Approved FAQ sync / editor (`feat/faq-sync-editor`) / Antigravity (Builder) / 2026-12-12 21:57 CET
 - **Repository + branch + full base and tested HEAD SHAs + dirty?:**
   - Repository: `lukevforstman/worker-desk`
   - Branch: `feat/faq-sync-editor`
   - Base `main`: `734e297349ba37b05cac5f299e36af1e9b8e84b9`
-  - Prior heads (Codex ENG-04 FAIL): `6fad93879ea013d3f01b1e11a164d1d84cdfb5dc` (Round 1), `8c8aeff7f71733b4d70719eaba5f2065b95357d0` (Round 2)
-  - Current Round 2 fix commit: pushed on `feat/faq-sync-editor` (Draft PR #30, clean working tree)
+  - Prior heads (Codex ENG-04 FAIL): `6fad93879ea013d3f01b1e11a164d1d84cdfb5dc` (R1), `8c8aeff7f71733b4d70719eaba5f2065b95357d0` (R2), `230f7bdefad4e09278f7f45563e8107c76c1a570` (R3)
+  - Current Round 3 fix commit: pushed on `feat/faq-sync-editor` (Draft PR #30, clean working tree)
   - PR: Draft PR #30 (`https://github.com/lukevforstman/worker-desk/pull/30`) — NOT merged, NOT deployed
 - **Approved scope:**
   - Single-table reversible PostgreSQL store (`migrations/0005_faq_cards.{up,down}.sql`) seeded verbatim from `fixtures/faq-cards.json` (4 synthetic cards, `synthetic = true`, including the seeded `housing_checkin_time / en` A/B conflict).
@@ -31,17 +31,21 @@
   - `desk/desk.js`
   - `desk/desk.css`
   - `ops/sessions/2026-12-12-faq-sync-editor.md`
-- **Commands run + real results (VERIFIED — Round 2 Post-Fix Run):**
-  - Prohibited literal scan (`src/core/cases/faq-store.integration.test.ts`): **PASS** (`NINE_DIGIT_LITERALS=0`, `REAL_FORMAT_IBAN_LITERALS=0`, zero real calendar DOBs)
+- **Commands run + real results (VERIFIED — Round 3 Post-Fix Run):**
+  - Prohibited literal scan (`src/core/cases/faq-store.integration.test.ts`): **PASS** (`NINE_DIGIT_LITERALS=0`, `REAL_FORMAT_IBAN_LITERALS=0`, `SPELLED_DOB_LITERALS=0`)
   - `npm run check` (`tsc --noEmit`): **PASS** (0 errors)
   - `git diff --check`: **PASS** (0 issues)
   - Forbidden-paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FORBIDDEN_CHANGED_COUNT=0`)
   - `npm test`: **PASS** — `21/21` pass, `0` fail, `0` skipped
   - `npm run test:baseline`: **PASS** — `15/15` pass, `0` fail, `0` skipped
-  - `node --test src/core/cases/faq-store.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `15/15` pass, `0` fail, `0` skipped (4 core tests covering a–h + 7 Round 1 Codex probes + 4 Round 2 Codex blocker probes)
-  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `170/170` pass, `0` fail, `0` skipped
-  - Combined total: **206/206 PASS, 0 fail, 0 skipped**
+  - `node --test src/core/cases/faq-store.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `17/17` pass, `0` fail, `0` skipped (4 core tests covering a–h + 7 R1 probes + 4 R2 probes + 2 R3 probes)
+  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `172/172` pass, `0` fail, `0` skipped
+  - Combined total: **208/208 PASS, 0 fail, 0 skipped**
   - Visual browser check on `http://127.0.0.1:8792/#faqs` (1440x900, disposable PostgreSQL): **VERIFIED** — all 4 seeded cards visible, `1/4 servable`, red conflict banner flags `housing_checkin_time (en): FAQ-HOUSING-CHECKIN-A vs FAQ-HOUSING-CHECKIN-B`, zero JS console errors.
+- **Codex ENG-04 Round 3 Blockers Fixed (PR #30 follow-up commit 3):**
+  - **Blocker 1 (`src/core/cases/faq-store.ts`):** Extended `normalizeForGdpr()` with a complete Unicode `General_Category=Decimal_Number` (`\p{Nd}`) -> ASCII `0-9` map covering all 76 Unicode decimal-digit scripts (760 digits: Arabic-Indic `٠-٩`, Extended Arabic-Indic `۰-۹`, Devanagari `०-९`, Bengali, Thai, Lao, Fullwidth, Mathematical, etc.) before all GDPR & owner checks on all 7 validated fields (`text`, `aliases`, `policy_owner`, `approved_by`, `intent`, `card_id`, `source_ref`) on save and import.
+  - **Blocker 2 (`src/core/cases/faq-store.ts`):** Added `SPELLED_MONTH_DOB_RE` rejecting spelled-out month birth dates (EN + NL full & abbreviated months: `january/januari/jan` through `december/dec`, including `mrt`, `mei`, `okt`) across Day-Month-Year, Month-Day-Year, and Year-Month-Day orders for 1900–2099 after NFKC + Nd + whitespace normalisation on save and import.
+  - **Tests (`src/core/cases/faq-store.integration.test.ts`):** Added `Codex Round 3 Blocker 1` (Arabic-Indic, Extended Arabic-Indic, Devanagari, Thai digits) and `Codex Round 3 Blocker 2` (EN + NL spelled-out months + Arabic-Indic month date + `source_ref` import), constructed at runtime with zero real-format literals.
 - **Codex ENG-04 Round 2 Blockers Fixed (PR #30 follow-up commit 2):**
   - **Blocker 1 (`src/desk/desk-server.ts`, `src/core/cases/faq-store.ts`):** `PUT /api/faqs/:cardId/:locale` and `updateFaqCard` now validate supplied `intent`, `card_id`, and `source_ref` (plus wrong-type field checks) against both GDPR and frozen schema rules BEFORE any DB write — never silently dropping invalid/BSN-shaped `intent` or `card_id`.
   - **Blocker 2 (`src/core/cases/faq-store.ts`):** Added `normalizeForGdpr` performing Unicode NFKC normalisation (full-width digits `０-９` -> `0-9`, full-width letters `Ａ-Ｚ`/`ａ-ｚ` -> ASCII, full-width spaces/dashes) before every GDPR & number-shaped-owner check across all fields (`text`, `aliases`, `policy_owner`, `approved_by`, `intent`, `card_id`, `source_ref`) on save and import.
