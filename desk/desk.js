@@ -6,7 +6,10 @@
       username: "Username", password: "Password", loginBtn: "Log in",
       loginNotice: "Stage 1 simple login (username = password). Final invite-only + MFA + recovery (A8e–f) comes later.",
       searchCmd: "Search or run a command", logout: "Log out", dutyOn: "On duty", dutyOff: "Off duty",
-      modeTriage: "Triage", modeTaskDesk: "Task Desk",
+      modeTriage: "Triage", modeTaskDesk: "Task Desk", modeFaqs: "FAQs",
+      faqTitle: "Approved FAQ Editor", faqSearchPlaceholder: "Search card_id, intent, locale, status, text...",
+      faqImportBtn: "Import JSON", faqSaveBtn: "Save FAQ", faqHistory: "Version history (old versions preserved)",
+      faqNoCard: "Select an FAQ card from the list to inspect or edit.",
       triageViews: "Triage views", queues: "Queues",
       unassigned: "Unassigned", mine_due_today: "Mine due today", overdue: "Overdue", urgent: "Urgent",
       sick_today: "Sick today", pickup: "Pickup", pay: "Pay", waiting: "Waiting",
@@ -36,7 +39,10 @@
       username: "Gebruikersnaam", password: "Wachtwoord", loginBtn: "Inloggen",
       loginNotice: "Fase 1 eenvoudige login (gebruikersnaam = wachtwoord). Definitieve uitnodiging + MFA + herstel (A8e–f) volgt later.",
       searchCmd: "Zoek of voer een opdracht uit", logout: "Uitloggen", dutyOn: "Dienst aan", dutyOff: "Dienst uit",
-      modeTriage: "Triage", modeTaskDesk: "Takenlijst",
+      modeTriage: "Triage", modeTaskDesk: "Takenlijst", modeFaqs: "FAQs",
+      faqTitle: "Goedgekeurde FAQ-editor", faqSearchPlaceholder: "Zoek op card_id, intent, taal, status, tekst...",
+      faqImportBtn: "JSON importeren", faqSaveBtn: "FAQ opslaan", faqHistory: "Versiegeschiedenis (oude versies bewaard)",
+      faqNoCard: "Kies een FAQ-kaart uit de lijst om te bekijken of te bewerken.",
       triageViews: "Triage-overzichten", queues: "Wachtrijen",
       unassigned: "Niet toegewezen", mine_due_today: "Mijn vandaag", overdue: "Verlopen", urgent: "Urgent",
       sick_today: "Ziek vandaag", pickup: "Vervoer / Pickup", pay: "Salaris", waiting: "Wachtend",
@@ -84,11 +90,18 @@
     staff: null,
     data: null,
     detail: null,
-    mode: "triage", // "triage" | "task_desk"
+    mode: window.location.pathname === "/faqs" || window.location.hash === "#faqs" ? "faqs" : "triage", // "triage" | "task_desk" | "faqs"
     view: "all_open",
     queue: "all",
     search: "",
     selectedId: null,
+    faqData: null,
+    faqSearch: "",
+    selectedFaqKey: null,
+    faqHistory: [],
+    faqError: "",
+    showFaqImport: false,
+    faqImportText: "",
     composerMode: "reply",
     draft: "",
     sendingReply: false,
@@ -240,6 +253,30 @@
     bar.textContent = `⚠ Collision warning: also viewing this case — ${viewers.map((v) => v.display_name).join(", ")}`;
   }
 
+  function faqKeyOf(c) {
+    return `${c.card_id}::${c.locale}`;
+  }
+
+  async function refreshFaqs(selectKey) {
+    state.faqData = await api("/api/faqs");
+    if (selectKey !== undefined) state.selectedFaqKey = selectKey;
+    const all = state.faqData?.cards || [];
+    if (state.selectedFaqKey && !all.some((c) => faqKeyOf(c) === state.selectedFaqKey)) {
+      state.selectedFaqKey = all[0] ? faqKeyOf(all[0]) : null;
+    } else if (!state.selectedFaqKey && all[0]) {
+      const firstConflict = all.find((c) => c.conflict);
+      state.selectedFaqKey = faqKeyOf(firstConflict || all[0]);
+    }
+    const sel = all.find((c) => faqKeyOf(c) === state.selectedFaqKey) || null;
+    if (sel) {
+      const h = await api(`/api/faqs/${encodeURIComponent(sel.card_id)}/${encodeURIComponent(sel.locale)}/history`);
+      state.faqHistory = h.history || [];
+    } else {
+      state.faqHistory = [];
+    }
+    render();
+  }
+
   async function refreshAll(selectId) {
     state.data = await api("/api/cases");
     if (selectId !== undefined) state.selectedId = selectId;
@@ -250,6 +287,10 @@
       state.selectedId = rows[0].case_id;
     }
     state.detail = state.selectedId ? await api(`/api/cases/${encodeURIComponent(state.selectedId)}`) : null;
+    if (state.mode === "faqs" || !state.faqData) {
+      await refreshFaqs(state.selectedFaqKey ?? undefined);
+      return;
+    }
     render();
   }
 
@@ -311,23 +352,29 @@
 
     const tc = state.data.triage_counts || {};
     const cnt = state.data.counts;
+    const faqConflictsCount = state.faqData?.conflicts?.length || 0;
     $("#dkToday").innerHTML =
       `<span class="dk-stat"><b>${tc.unassigned ?? cnt.open}</b>${esc(L().unassigned)}</span>` +
       `<span class="dk-stat"><b>${tc.mine_due_today ?? 0}</b>${esc(L().mine_due_today)}</span>` +
       `<span class="dk-stat"><b>${tc.waiting ?? cnt.waiting}</b>${esc(L().waiting)}</span>` +
       (tc.overdue ? `<span class="dk-pill p-urgent">Overdue ${tc.overdue}</span>` : "") +
       (tc.window_closing_4h ? `<span class="dk-pill p-closing_soon">Window &lt;4h: ${tc.window_closing_4h}</span>` : "") +
+      (faqConflictsCount ? `<button type="button" class="btn btn-danger" id="dkFaqConflictJump">FAQ conflict (${faqConflictsCount})</button>` : "") +
       (cnt.unknown_outbox ? `<button type="button" class="btn btn-danger" id="dkReconBtn">Unknown outbox (${cnt.unknown_outbox})</button>` : "");
+    if ($("#dkFaqConflictJump")) {
+      $("#dkFaqConflictJump").onclick = () => { state.mode = "faqs"; window.location.hash = "faqs"; void refreshFaqs(); };
+    }
     if ($("#dkReconBtn")) {
       $("#dkReconBtn").onclick = () => { state.showReconcile = !state.showReconcile; renderCase(); };
     }
 
-    // Left Sidebar: Triage / Task Desk mode switch + 10 Triage views + Queues
+    // Left Sidebar: Triage / Task Desk / FAQs mode switch + 10 Triage views + Queues
     const allQueues = ["all", "intake", "operations", "payroll", "safety", "restricted_welfare"];
     $("#dkSide").innerHTML =
       `<div class="dk-mode-seg" role="group" aria-label="Desk mode">
         <button type="button" data-mode="triage" aria-pressed="${state.mode === "triage"}">${esc(L().modeTriage)}</button>
         <button type="button" data-mode="task_desk" aria-pressed="${state.mode === "task_desk"}">${esc(L().modeTaskDesk)}</button>
+        <button type="button" data-mode="faqs" aria-pressed="${state.mode === "faqs"}">${esc(L().modeFaqs)}${faqConflictsCount ? ` ⚠` : ""}</button>
       </div>` +
       `<h2>${esc(L().triageViews)}</h2>` +
       TRIAGE_VIEWS.map((k) => {
@@ -341,6 +388,11 @@
         const n = allowed ? state.data.cases.filter((c) => c.state !== "resolved" && (q === "all" || c.queue === q)).length : "🔒";
         return `<button type="button" class="dk-q" data-queue="${q}" ${allowed ? "" : "disabled"} aria-current="${state.queue === q ? "page" : "false"}"><span>${allowed ? "" : "🔒 "}${esc(L()[q])}</span><span class="dk-cnt">${n}</span></button>`;
       }).join("");
+
+    if (state.mode === "faqs") {
+      renderFaqListAndEditor();
+      return;
+    }
 
     // Middle Pane: Triage list OR Task Desk grouped list (Overdue/Today/Tomorrow/Later/Waiting — list, NOT kanban)
     const rows = filteredCases();
@@ -452,6 +504,181 @@
       if (!String(f.expected_duration ?? "").trim()) miss.push("sick.expected_duration");
     }
     return miss;
+  }
+
+  function renderFaqListAndEditor() {
+    const fd = state.faqData || { cards: [], conflicts: [], servable_count: 0, total_count: 0 };
+    const q = state.faqSearch.trim().toLowerCase();
+    const list = fd.cards.filter((c) => {
+      if (!q) return true;
+      return [c.card_id, c.intent, c.locale, c.status, c.text, c.policy_owner || "", c.approved_by || "", c.fallback_queue]
+        .join(" ").toLowerCase().includes(q);
+    });
+
+    const conflictBanner = fd.conflicts.length
+      ? `<div class="dk-faq-conflict-bar" role="alert" id="dkFaqConflictBanner">
+          <span>⚠ FAQ CONFLICT DETECTED (${fd.conflicts.length}): neither conflicting card is auto-served.</span>
+          ${fd.conflicts.map((cf) => `<span>• <b>${esc(cf.intent)} (${esc(cf.locale)})</b>: ${esc(cf.card_ids.join(" vs "))} — retire one to resolve.</span>`).join("")}
+        </div>`
+      : "";
+
+    $("#dkList").innerHTML =
+      `<div class="dk-lhead">
+        <div class="dk-lhead-top">
+          <h2>${esc(L().faqTitle)}</h2>
+          <div style="display:flex;gap:6px;align-items:center">
+            <span class="dk-pill">${fd.servable_count}/${fd.total_count} servable</span>
+            <button type="button" class="btn" id="dkFaqImportToggle" style="min-height:28px;padding:0 8px;font-size:12px">${esc(L().faqImportBtn)}</button>
+          </div>
+        </div>
+        <input type="search" id="dkFaqSearch" value="${esc(state.faqSearch)}" placeholder="${esc(L().faqSearchPlaceholder)}" />
+      </div>
+      ${conflictBanner}
+      <div class="dk-rows" role="list">
+        ${list.length
+          ? list.map((c) => {
+              const key = faqKeyOf(c);
+              return `
+                <button type="button" role="listitem" class="dk-row" data-faq-key="${esc(key)}" aria-current="${key === state.selectedFaqKey}">
+                  <span class="dk-r1">
+                    <span>
+                      <b>${esc(c.card_id)}</b>
+                      <span class="dk-pill p-${esc(c.status)}">${esc(c.status.toUpperCase())}</span>
+                      ${c.conflict ? `<span class="dk-pill p-conflict">CONFLICT</span>` : ""}
+                      ${c.synthetic ? `<span class="dk-pill">SYNTHETIC</span>` : ""}
+                    </span>
+                    <span class="dk-pill">${esc(c.locale.toUpperCase())} · v${c.version}</span>
+                  </span>
+                  <span class="dk-prev">${esc(c.text)}</span>
+                  <span class="dk-meta">
+                    <span>intent: <b>${esc(c.intent)}</b></span>
+                    <span>queue: ${esc(c.fallback_queue)}</span>
+                    <span>owner: ${esc(c.policy_owner || "—")}</span>
+                    <span>approved_by: ${esc(c.approved_by || "—")}</span>
+                    <span>review_by: ${esc(c.review_by)}</span>
+                  </span>
+                </button>`;
+            }).join("")
+          : `<div class="dk-empty">${esc(L().empty)}</div>`}
+      </div>`;
+
+    $("#dkFaqSearch").oninput = (e) => { state.faqSearch = e.target.value; renderFaqListAndEditor(); };
+    $("#dkFaqImportToggle").onclick = () => { state.showFaqImport = !state.showFaqImport; state.faqError = ""; renderFaqEditorPane(); };
+    renderFaqEditorPane();
+  }
+
+  function renderFaqEditorPane() {
+    const box = $("#dkCase");
+    const fd = state.faqData || { cards: [], conflicts: [] };
+    const sel = fd.cards.find((c) => faqKeyOf(c) === state.selectedFaqKey) || null;
+
+    const importCard = state.showFaqImport
+      ? `<section class="dk-card">
+          <h3><span>Manual Notion Sync v1 — Import JSON (Draft only)</span><button type="button" class="btn" id="dkFaqImportClose" style="min-height:24px;padding:0 8px;font-size:11px">Close</button></h3>
+          <p class="dk-note">Upload or paste a JSON array matching frozen <code>contracts/faq-card.schema.json</code>. Whole file is rejected if any card fails schema or GDPR checks. All imported cards land as <b>draft</b> only (never auto-approved).</p>
+          <form id="dkFaqImportForm" class="dk-faq-form dk-form-col">
+            <input type="file" id="dkFaqFile" accept=".json,application/json" />
+            <textarea id="dkFaqImportJson" placeholder='[{"card_id":"FAQ-EXAMPLE", ...}]'>${esc(state.faqImportText)}</textarea>
+            <div class="dk-comp-row">
+              <span class="dk-note">Offline file import only — no live Notion API call.</span>
+              <button type="submit" class="btn btn-p">Validate &amp; Import as Draft</button>
+            </div>
+          </form>
+        </section>`
+      : "";
+
+    if (!sel) {
+      box.innerHTML = `<div class="dk-faq-wrap">${importCard}<div class="dk-empty">${esc(L().faqNoCard)}</div></div>`;
+      wireFaqPaneEvents();
+      return;
+    }
+
+    box.innerHTML = `
+      <div class="dk-chead">
+        <div class="dk-chead-row">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn dk-backbtn" data-act="back">← ${esc(L().back)}</button>
+            <h2>${esc(sel.card_id)}</h2>
+            <span class="dk-pill p-${esc(sel.status)}">${esc(sel.status.toUpperCase())}</span>
+            <span class="dk-pill">${esc(sel.intent)} · ${esc(sel.locale.toUpperCase())} · v${sel.version}</span>
+            <span class="dk-pill">${esc(sel.sup_id)} · ${esc(sel.fallback_queue)}</span>
+            <span class="dk-pill">synthetic: ${sel.synthetic ? "true" : "false"}</span>
+            ${sel.conflict ? `<span class="dk-pill p-conflict">CONFLICT with ${esc(sel.conflicting_card_ids.join(", "))}</span>` : ""}
+          </div>
+          <span class="dk-note">Only status=approved (non-conflicting) cards can be served.</span>
+        </div>
+      </div>
+      <div class="dk-faq-wrap">
+        ${importCard}
+        ${sel.conflict ? `<div class="dk-err" role="alert">Conflict: multiple approved cards exist for <b>${esc(sel.intent)} (${esc(sel.locale)})</b> (${esc([sel.card_id, ...sel.conflicting_card_ids].sort().join(" vs "))}). Neither is auto-served. Retire one card before saving changes as approved.</div>` : ""}
+        ${state.faqError ? `<div class="dk-err" role="alert" id="dkFaqErr">${esc(state.faqError)}</div>` : ""}
+        <section class="dk-card">
+          <h3><span>Edit FAQ Card</span><span>v${sel.version} · ${esc(sel.environment)}</span></h3>
+          <form id="dkFaqEditForm" class="dk-faq-form dk-form-col">
+            <label>Answer text (max 1024 chars · GDPR-checked: no BSN, IBAN, DOB, address, diagnosis, payslip doc, or ID copy)
+              <textarea id="dkFaqText" maxlength="1024" required>${esc(sel.text)}</textarea>
+            </label>
+            <div class="dk-form-grid">
+              <label>Status
+                <select id="dkFaqStatus">
+                  <option value="draft" ${sel.status === "draft" ? "selected" : ""}>draft</option>
+                  <option value="approved" ${sel.status === "approved" ? "selected" : ""}>approved</option>
+                  <option value="retired" ${sel.status === "retired" ? "selected" : ""}>retired</option>
+                </select>
+              </label>
+              <label>Fallback queue
+                <select id="dkFaqQueue">
+                  ${["intake", "operations", "payroll", "safety", "restricted_welfare"].map((q) => `<option value="${q}" ${sel.fallback_queue === q ? "selected" : ""}>${q}</option>`).join("")}
+                </select>
+              </label>
+              <label>Policy owner (required to approve)
+                <input id="dkFaqOwner" value="${esc(sel.policy_owner || "")}" placeholder="e.g. SYNTH-OWNER-PAYROLL" />
+              </label>
+              <label>Approved by (required to approve)
+                <input id="dkFaqApprover" value="${esc(sel.approved_by || "")}" placeholder="e.g. SYNTH-OWNER-PAYROLL" />
+              </label>
+              <label>Review by (YYYY-MM-DD)
+                <input id="dkFaqReviewBy" type="date" value="${esc(sel.review_by)}" required />
+              </label>
+              <label>Source ref (read-only)
+                <input value="${esc(sel.source_ref)}" disabled />
+              </label>
+            </div>
+            <div class="dk-comp-row">
+              <span class="dk-note">Editing an approved card bumps version to v${sel.version + 1} and preserves v${sel.version} in history.</span>
+              <button type="submit" class="btn btn-p" id="dkFaqSaveBtn">${esc(L().faqSaveBtn)}</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="dk-card">
+          <h3><span>${esc(L().faqHistory)}</span><span>${state.faqHistory.length} version(s)</span></h3>
+          ${state.faqHistory.map((h) => `
+            <div class="dk-faq-hist-row">
+              <div class="dk-r1">
+                <span><b>v${h.version}</b> <span class="dk-pill p-${esc(h.status)}">${esc(h.status.toUpperCase())}</span> ${h.is_current ? `<span class="dk-pill p-open">CURRENT</span>` : ""}</span>
+                <span class="dk-note">by ${esc(h.updated_by)} · owner: ${esc(h.policy_owner || "—")} · approved_by: ${esc(h.approved_by || "—")}</span>
+              </div>
+              <div>${esc(h.text)}</div>
+            </div>`).join("")}
+        </section>
+      </div>`;
+    wireFaqPaneEvents();
+  }
+
+  function wireFaqPaneEvents() {
+    const closeBtn = $("#dkFaqImportClose");
+    if (closeBtn) closeBtn.onclick = () => { state.showFaqImport = false; renderFaqEditorPane(); };
+    const fileInput = $("#dkFaqFile");
+    if (fileInput) {
+      fileInput.onchange = async () => {
+        const f = fileInput.files?.[0];
+        if (!f) return;
+        state.faqImportText = await f.text();
+        const ta = $("#dkFaqImportJson");
+        if (ta) ta.value = state.faqImportText;
+      };
+    }
   }
 
   function renderCase() {
@@ -798,7 +1025,16 @@
 
   $("#dkSide").onclick = (e) => {
     const m = e.target.closest("[data-mode]");
-    if (m) { state.mode = m.dataset.mode; state.showReconcile = false; $("#dkApp").classList.remove("show-side"); render(); return; }
+    if (m) {
+      state.mode = m.dataset.mode;
+      state.showReconcile = false;
+      state.faqError = "";
+      $("#dkApp").classList.remove("show-side");
+      if (state.mode === "faqs") { window.location.hash = "faqs"; void refreshFaqs(); return; }
+      window.location.hash = "";
+      render();
+      return;
+    }
     const v = e.target.closest("[data-view]");
     if (v) { state.mode = "triage"; state.view = v.dataset.view; state.showReconcile = false; $("#dkApp").classList.remove("show-side"); render(); return; }
     const q = e.target.closest("[data-queue]");
@@ -806,6 +1042,13 @@
   };
 
   $("#dkList").onclick = (e) => {
+    const faqRow = e.target.closest("[data-faq-key]");
+    if (faqRow) {
+      state.faqError = "";
+      $("#dkApp").classList.add("open-case");
+      void refreshFaqs(faqRow.dataset.faqKey);
+      return;
+    }
     const row = e.target.closest("[data-id]");
     if (row) { state.showReconcile = false; state.showResolve = false; state.autosaveMsg = ""; $("#dkApp").classList.add("open-case"); void refreshAll(row.dataset.id); }
   };
@@ -867,8 +1110,9 @@
     if (resBtn) { state.showResolve = false; void runAction(() => api(`/api/cases/${state.detail.case.case_id}/resolve`, "POST", { expected_version: state.detail.case.version, outcome_code: resBtn.dataset.resolve })); return; }
     const act = e.target.closest("[data-act]");
     if (!act) return;
-    const k = state.detail.case, conv = state.detail.conversation;
     if (act.dataset.act === "back") { $("#dkApp").classList.remove("open-case"); return; }
+    if (!state.detail) return;
+    const k = state.detail.case, conv = state.detail.conversation;
     if (act.dataset.act === "toggleResolve") { state.showResolve = !state.showResolve; renderCase(); return; }
     if (act.dataset.act === "claim") return void runAction(() => api(`/api/cases/${k.case_id}/claim`, "POST", { expected_version: k.version }));
     if (act.dataset.act === "wait") return void runAction(() => api(`/api/cases/${k.case_id}/wait`, "POST", { expected_version: k.version }));
@@ -885,6 +1129,45 @@
   };
 
   $("#dkCase").onsubmit = async (e) => {
+    if (e.target.id === "dkFaqEditForm") {
+      e.preventDefault();
+      const sel = state.faqData?.cards?.find((c) => faqKeyOf(c) === state.selectedFaqKey);
+      if (!sel) return;
+      state.faqError = "";
+      try {
+        await api(`/api/faqs/${encodeURIComponent(sel.card_id)}/${encodeURIComponent(sel.locale)}`, "PUT", {
+          text: $("#dkFaqText").value,
+          status: $("#dkFaqStatus").value,
+          policy_owner: $("#dkFaqOwner").value.trim() || null,
+          approved_by: $("#dkFaqApprover").value.trim() || null,
+          review_by: $("#dkFaqReviewBy").value,
+          fallback_queue: $("#dkFaqQueue").value,
+        });
+        showBanner(`Saved ${sel.card_id} (${sel.locale}).`);
+        await refreshFaqs(state.selectedFaqKey);
+      } catch (err) {
+        state.faqError = err.message || "Failed to save FAQ";
+        renderFaqEditorPane();
+      }
+      return;
+    }
+    if (e.target.id === "dkFaqImportForm") {
+      e.preventDefault();
+      state.faqError = "";
+      const rawJson = $("#dkFaqImportJson")?.value || "";
+      state.faqImportText = rawJson;
+      try {
+        const res = await api("/api/faqs/import", "POST", { raw_json: rawJson });
+        state.showFaqImport = false;
+        state.faqImportText = "";
+        showBanner(`Imported ${res.count} FAQ card(s) as DRAFT only.`);
+        await refreshFaqs();
+      } catch (err) {
+        state.faqError = err.message || "Import rejected";
+        renderFaqEditorPane();
+      }
+      return;
+    }
     if (e.target.id === "dkTaskForm") {
       e.preventDefault();
       const title = $("#dkTaskTitle")?.value?.trim() || "";
@@ -939,6 +1222,7 @@
     const all = [
       { label: "Mode: Triage Views", run: () => { state.mode = "triage"; render(); } },
       { label: "Mode: Task Desk (Overdue/Today/Tomorrow/Later/Waiting)", run: () => { state.mode = "task_desk"; render(); } },
+      { label: "Mode: FAQ Editor (Approved Answers)", run: () => { state.mode = "faqs"; window.location.hash = "faqs"; void refreshFaqs(); } },
       ...TRIAGE_VIEWS.map((v) => ({ label: `View: ${L()[v] || v}`, run: () => { state.mode = "triage"; state.view = v; render(); } })),
       { label: "Toggle EN / NL", run: () => { state.lang = state.lang === "en" ? "nl" : "en"; render(); } },
       { label: "Toggle Light / Dark", run: () => { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); } },

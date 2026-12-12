@@ -1,0 +1,58 @@
+# Session Receipt — Approved FAQ Sync / Editor + Migration 0005
+
+- **Ticket / agent / time (with timezone):** Approved FAQ sync / editor (`feat/faq-sync-editor`) / Antigravity (Builder) / 2026-12-12 20:59 CET
+- **Repository + branch + full base and tested HEAD SHAs + dirty?:**
+  - Repository: `lukevforstman/worker-desk`
+  - Branch: `feat/faq-sync-editor`
+  - Base `main`: `734e297349ba37b05cac5f299e36af1e9b8e84b9`
+  - Tested commit SHA: recorded on commit & Draft PR (clean working tree)
+  - PR: Draft PR titled `feat(desk): Approved FAQ sync / editor + migration 0005` (NOT merged, NOT deployed)
+- **Approved scope:**
+  - Single-table reversible PostgreSQL store (`migrations/0005_faq_cards.{up,down}.sql`) seeded verbatim from `fixtures/faq-cards.json` (4 synthetic cards, `synthetic = true`, including the seeded `housing_checkin_time / en` A/B conflict).
+  - FAQ store (`src/core/cases/faq-store.ts`) enforcing: approval requires both `policy_owner` & `approved_by`; version bumps by `+1` on approved edits preserving old versions in history; approved-only serving (draft, retired, and conflicting cards never served); conflict detection & save guard; GDPR minimisation guard (BSN-like, IBAN-like, DOB, exact address, diagnosis, payslip doc, ID copy, sick-card nature/cause); offline manual JSON import validated against frozen `contracts/faq-card.schema.json` (whole-file reject on any error, imported strictly as `draft` with `approved_by = null`).
+  - Staff Desk FAQ list, conflict banner, editor, version history, and manual JSON import UI (`desk/desk.js`, `desk/desk.css`, thin `/api/faqs*` routes in `src/desk/desk-server.ts`).
+- **Change plan followed:**
+  - CREATE `migrations/0005_faq_cards.up.sql`, `migrations/0005_faq_cards.down.sql`
+  - MODIFY `src/core/persistence/database.ts` (add `faq_cards` table type + `migrateFaqCards`)
+  - CREATE `src/core/cases/faq-store.ts`
+  - CREATE `src/core/cases/faq-store.integration.test.ts`
+  - MODIFY `src/desk/desk-server.ts` (thin `/api/faqs*` HTTP routes delegating to `faq-store.ts` + malformed JSON `400`)
+  - MODIFY `desk/desk.js`, `desk/desk.css` (add `FAQs` mode `#faqs` in existing Staff Desk — no duplicate page)
+  - CREATE `ops/sessions/2026-12-12-faq-sync-editor.md`
+  - UNTOUCHED (verified `0` files changed): `contracts/`, `src/adapter/meta/`, `src/adapter/waha/`, `src/core/routing/`, `migrations/0001*`–`0004*`, `fixtures/faq-cards.json`, `src/vps-start.ts`.
+- **Files changed:**
+  - `migrations/0005_faq_cards.up.sql`
+  - `migrations/0005_faq_cards.down.sql`
+  - `src/core/persistence/database.ts`
+  - `src/core/cases/faq-store.ts`
+  - `src/core/cases/faq-store.integration.test.ts`
+  - `src/desk/desk-server.ts`
+  - `desk/desk.js`
+  - `desk/desk.css`
+  - `ops/sessions/2026-12-12-faq-sync-editor.md`
+- **Commands run + real results (VERIFIED):**
+  - `npm run check` (`tsc --noEmit`): **PASS** (0 errors)
+  - `git diff --check`: **PASS** (0 issues)
+  - Forbidden-paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FORBIDDEN_CHANGED_COUNT=0`)
+  - `npm test`: **PASS** — `21/21` pass, `0` fail, `0` skipped
+  - `npm run test:baseline`: **PASS** — `15/15` pass, `0` fail, `0` skipped
+  - `node --test src/core/cases/faq-store.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `4/4` pass, `0` fail, `0` skipped (covers a–h + migration 0005 up/down/reapply + Desk HTTP routes)
+  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `159/159` pass, `0` fail, `0` skipped
+  - Combined total: **195/195 PASS, 0 fail, 0 skipped**
+  - Visual browser check on `http://127.0.0.1:8792/#faqs` (1440x900, disposable PostgreSQL): **VERIFIED** — all 4 seeded cards visible, `1/4 servable`, red conflict banner flags `housing_checkin_time (en): FAQ-HOUSING-CHECKIN-A vs FAQ-HOUSING-CHECKIN-B`, zero JS console errors.
+- **Still unverified / NOT done (by design for this slice):**
+  - Live Notion API sync (manual offline JSON import v1 only; zero Notion tokens/credentials).
+  - Auto-FAQ live WhatsApp routing / Qwen / LLM answering (`src/core/routing/` untouched).
+  - WhatsApp template approvals or sending (`src/adapter/meta/`, `src/adapter/waha/`, templates untouched).
+  - Production/staging deployment (`main` untouched; VPS untouched).
+  - Real Flextalent4U policy wording, CAO rates, pay amounts, portal URLs, and phone numbers remain UNVERIFIED / synthetic only.
+- **Scope issues or conflicts found:**
+  - Note for reviewer: `src/desk/desk-server.ts` received thin `/api/faqs*` HTTP route wiring (~76 lines) so `desk/` can read/write `faq_cards` over authenticated HTTP; all business logic lives in `src/core/cases/faq-store.ts`. No transport, routing, template, or frozen contract files were touched.
+  - Seeded fixture conflict `FAQ-HOUSING-CHECKIN-A` (14:00) vs `FAQ-HOUSING-CHECKIN-B` (17:00) preserved verbatim as instructed and flagged in UI & API.
+- **Owner decision needed:**
+  - Independent Codex ENG-04 review of Draft PR, followed by Luke's merge decision.
+  - Real Flextalent4U policy answers & resolution of real check-in time conflict remain pending client sign-off.
+- **Independent reviewer / review revision and status:**
+  - Codex (ENG-04) — Pending independent review on Draft PR head SHA.
+- **Next owner + next smallest step:**
+  - Codex (ENG-04): independently review Draft PR `feat/faq-sync-editor` (rerun typecheck + full disposable PostgreSQL suite + probe conflict/approval/versioning/GDPR/import guards) and record PASS/FAIL verdict.
