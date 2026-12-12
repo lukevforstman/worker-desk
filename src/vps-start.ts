@@ -1,0 +1,360 @@
+// Committed Worker Desk runtime launcher (Staff Desk :8787 + WhatsApp webhook server :8789).
+// Supports WHATSAPP_TRANSPORT=meta|waha (defaults to 'waha' for existing demo .env compatibility).
+// - meta: Official Meta WhatsApp Cloud API (raw-body X-Hub-Signature-256 webhook, protected
+//         desk_meta_routes table with PUBLIC revoked, forward-only statusSink delivery ticks,
+//         Graph API text + approved utility template outbound senders).
+// - waha: Demo-only WAHA prototype bridge (preserved intact until Meta cutover).
+// Zero secrets, tokens, or raw phone numbers are ever logged.
+import { readFileSync } from "node:fs";
+import type { Server } from "node:http";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { sql, type Kysely } from "kysely";
+import type { MetaAdapterConfig } from "./adapter/meta/config.ts";
+import {
+  createMetaOutboundSender,
+  createMetaTemplateSender,
+} from "./adapter/meta/meta-outbound.ts";
+import {
+  ensureMetaRoutesTable,
+  extractMetaRoutesFromVerifiedWebhook,
+  getMetaWaId,
+  getOpaqueMetaProviderMessageId,
+  saveMetaProviderMessageId,
+  saveMetaWaRoute,
+} from "./adapter/meta/meta-store.ts";
+import { verifySignature } from "./adapter/meta/signature.ts";
+import { createWahaIngress } from "./adapter/waha/waha-ingress.ts";
+import { createWahaOutboundSender } from "./adapter/waha/waha-outbound.ts";
+import { createWahaWebhookHttpServer } from "./adapter/waha/waha-server.ts";
+import {
+  ensureWahaRoutesTable,
+  getWahaChatId,
+  saveWahaChatRoute,
+  saveWahaProviderMessageId,
+} from "./adapter/waha/waha-store.ts";
+import {
+  migrateSlice1,
+  migrateStage1Lifecycle,
+  openPersistenceDatabase,
+  type Environment,
+  type PersistenceDatabase,
+} from "./core/persistence/database.ts";
+import type { RoutingCard } from "./core/routing/route.ts";
+import { createDeskServer } from "./desk/desk-server.ts";
+import { ensureDeskTables, storeProtectedTranscript } from "./desk/desk-store.ts";
+import { createWebhookHttpServer } from "./integration/http-webhook.ts";
+import { applyDeliveryStatus, dispatchPendingReplies } from "./integration/outbound-dispatch.ts";
+import { createStage1InboundSink, createStage1MetaIngress } from "./integration/stage1-pipeline.ts";
+
+export type WhatsAppTransport = "meta" | "waha";
+
+export function parseWhatsAppTransport(raw: string | undefined): WhatsAppTransport {
+  const normalized = (raw ?? "waha").trim().toLowerCase();
+  if (normalized === "meta" || normalized === "waha") {
+    return normalized;
+  }
+  throw new Error("Invalid WHATSAPP_TRANSPORT (expected 'meta' or 'waha')");
+}
+
+function requiredEnv(name: string): string {
+  const val = process.env[name]?.trim();
+  if (!val) throw new Error(`Missing required env var: ${name}`);
+  return val;
+}
+
+export interface MetaRuntimeOptions {
+  db: Kysely<PersistenceDatabase>;
+  cards: readonly RoutingCard[];
+  environment: Environment;
+  inboxId: string;
+  wabaId: string;
+  phoneNumberId: string;
+  appSecret: string;
+  verifyToken: string;
+  accessToken: string;
+  workerRefSalt: string;
+  stagingBsuidAllowlist?: readonly string[];
+  graphApiVersion?: string;
+  graphBaseUrl?: string;
+  timeoutMs?: number;
+  webhookPath?: string;
+  staticDir?: string;
+  now?: () => Date;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Builds the official Meta Cloud API HTTP runtime (Staff Desk + Meta webhook server)
+ * with protected desk_meta_routes persistence, forward-only statusSink delivery ticks,
+ * and Graph API text + approved utility template outbound senders.
+ */
+export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
+  deskServer: Server;
+  webhookServer: Server;
+} {
+  const now = options.now ?? (() => new Date());
+  const metaConfig: MetaAdapterConfig = {
+    environment: options.environment,
+    appSecret: options.appSecret,
+    workerRefSalt: options.workerRefSalt,
+    wabaAllowlist: [options.wabaId],
+    inboxes: [{ phoneNumberId: options.phoneNumberId, inboxId: options.inboxId }],
+    ...(options.environment === "staging"
+      ? { stagingBsuidAllowlist: options.stagingBsuidAllowlist ?? [] }
+      : {}),
+  };
+
+  const outboundConfig = {
+    phoneNumberId: options.phoneNumberId,
+    accessToken: options.accessToken,
+    providerIdSalt: options.workerRefSalt,
+    graphApiVersion: options.graphApiVersion,
+    graphBaseUrl: options.graphBaseUrl,
+    timeoutMs: options.timeoutMs,
+    fetchImpl: options.fetchImpl,
+    resolveWaId: (lookup: { workerRef: string; environment: Environment; inboxId: string }) =>
+      getMetaWaId(options.db, lookup),
+    onProviderMessageId: (mapping: Parameters<typeof saveMetaProviderMessageId>[1]) =>
+      saveMetaProviderMessageId(options.db, mapping),
+  };
+  const metaOutboundSender = createMetaOutboundSender(outboundConfig);
+  const metaTemplateSender = createMetaTemplateSender(outboundConfig);
+
+  const stage1MetaIngress = createStage1MetaIngress(metaConfig, {
+    db: options.db,
+    cards: options.cards,
+    now,
+    resolveContext: () => ({
+      locale: "en",
+      automation: "auto",
+      firstContact: false,
+    }),
+    statusSink: async (observation) => {
+      // Translate incoming raw Meta wamid -> opaque core HMAC token via protected desk_meta_message_ids.
+      const opaqueId = await getOpaqueMetaProviderMessageId(options.db, {
+        environment: observation.environment,
+        inboxId: observation.inbox_id,
+        rawProviderMessageId: observation.provider_message_id,
+      });
+      if (!opaqueId) {
+        return;
+      }
+      await applyDeliveryStatus(
+        options.db,
+        { ...observation, provider_message_id: opaqueId },
+        { now },
+      );
+    },
+  });
+
+  // Wrap Meta ingress so verified webhook payloads store protected (worker_ref -> wa_id)
+  // routes in desk_meta_routes and store protected transcripts without ever putting raw phones in core.
+  const webhookServer = createWebhookHttpServer({
+    verifyToken: options.verifyToken,
+    webhookPath: options.webhookPath ?? "/webhooks/whatsapp",
+    ingress: async (request) => {
+      const response = await stage1MetaIngress(request);
+      if (response.status === 200 && verifySignature(request.rawBody, request.signatureHeader, options.appSecret)) {
+        const routes = extractMetaRoutesFromVerifiedWebhook(request.rawBody, metaConfig);
+        for (const route of routes) {
+          await saveMetaWaRoute(options.db, route);
+        }
+        void dispatchPendingReplies(options.db, metaOutboundSender, { now }).catch(() => {});
+      }
+      return response;
+    },
+  });
+
+  const deskServer = createDeskServer({
+    db: options.db,
+    environment: options.environment,
+    inboxId: options.inboxId,
+    staticDir: options.staticDir,
+    now,
+    outboundSender: metaOutboundSender,
+    templateSender: metaTemplateSender,
+  });
+
+  return { deskServer, webhookServer };
+}
+
+async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise<void> {
+  const slice1Check = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.persistence_inboxes') IS NOT NULL AS exists
+  `.execute(db);
+  if (!slice1Check.rows[0]?.exists) {
+    await migrateSlice1(db, "up");
+  }
+  const s2Check = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.persistence_cases') IS NOT NULL AS exists
+  `.execute(db);
+  if (!s2Check.rows[0]?.exists) {
+    await migrateStage1Lifecycle(db, "up");
+  }
+  await ensureDeskTables(db);
+}
+
+async function main(): Promise<void> {
+  const transport = parseWhatsAppTransport(process.env.WHATSAPP_TRANSPORT);
+  const databaseUrl = requiredEnv("DATABASE_URL");
+  const deskPort = Number(process.env.DESK_PORT || "8787");
+  const webhookPort = Number(process.env.WAHA_BRIDGE_PORT || process.env.WEBHOOK_PORT || "8789");
+  const rawEnv = process.env.WORKER_DESK_ENV?.trim() || "staging";
+  const environment: Environment = rawEnv === "local" ? "local" : "staging";
+  const staticDir = resolve(process.cwd(), "desk");
+
+  const cards = JSON.parse(
+    readFileSync(new URL("../fixtures/faq-cards.json", import.meta.url), "utf8"),
+  ) as RoutingCard[];
+
+  const db = openPersistenceDatabase({ connectionString: databaseUrl });
+  await ensureAllBaseMigrations(db);
+
+  if (transport === "meta") {
+    await ensureMetaRoutesTable(db);
+    const inboxId = process.env.WORKER_DESK_INBOX_ID?.trim() || "inbox-meta-cloud";
+    const wabaId = requiredEnv("META_WABA_ID");
+    const phoneNumberId = requiredEnv("META_PHONE_NUMBER_ID");
+    const appSecret = requiredEnv("META_APP_SECRET");
+    const verifyToken = requiredEnv("META_VERIFY_TOKEN");
+    const accessToken = requiredEnv("META_ACCESS_TOKEN");
+    const workerRefSalt = requiredEnv("META_WORKER_REF_SALT");
+    const allowlistRaw = process.env.META_STAGING_BSUID_ALLOWLIST?.trim() || "";
+    const stagingBsuidAllowlist = allowlistRaw
+      ? allowlistRaw.split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+
+    await db
+      .insertInto("persistence_inboxes")
+      .values({
+        environment,
+        inbox_id: inboxId,
+        provider_account_id: wabaId,
+        phone_number_id: phoneNumberId,
+      })
+      .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
+      .execute();
+
+    const { deskServer, webhookServer } = buildMetaTransportRuntime({
+      db,
+      cards,
+      environment,
+      inboxId,
+      wabaId,
+      phoneNumberId,
+      appSecret,
+      verifyToken,
+      accessToken,
+      workerRefSalt,
+      stagingBsuidAllowlist,
+      graphApiVersion: process.env.META_GRAPH_API_VERSION?.trim() || "v21.0",
+      graphBaseUrl: process.env.META_GRAPH_BASE_URL?.trim() || "https://graph.facebook.com",
+      webhookPath: process.env.META_WEBHOOK_PATH?.trim() || "/webhooks/whatsapp",
+      staticDir,
+    });
+
+    deskServer.listen(deskPort, "0.0.0.0", () => {
+      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta)`);
+    });
+    webhookServer.listen(webhookPort, "0.0.0.0", () => {
+      console.log(`[vps] Meta Cloud webhook listening on 0.0.0.0:${webhookPort} (env=${environment})`);
+    });
+    return;
+  }
+
+  // Demo-only WAHA transport (preserved intact for backward compatibility).
+  await ensureWahaRoutesTable(db);
+  await sql`REVOKE ALL ON TABLE desk_waha_routes, desk_waha_message_ids FROM PUBLIC`.execute(db);
+
+  const webhookSecret = requiredEnv("WAHA_WEBHOOK_SECRET");
+  const workerRefSalt = requiredEnv("WAHA_WORKER_REF_SALT");
+  const wahaBaseUrl = requiredEnv("WAHA_BASE_URL");
+  const wahaApiKey = requiredEnv("WAHA_API_KEY");
+  const wahaSession = process.env.WAHA_SESSION?.trim() || "default";
+  const inboxId = process.env.WORKER_DESK_INBOX_ID?.trim() || "inbox-waha-demo";
+  const providerAccountId = process.env.WORKER_DESK_PROVIDER_ACCOUNT_ID?.trim() || "900000000000001";
+  const phoneNumberId = process.env.WORKER_DESK_PHONE_NUMBER_ID?.trim() || "900000000000002";
+
+  await db
+    .insertInto("persistence_inboxes")
+    .values({
+      environment,
+      inbox_id: inboxId,
+      provider_account_id: providerAccountId,
+      phone_number_id: phoneNumberId,
+    })
+    .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
+    .execute();
+
+  const wahaSender = createWahaOutboundSender({
+    baseUrl: wahaBaseUrl,
+    apiKey: wahaApiKey,
+    session: wahaSession,
+    providerIdSalt: workerRefSalt,
+    resolveChatId: (workerRef) => getWahaChatId(db, workerRef),
+    onProviderMessageId: (mapping) => saveWahaProviderMessageId(db, mapping),
+  });
+
+  const inboundSink = createStage1InboundSink({
+    db,
+    cards,
+    resolveContext: () => ({
+      locale: "en",
+      automation: "auto",
+      firstContact: false,
+    }),
+  });
+
+  const ingress = createWahaIngress(
+    {
+      environment,
+      inboxId,
+      providerAccountId,
+      phoneNumberId,
+      session: wahaSession,
+      webhookSecret,
+      workerRefSalt,
+    },
+    {
+      inboundSink,
+      onChatRoute: async (route) => {
+        await saveWahaChatRoute(db, route);
+      },
+      onTranscript: async ({ event, transcript }) => {
+        if (event.text_ref) {
+          await storeProtectedTranscript(db, {
+            text_ref: event.text_ref,
+            conversation_id: event.conversation_id,
+            environment: event.environment,
+            body: transcript.body,
+          });
+        }
+        void dispatchPendingReplies(db, wahaSender).catch(() => {});
+      },
+    },
+  );
+
+  const deskServer = createDeskServer({
+    db,
+    environment,
+    inboxId,
+    staticDir,
+    outboundSender: wahaSender,
+  });
+  const wahaServer = createWahaWebhookHttpServer({ ingress });
+
+  deskServer.listen(deskPort, "0.0.0.0", () => {
+    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha)`);
+  });
+  wahaServer.listen(webhookPort, "0.0.0.0", () => {
+    console.log(`[vps] WAHA webhook bridge listening on 0.0.0.0:${webhookPort}/webhooks/waha (demo only)`);
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main().catch((err) => {
+    console.error("[vps] fatal startup error:", err instanceof Error ? err.message : "unknown");
+    process.exit(1);
+  });
+}
