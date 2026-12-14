@@ -89,9 +89,9 @@ This file is the only rulebook. Tool-specific files bridge to it and add nothing
 | --- | --- | --- | --- | --- |
 | Claude Code | `CLAUDE.md` → `@AGENTS.md` | `.claude/skills/` bridges → `.agents/skills/` | Hard block: `permissions.deny` in `.claude/settings.json` | VERIFIED 2026-12-14, Claude Code 2.1.200 (`ops/sessions/2026-12-14-ENG-00-agent-guardrails.md`) |
 | Codex | `AGENTS.md` natively | `.agents/skills/` natively | Instruction only. Codex `deny` rules also block reading (it could no longer review `contracts/`), and repo `.codex/config.toml` loads only for trusted projects. Its default sandbox already keeps `.git`, `.agents` and `.codex` read-only. | REPORTED from Codex docs, not tested here |
-| Gemini CLI | `GEMINI.md` by default; set `context.fileName` to `AGENTS.md` in `.gemini/settings.json` | `.agents/skills/` (documented alias) | Instruction only. Project policies (`.gemini/policies/`) are disabled per Gemini docs; a block is possible only in each user's `~/.gemini/policies/*.toml`. | REPORTED from Gemini docs, not tested. Antigravity: UNKNOWN |
+| Gemini CLI | `GEMINI.md` by default; set `context.fileName` to `AGENTS.md` in `.gemini/settings.json` | `.agents/skills/` (documented alias) | Instruction only. Workspace policies (`.gemini/policies/`) are disabled per Gemini docs; a block is possible only through user policies (`~/.gemini/policies/*.toml`) or administrator policies, both outside this repo. | REPORTED from Gemini docs, not tested. Antigravity: UNKNOWN |
 
-These blocks are guardrails, not a security boundary: they stop an agent's file tools, not a shell command. `.gitignore`, review and CI stay the real protection.
+These blocks are guardrails, not a security boundary. Claude Code applies them to its file tools and to the shell file commands it recognizes; any other process started from the shell (a script, a build tool) can still read or write these files unless an OS-level sandbox prevents it. `.gitignore`, review and CI are repo safeguards: they keep secrets and unreviewed changes out of commits, but cannot protect a secret at runtime.
 
 ## Engineering standards
 
