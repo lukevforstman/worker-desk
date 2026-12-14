@@ -189,6 +189,10 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-pill.p-normal, .dk-pill.p-me, .dk-pill.p-auto, .dk-pill.p-open { background: var(--teal-tint); color: var(--teal-text); }
 .dk-pill.p-low { background: var(--sunk); color: var(--muted); }
 .dk-pill.p-human { background: var(--time-tint); color: var(--time); }
+.dk-pill.p-ch-telegram { background: #e3f2fd; color: #0b5394; }
+.dk-pill.p-ch-whatsapp { background: #e6f4ea; color: #137333; }
+[data-theme="dark"] .dk-pill.p-ch-telegram { background: #14324a; color: #7cc4ff; }
+[data-theme="dark"] .dk-pill.p-ch-whatsapp { background: #123321; color: #7be0a2; }
 
 /* Case View + 320px Worker/Case Sidebar */
 .dk-case { background: var(--bg); }

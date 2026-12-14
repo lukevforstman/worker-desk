@@ -339,6 +339,10 @@ export function createMetaOutboundSender(config: MetaOutboundConfig): OutboundSe
   const runtime = normalizeConfig(config);
 
   return async function sendTextViaMeta(req: OutboundSendRequest): Promise<OutboundSendResult> {
+    // Channel guard: Meta sender MUST NEVER send to Telegram conversations (conv_tg_*).
+    if (typeof req.conversation_id === "string" && req.conversation_id.startsWith("conv_tg_")) {
+      return { ok: false, error_code: 400 };
+    }
     const env: Environment = req.environment === "local" ? "local" : "staging";
     const waId = await runtime.resolveWaId({
       workerRef: req.worker_ref,
@@ -385,6 +389,10 @@ export function createMetaTemplateSender(config: MetaOutboundConfig): MetaTempla
   const runtime = normalizeConfig(config);
 
   return async function sendTemplateViaMeta(req: MetaTemplateSendRequest): Promise<OutboundSendResult> {
+    // Channel guard: WhatsApp utility templates are NEVER supported on Telegram conversations (conv_tg_*).
+    if (typeof req.conversation_id === "string" && req.conversation_id.startsWith("conv_tg_")) {
+      return { ok: false, error_code: 400 };
+    }
     // Defense-in-depth: refuse unapproved or non-utility templates even if called directly.
     if (req.approved !== true || req.category !== "utility") {
       return { ok: false, error_code: 403 };

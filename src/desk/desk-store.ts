@@ -66,6 +66,13 @@ import {
   type WorkerProfileRow,
 } from "./triage-store.ts";
 
+export type CaseChannel = "Telegram" | "WhatsApp";
+
+/** Derives channel label strictly from conversation_id prefix (NO schema change). */
+export function deriveCaseChannel(conversationId: string): CaseChannel {
+  return conversationId.startsWith("conv_tg_") ? "Telegram" : "WhatsApp";
+}
+
 export const FROZEN_OUTCOME_CODES: readonly OutcomeCode[] = [
   "answered",
   "action_completed",
@@ -360,9 +367,10 @@ export async function createStaffReply(
       }
     }
 
-    // D6 (A10): Enforce 24-hour reply window server-side!
+    // D6 (A10): Enforce WhatsApp 24-hour reply window server-side (Telegram live channel has NO 24h window).
     const checkNow = input.now ?? new Date(input.at);
-    if (!isWithin24hReplyWindow(conv.last_inbound_at, checkNow)) {
+    const isTelegramConv = kase.conversation_id.startsWith("conv_tg_");
+    if (!isTelegramConv && !isWithin24hReplyWindow(conv.last_inbound_at, checkNow)) {
       const err = new Error("24-hour reply window expired");
       (err as Error & { code: string }).code = "window_expired";
       throw err;
@@ -501,10 +509,11 @@ export async function createStaffReply(
   }
 
   // If a real OutboundSender is wired, dispatch through the shared outbox dispatcher
-  // so only provider-confirmed replies transition to 'accepted' with provider_message_id.
+  // scoped strictly to this conversation's channel so Telegram and WhatsApp never cross-claim.
   if (input.outboundSender) {
     const dispatchNow = input.now ?? new Date(input.at);
-    await dispatchPendingReplies(db, input.outboundSender, { now: () => dispatchNow, maxBatch: 10 });
+    const channel = queued.conversation_id.startsWith("conv_tg_") ? "telegram" : "whatsapp";
+    await dispatchPendingReplies(db, input.outboundSender, { now: () => dispatchNow, maxBatch: 10, channel });
     const synced = await sql<{ state: DeskStaffReplyRow["state"]; provider_message_id: string | null }>`
       SELECT (envelope->>'state') AS state, (envelope->>'provider_message_id') AS provider_message_id
       FROM persistence_effects
@@ -988,6 +997,7 @@ export async function loadScopedDeskState(
     return {
       case_id: c.case_id,
       conversation_id: c.conversation_id,
+      channel: deriveCaseChannel(c.conversation_id),
       worker_ref: c.worker_ref,
       sup_id: c.sup_id,
       queue: c.queue,
@@ -1004,10 +1014,10 @@ export async function loadScopedDeskState(
       automation_state: conv?.automation_state ?? "auto",
       automation_version: conv?.automation_version ?? 0,
       last_inbound_at: lastInboundIso,
-      within_24h_window: isWithin24hReplyWindow(lastInboundIso, now),
-      window_closes_at: windowInfo.window_closes_at,
-      window_status: windowInfo.window_status,
-      window_remaining_minutes: windowInfo.window_remaining_minutes,
+      within_24h_window: c.conversation_id.startsWith("conv_tg_") ? true : isWithin24hReplyWindow(lastInboundIso, now),
+      window_closes_at: c.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_closes_at,
+      window_status: c.conversation_id.startsWith("conv_tg_") ? "open" : windowInfo.window_status,
+      window_remaining_minutes: c.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_remaining_minutes,
       pending_auto_reply: pendingAutoSet.has(c.conversation_id),
       attachment_present: attachmentPresent,
       preview,
@@ -1306,6 +1316,7 @@ export async function loadScopedCaseDetail(
     case: {
       case_id: kase.case_id,
       conversation_id: kase.conversation_id,
+      channel: deriveCaseChannel(kase.conversation_id),
       worker_ref: kase.worker_ref,
       sup_id: kase.sup_id,
       queue: kase.queue,
@@ -1321,14 +1332,15 @@ export async function loadScopedCaseDetail(
     },
     conversation: {
       conversation_id: conv.conversation_id,
+      channel: deriveCaseChannel(conv.conversation_id),
       automation_state: conv.automation_state,
       automation_version: conv.automation_version,
       first_contact_disclosed_at: conv.first_contact_disclosed_at,
       last_inbound_at: lastInboundIso,
-      within_24h_window: isWithin24hReplyWindow(lastInboundIso, now),
-      window_closes_at: windowInfo.window_closes_at,
-      window_status: windowInfo.window_status,
-      window_remaining_minutes: windowInfo.window_remaining_minutes,
+      within_24h_window: conv.conversation_id.startsWith("conv_tg_") ? true : isWithin24hReplyWindow(lastInboundIso, now),
+      window_closes_at: conv.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_closes_at,
+      window_status: conv.conversation_id.startsWith("conv_tg_") ? "open" : windowInfo.window_status,
+      window_remaining_minutes: conv.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_remaining_minutes,
     },
     triage,
     worker_profile: workerProfile,

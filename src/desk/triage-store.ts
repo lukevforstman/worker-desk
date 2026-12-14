@@ -1038,6 +1038,15 @@ export async function sendTemplateReplyGuarded(
     if (kase.assignee !== input.scope.actor) throw new CaseLifecycleError("forbidden");
     if (kase.state === "resolved") throw new CaseLifecycleError("invalid_transition");
 
+    // Telegram conversations do NOT support WhatsApp utility templates: reject before any writes or sends.
+    if (kase.conversation_id.startsWith("conv_tg_")) {
+      throw new TriageValidationError(
+        "channel_not_supported",
+        "WhatsApp utility templates are not supported on Telegram conversations.",
+        { channel: "telegram", conversation_id: kase.conversation_id },
+      );
+    }
+
     const tpl = await trx
       .selectFrom("whatsapp_templates")
       .selectAll()

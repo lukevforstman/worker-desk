@@ -76,6 +76,14 @@ function assertSingleRowUpdated(numUpdatedRows: bigint | undefined, context: str
   }
 }
 
+export type OutboundDispatchChannel = "all" | "telegram" | "whatsapp";
+
+function conversationMatchesChannel(conversationId: string, channel: OutboundDispatchChannel): boolean {
+  if (channel === "telegram") return conversationId.startsWith("conv_tg_");
+  if (channel === "whatsapp") return !conversationId.startsWith("conv_tg_");
+  return true;
+}
+
 /**
  * Recovers orphaned 'sending' replies left behind by a crashed/terminated dispatcher.
  * Selects candidate event_ids first, then tries a session advisory lock per candidate
@@ -84,9 +92,10 @@ function assertSingleRowUpdated(numUpdatedRows: bigint | undefined, context: str
  */
 export async function recoverInterruptedSends(
   db: Kysely<PersistenceDatabase>,
-  options: { now?: () => Date } = {},
+  options: { now?: () => Date; channel?: OutboundDispatchChannel } = {},
 ): Promise<number> {
   const now = options.now ?? (() => new Date());
+  const channel: OutboundDispatchChannel = options.channel ?? "all";
   let recovered = 0;
 
   await db.connection().execute(async (conn) => {
@@ -95,6 +104,11 @@ export async function recoverInterruptedSends(
       FROM persistence_effects
       WHERE kind = 'reply'
         AND envelope->>'state' = 'sending'
+        AND (
+          ${channel}::text = 'all'
+          OR (${channel}::text = 'telegram' AND COALESCE(envelope->>'conversation_id', '') LIKE 'conv_tg_%')
+          OR (${channel}::text = 'whatsapp' AND COALESCE(envelope->>'conversation_id', '') NOT LIKE 'conv_tg_%')
+        )
       ORDER BY event_id
     `.execute(conn);
 
@@ -158,23 +172,34 @@ export async function dispatchPendingReplies(
     now?: () => Date;
     maxBatch?: number;
     recoverInterrupted?: boolean;
+    channel?: OutboundDispatchChannel;
     onClaimedSending?: (eventId: string) => void | Promise<void>;
   } = {},
 ): Promise<DispatchReport> {
   const now = options.now ?? (() => new Date());
   const maxBatch = options.maxBatch ?? 20;
   const shouldRecover = options.recoverInterrupted ?? true;
+  const channel: OutboundDispatchChannel = options.channel ?? "all";
   const report: DispatchReport = { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 };
 
   if (shouldRecover) {
-    report.recovered = await recoverInterruptedSends(db, { now });
+    report.recovered = await recoverInterruptedSends(db, { now, channel });
   }
 
-  // Detect Migration 0002 persistence_controls table once (keeps 100% 0001-only compatibility).
-  const controlsProbe = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
+  // Detect optional Migration 0002 / 0003 / 0006 tables once (keeps 100% 0001-only compatibility).
+  const tableProbe = await sql<{
+    has_controls: boolean;
+    has_telegram_routes: boolean;
+    has_worker_profiles: boolean;
+  }>`
+    SELECT
+      to_regclass('public.persistence_controls') IS NOT NULL AS has_controls,
+      to_regclass('public.desk_telegram_routes') IS NOT NULL AS has_telegram_routes,
+      to_regclass('public.worker_profiles') IS NOT NULL AS has_worker_profiles
   `.execute(db);
-  const hasControlsTable = controlsProbe.rows[0]?.exists === true;
+  const hasControlsTable = tableProbe.rows[0]?.has_controls === true;
+  const hasTelegramRoutesTable = tableProbe.rows[0]?.has_telegram_routes === true;
+  const hasWorkerProfilesTable = tableProbe.rows[0]?.has_worker_profiles === true;
 
   for (let i = 0; i < maxBatch; i++) {
     const processed = await db.connection().execute(async (conn) => {
@@ -184,8 +209,36 @@ export async function dispatchPendingReplies(
           const checkNow = now();
           const checkNowIso = checkNow.toISOString();
 
+          const channelClause =
+            channel === "telegram"
+              ? sql`AND ev.conversation_id LIKE 'conv_tg_%'`
+              : channel === "whatsapp"
+                ? sql`AND ev.conversation_id NOT LIKE 'conv_tg_%'`
+                : sql``;
+
+          const telegramOptOutClause = hasTelegramRoutesTable
+            ? sql`AND NOT EXISTS (
+                SELECT 1
+                FROM desk_telegram_routes tgr
+                WHERE tgr.environment = ev.environment
+                  AND tgr.inbox_id = ev.inbox_id
+                  AND tgr.worker_ref = ev.worker_ref
+                  AND tgr.opted_out_at IS NOT NULL
+              )`
+            : sql``;
+
+          const profileOptOutClause = hasWorkerProfilesTable
+            ? sql`AND NOT EXISTS (
+                SELECT 1
+                FROM worker_profiles wp
+                WHERE wp.worker_ref = ev.worker_ref
+                  AND wp.opt_in_status = 'opted_out'
+              )`
+            : sql``;
+
           // 1. Unlocked peek for one eligible pending reply (zero locks acquired yet),
-          // respecting human takeover, global kill switch (if 0002), and 24h reply window (if last_inbound_at set).
+          // respecting channel isolation, opt-out state (opaque worker_ref), human takeover,
+          // global kill switch (if 0002), and 24h reply window (if last_inbound_at set).
           const peek = hasControlsTable
             ? await sql<{ event_id: string; conversation_id: string; environment: string }>`
                 SELECT e.event_id, ev.conversation_id, ev.environment
@@ -195,6 +248,9 @@ export async function dispatchPendingReplies(
                 LEFT JOIN persistence_controls ctrl ON ctrl.environment = ev.environment
                 WHERE e.kind = 'reply'
                   AND e.envelope->>'state' = 'pending'
+                  ${channelClause}
+                  ${telegramOptOutClause}
+                  ${profileOptOutClause}
                   AND NOT (
                     e.envelope->>'kind' = 'faq'
                     AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
@@ -204,7 +260,8 @@ export async function dispatchPendingReplies(
                     AND COALESCE(ctrl.automation_enabled, true) = false
                   )
                   AND (
-                    (to_jsonb(c)->>'last_inbound_at') IS NULL
+                    c.conversation_id LIKE 'conv_tg_%'
+                    OR (to_jsonb(c)->>'last_inbound_at') IS NULL
                     OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
                   )
                 ORDER BY e.event_id
@@ -217,12 +274,16 @@ export async function dispatchPendingReplies(
                 JOIN persistence_conversations c ON c.conversation_id = ev.conversation_id
                 WHERE e.kind = 'reply'
                   AND e.envelope->>'state' = 'pending'
+                  ${channelClause}
+                  ${telegramOptOutClause}
+                  ${profileOptOutClause}
                   AND NOT (
                     e.envelope->>'kind' = 'faq'
                     AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
                   )
                   AND (
-                    (to_jsonb(c)->>'last_inbound_at') IS NULL
+                    c.conversation_id LIKE 'conv_tg_%'
+                    OR (to_jsonb(c)->>'last_inbound_at') IS NULL
                     OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
                   )
                 ORDER BY e.event_id
@@ -231,6 +292,9 @@ export async function dispatchPendingReplies(
 
           const candidate = peek.rows[0];
           if (!candidate) return null;
+          if (!conversationMatchesChannel(candidate.conversation_id, channel)) {
+            return null;
+          }
 
           // 2. Lock persistence_controls FOR SHARE first (if present), then persistence_conversations FOR UPDATE
           // to strictly preserve global lock order: controls -> conversations -> effects.
@@ -286,8 +350,35 @@ export async function dispatchPendingReplies(
             return null;
           }
           const lastInboundAt = convLock.rows[0]?.last_inbound_at ?? null;
-          if (lastInboundAt && !isWithin24hReplyWindow(lastInboundAt, checkNow)) {
+          // Telegram LIVE channel (test period) has NO 24-hour reply window (WhatsApp rule does not apply).
+          if (!candidate.conversation_id.startsWith("conv_tg_") && lastInboundAt && !isWithin24hReplyWindow(lastInboundAt, checkNow)) {
             return null;
+          }
+
+          // Re-verify opt-out state under the locked row (opaque worker_ref only) so concurrent STOP never races a send.
+          if (hasTelegramRoutesTable) {
+            const tgOpt = await sql<{ opted_out: boolean }>`
+              SELECT (opted_out_at IS NOT NULL) AS opted_out
+              FROM desk_telegram_routes
+              WHERE environment = ${row.environment}
+                AND inbox_id = ${row.inbox_id}
+                AND worker_ref = ${row.worker_ref}
+              LIMIT 1
+            `.execute(trx);
+            if (tgOpt.rows[0]?.opted_out === true) {
+              return null;
+            }
+          }
+          if (hasWorkerProfilesTable) {
+            const profOpt = await sql<{ opt_in_status: string }>`
+              SELECT opt_in_status
+              FROM worker_profiles
+              WHERE worker_ref = ${row.worker_ref}
+              LIMIT 1
+            `.execute(trx);
+            if (profOpt.rows[0]?.opt_in_status === "opted_out") {
+              return null;
+            }
           }
 
           // Acquire session advisory lock ONLY for this single row-locked candidate.

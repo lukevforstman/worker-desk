@@ -5,7 +5,7 @@
 //     with frozen contracts/reply.schema.json which has additionalProperties: false).
 //   - Persists FAQ replies AND last_inbound_at atomically in ONE PostgreSQL transaction.
 import { randomUUID } from "node:crypto";
-import { sql, type Kysely } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import type { MetaAdapterConfig } from "../adapter/meta/config.ts";
 import {
   createMetaIngress,
@@ -16,6 +16,19 @@ import {
 } from "../adapter/meta/ingress.ts";
 import type { DeliveryObservation, InboundEvent } from "../adapter/meta/normalize.ts";
 import type { DurableReceipt } from "../adapter/meta/receipt.ts";
+import type { TelegramAdapterConfig } from "../adapter/telegram/config.ts";
+import {
+  createTelegramIngress,
+  type TelegramInboundSinkInput,
+  type TelegramIngressDeps,
+  type TelegramIngressResponse,
+  type TelegramWebhookRequest,
+} from "../adapter/telegram/telegram-ingress.ts";
+import {
+  markTelegramDisclosed,
+  recordTelegramUpdateReceipt,
+  saveTelegramRoute,
+} from "../adapter/telegram/telegram-store.ts";
 import {
   persistStage1CaseIntake,
   type AcknowledgmentReplyRecord,
@@ -52,6 +65,11 @@ export interface Stage1InboundSinkDeps {
   nextId?: () => string;
   caseCheckpoint?: CaseIntakeCheckpoint;
   faqCheckpoint?: FaqIntakeCheckpoint;
+  /** Optional transactional hook executed INSIDE the intake PostgreSQL transaction right before commit. */
+  onBeforeCommit?: (
+    trx: Transaction<PersistenceDatabase>,
+    context: { event: InboundEvent; receipt: DurableReceipt; input: InboundSinkInput },
+  ) => Promise<void>;
   onReceipt?: (receipt: DurableReceipt, full?: MultiEffectReceipt) => void;
 }
 
@@ -60,6 +78,10 @@ export interface Stage1MetaIngressDeps extends Stage1InboundSinkDeps {
   diagnostics?: (diagnostic: IngressDiagnostic) => void;
   newEventId?: () => string;
 }
+
+export interface Stage1TelegramIngressDeps
+  extends Stage1InboundSinkDeps,
+    Omit<TelegramIngressDeps, "inboundSink" | "now"> {}
 
 function toNormalizedEvent(event: InboundEvent): NormalizedEvent {
   return { ...event };
@@ -72,9 +94,13 @@ function toNormalizedEvent(event: InboundEvent): NormalizedEvent {
 async function persistStage1FaqAtomic(
   db: Kysely<PersistenceDatabase>,
   input: PersistInput,
-  options: { checkpoint?: FaqIntakeCheckpoint; firstContactDisclosureText?: string } = {},
+  options: {
+    checkpoint?: FaqIntakeCheckpoint;
+    firstContactDisclosureText?: string;
+    onBeforeCommit?: (trx: Transaction<PersistenceDatabase>, receipt: PersistReceipt) => Promise<void>;
+  } = {},
 ): Promise<PersistReceipt> {
-  const { checkpoint, firstContactDisclosureText } = options;
+  const { checkpoint, firstContactDisclosureText, onBeforeCommit } = options;
   const { event, decision, effect } = input;
   if (effect.kind !== "reply" || decision.kind !== "answer_faq") {
     throw new PersistenceRejected("references");
@@ -234,12 +260,16 @@ async function persistStage1FaqAtomic(
       .execute();
     if (checkpoint) await checkpoint("after_faq_effect");
 
-    return {
+    const committedReceipt: PersistReceipt = {
       status: "committed",
       event_id: event.event_id,
       action_id: decision.action_id,
       effect: { kind: "reply", id: effect.value.reply_id },
     };
+    if (onBeforeCommit) {
+      await onBeforeCommit(trx, committedReceipt);
+    }
+    return committedReceipt;
   });
 }
 
@@ -347,7 +377,8 @@ export function createStage1InboundSink(
   const now = deps.now ?? (() => new Date());
   const nextId = deps.nextId ?? randomUUID;
 
-  return async function stage1InboundSink({ event, transcript }): Promise<DurableReceipt | null> {
+  return async function stage1InboundSink(sinkInput): Promise<DurableReceipt | null> {
+    const { event, transcript } = sinkInput;
     // 1. Resolve historical replay BEFORE applying current routing context or automation_state.
     const historical = await resolveHistoricalReplay(deps.db, event);
     if (historical) {
@@ -433,7 +464,27 @@ export function createStage1InboundSink(
         acknowledgment,
       };
 
-      const multi = await persistStage1CaseIntake(deps.db, intakeInput, deps.caseCheckpoint);
+      const multi = await persistStage1CaseIntake(
+        deps.db,
+        intakeInput,
+        deps.caseCheckpoint,
+        deps.onBeforeCommit
+          ? async (trx, committed) => {
+              const txReceipt: DurableReceipt = {
+                status: committed.status,
+                dedupe_key: event.dedupe_key,
+                environment: event.environment,
+                inbox_id: event.inbox_id,
+                worker_ref: event.worker_ref,
+                conversation_id: event.conversation_id,
+                event_id: committed.event_id,
+                action_id: committed.action_id,
+                effect: committed.effect,
+              };
+              await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
+            }
+          : undefined,
+      );
       const receipt: DurableReceipt = {
         status: multi.status,
         dedupe_key: event.dedupe_key,
@@ -452,6 +503,22 @@ export function createStage1InboundSink(
     const persisted = await persistStage1FaqAtomic(deps.db, routed.input, {
       checkpoint: deps.faqCheckpoint,
       firstContactDisclosureText: deps.firstContactDisclosureText,
+      onBeforeCommit: deps.onBeforeCommit
+        ? async (trx, committed) => {
+            const txReceipt: DurableReceipt = {
+              status: committed.status,
+              dedupe_key: event.dedupe_key,
+              environment: event.environment,
+              inbox_id: event.inbox_id,
+              worker_ref: event.worker_ref,
+              conversation_id: event.conversation_id,
+              event_id: committed.event_id,
+              action_id: committed.action_id,
+              effect: committed.effect,
+            };
+            await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
+          }
+        : undefined,
     });
     const receipt: DurableReceipt = {
       status: persisted.status,
@@ -479,6 +546,90 @@ export function createStage1MetaIngress(
     inboundSink,
     statusSink,
     diagnostics: deps.diagnostics,
+    newEventId: deps.newEventId,
+    now: deps.now,
+  });
+}
+
+/**
+ * Wires Telegram LIVE (test period) ingress through the exact same Stage 1 routeInbound + FAQ match
+ * path as Meta: a first message matching an approved FAQ card produces the FAQ reply with ZERO cases,
+ * while Telegram ingress handles canonical EN/NL first-contact disclosure independently.
+ */
+export function createStage1TelegramIngress(
+  config: TelegramAdapterConfig,
+  deps: Stage1TelegramIngressDeps,
+): (request: TelegramWebhookRequest) => Promise<TelegramIngressResponse> {
+  const inboundSink = createStage1InboundSink({
+    db: deps.db,
+    cards: deps.cards,
+    now: deps.now,
+    nextId: deps.nextId,
+    caseCheckpoint: deps.caseCheckpoint,
+    faqCheckpoint: deps.faqCheckpoint,
+    onReceipt: deps.onReceipt,
+    resolveContext: async (event) => {
+      const ctx = await deps.resolveContext(event);
+      if (!ctx) return undefined;
+      // Telegram ingress delivers and records its own canonical EN/NL disclosure independently,
+      // so routeInbound evaluates approved FAQ matches on first contact identically to Meta.
+      return {
+        ...ctx,
+        firstContact: false,
+      };
+    },
+    onBeforeCommit: async (trx, { event, receipt, input }) => {
+      const meta = (input as TelegramInboundSinkInput).telegramMeta;
+      if (!meta) return;
+      // Persist route + disclosure marker (disclosed_at, tg:disclosure:..., disclosure_state='pending')
+      // + update_id receipt INSIDE the exact same PostgreSQL transaction as the case/FAQ intake.
+      await saveTelegramRoute(trx, {
+        environment: event.environment,
+        inboxId: event.inbox_id,
+        workerRef: event.worker_ref,
+        conversationId: event.conversation_id,
+        telegramChatId: meta.rawChatId,
+        telegramUserId: meta.rawUserId,
+      });
+      await markTelegramDisclosed(trx, {
+        environment: event.environment,
+        inboxId: event.inbox_id,
+        workerRef: event.worker_ref,
+        conversationId: event.conversation_id,
+        language: meta.locale,
+        noticeKey: meta.disclosureNoticeKey,
+        at: event.received_at,
+      });
+      await recordTelegramUpdateReceipt(trx, {
+        environment: event.environment,
+        inboxId: event.inbox_id,
+        updateId: meta.updateId,
+        receipt,
+        at: event.received_at,
+      });
+      if (deps.onBeforeCommit) {
+        await deps.onBeforeCommit(trx, { event, receipt, input });
+      }
+    },
+  });
+  return createTelegramIngress(config, {
+    inboundSink,
+    atomicIntakeTransaction: true,
+    onTelegramRoute: deps.onTelegramRoute,
+    getRouteState: deps.getRouteState,
+    onMarkDisclosed: deps.onMarkDisclosed,
+    claimDisclosureForSend: deps.claimDisclosureForSend,
+    completeDisclosureClaim: deps.completeDisclosureClaim,
+    onMarkDisclosureDelivered: deps.onMarkDisclosureDelivered,
+    onMarkOptedOut: deps.onMarkOptedOut,
+    sendBotNotice: deps.sendBotNotice,
+    getUpdateReceipt: deps.getUpdateReceipt,
+    recordUpdateReceipt: deps.recordUpdateReceipt,
+    onStoreTranscript: deps.onStoreTranscript,
+    onTranscript: deps.onTranscript,
+    conversationLock: deps.conversationLock,
+    onRateLimited: deps.onRateLimited,
+    rateLimiter: deps.rateLimiter,
     newEventId: deps.newEventId,
     now: deps.now,
   });

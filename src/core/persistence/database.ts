@@ -179,6 +179,35 @@ export interface PersistenceDatabase {
     conversation_id: string;
     created_at: Date | string;
   };
+  desk_telegram_routes: {
+    environment: Environment;
+    inbox_id: string;
+    worker_ref: string;
+    conversation_id: string;
+    telegram_chat_id: string;
+    telegram_user_id: string;
+    disclosed_at: Date | string | null;
+    disclosure_delivered_at: Date | string | null;
+    disclosure_locale: "en" | "nl" | null;
+    disclosure_notice_key: string | null;
+    disclosure_state: "pending" | "sending" | "delivered" | "unknown" | null;
+    disclosure_claim_id: string | null;
+    opted_out_at: Date | string | null;
+    updated_at: Date | string;
+  };
+  desk_telegram_updates: {
+    environment: Environment;
+    inbox_id: string;
+    update_id: number | string;
+    dedupe_key: string;
+    worker_ref: string;
+    conversation_id: string;
+    event_id: string;
+    action_id: string;
+    effect_kind: string;
+    effect_id: string;
+    received_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -218,5 +247,13 @@ export async function migrateMetaCloudRoutes(
   direction: "up" | "down",
 ): Promise<void> {
   const file = direction === "up" ? "0004_meta_cloud_routes.up.sql" : "0004_meta_cloud_routes.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateTelegramRoutes(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0006_telegram_routes.up.sql" : "0006_telegram_routes.down.sql";
   await runMigrationFile(db, file);
 }
