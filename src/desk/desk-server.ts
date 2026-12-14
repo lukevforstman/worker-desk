@@ -9,9 +9,18 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, normalize } from "node:path";
 import type { Kysely } from "kysely";
 import { ControlError } from "../core/cases/controls.ts";
+import {
+  FaqStoreError,
+  getApprovedFaqAnswer,
+  getFaqCardHistory,
+  importFaqCardsJson,
+  listFaqCards,
+  updateFaqCard,
+  validateFaqGdpr,
+} from "../core/cases/faq-store.ts";
 import { HandbackError } from "../core/cases/handback.ts";
 import { CaseLifecycleError, type CaseActorScope, type OutcomeCode } from "../core/cases/lifecycle.ts";
-import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
+import type { CaseQueue, Environment, FaqStatus, PersistenceDatabase } from "../core/persistence/database.ts";
 import type { MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
@@ -487,6 +496,97 @@ export function createDeskServer(config: DeskServerConfig): Server {
           return;
         }
 
+        if (req.method === "GET" && path === "/api/faqs") {
+          const result = await listFaqCards(db, environment);
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/faqs/serve") {
+          const intent = (url.searchParams.get("intent") ?? "").trim();
+          const locale = (url.searchParams.get("locale") ?? "").trim();
+          if (!intent || !locale) {
+            sendJson(res, 400, { error: "invalid_query", message: "intent and locale are required." });
+            return;
+          }
+          const result = await getApprovedFaqAnswer(db, { environment, intent, locale });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (req.method === "POST" && path === "/api/faqs/import") {
+          const body = await readJson(req);
+          const payload = body.raw_json !== undefined ? body.raw_json : body.cards;
+          const result = await importFaqCardsJson(db, {
+            rawJson: payload,
+            environment,
+            actor: staff.actor,
+            at: nowIso,
+          });
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+
+        const faqHistMatch = path.match(/^\/api\/faqs\/([^/]+)\/([^/]+)\/history$/);
+        if (req.method === "GET" && faqHistMatch) {
+          const history = await getFaqCardHistory(db, {
+            environment,
+            card_id: decodeURIComponent(faqHistMatch[1]!),
+            locale: decodeURIComponent(faqHistMatch[2]!),
+          });
+          sendJson(res, 200, { history });
+          return;
+        }
+
+        const faqCardMatch = path.match(/^\/api\/faqs\/([^/]+)\/([^/]+)$/);
+        if (req.method === "PUT" && faqCardMatch) {
+          const urlCardId = decodeURIComponent(faqCardMatch[1]!);
+          const urlLocale = decodeURIComponent(faqCardMatch[2]!);
+          // Run GDPR guard on URL :cardId and :locale BEFORE body/DB card lookup.
+          validateFaqGdpr({ card_id: urlCardId, sup_id: "", intent: "", locale: urlLocale, text: "" });
+          const body = await readJson(req);
+          if (body.text !== undefined && typeof body.text !== "string") {
+            sendJson(res, 400, { error: "invalid_text", message: "text must be a string." });
+            return;
+          }
+          if (body.status !== undefined && typeof body.status !== "string") {
+            sendJson(res, 400, { error: "invalid_status", message: "status must be a string." });
+            return;
+          }
+          if (body.review_by !== undefined && typeof body.review_by !== "string") {
+            sendJson(res, 400, { error: "invalid_date", message: "review_by must be a string." });
+            return;
+          }
+          if (body.fallback_queue !== undefined && typeof body.fallback_queue !== "string") {
+            sendJson(res, 400, { error: "invalid_queue", message: "fallback_queue must be a string." });
+            return;
+          }
+          if (body.aliases !== undefined && (!Array.isArray(body.aliases) || body.aliases.some((a) => typeof a !== "string"))) {
+            sendJson(res, 400, { error: "invalid_aliases", message: "aliases must be an array of strings." });
+            return;
+          }
+          const updated = await updateFaqCard(db, {
+            environment,
+            card_id: urlCardId,
+            locale: urlLocale,
+            actor: staff.actor,
+            requested_card_id: "card_id" in body ? body.card_id : undefined,
+            requested_locale: "locale" in body ? body.locale : undefined,
+            intent: "intent" in body ? body.intent : undefined,
+            source_ref: "source_ref" in body ? body.source_ref : undefined,
+            text: body.text as string | undefined,
+            status: body.status as FaqStatus | undefined,
+            policy_owner: body.policy_owner !== undefined ? (body.policy_owner as string | null) : undefined,
+            approved_by: body.approved_by !== undefined ? (body.approved_by as string | null) : undefined,
+            review_by: body.review_by as string | undefined,
+            fallback_queue: body.fallback_queue as CaseQueue | undefined,
+            aliases: body.aliases as string[] | undefined,
+            at: nowIso,
+          });
+          sendJson(res, 200, { ok: true, card: updated });
+          return;
+        }
+
         if (req.method === "GET" && path === "/api/controls/automation") {
           const ctrl = await getAutomationControl(db, environment);
           sendJson(res, 200, ctrl);
@@ -534,6 +634,14 @@ export function createDeskServer(config: DeskServerConfig): Server {
 
       sendJson(res, 404, { error: "not_found" });
     } catch (err) {
+      if (err instanceof FaqStoreError) {
+        sendJson(res, err.httpStatus, { error: err.code, message: err.message, ...(err.details ?? {}) });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: "invalid_json", message: "Request body is not valid JSON." });
+        return;
+      }
       if (err instanceof TriageValidationError) {
         const status = err.code === "template_unapproved" ? 403 : 400;
         sendJson(res, status, { error: err.code, message: err.message, ...(err.details ?? {}) });

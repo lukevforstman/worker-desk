@@ -18,6 +18,7 @@ export type NextActionType = "review" | "call" | "reply" | "escalate" | "follow_
 export type WaitingOn = "worker" | "internal" | "none";
 export type WorkerLanguage = "en" | "nl" | "pl" | "ro" | "other";
 export type TaskStatus = "open" | "snoozed" | "done";
+export type FaqStatus = "draft" | "approved" | "retired";
 
 export interface Inbox {
   environment: Environment;
@@ -179,6 +180,28 @@ export interface PersistenceDatabase {
     conversation_id: string;
     created_at: Date | string;
   };
+  faq_cards: {
+    environment: Environment;
+    card_id: string;
+    sup_id: string;
+    intent: string;
+    version: number;
+    locale: string;
+    status: FaqStatus;
+    text: string;
+    aliases: string[];
+    policy_owner: string | null;
+    approved_by: string | null;
+    source_ref: string;
+    effective_from: Date | string;
+    review_by: Date | string;
+    fallback_queue: CaseQueue;
+    synthetic: boolean;
+    is_current: boolean;
+    updated_by: string;
+    created_at: Date | string;
+    updated_at: Date | string;
+  };
   desk_telegram_routes: {
     environment: Environment;
     inbox_id: string;
@@ -247,6 +270,14 @@ export async function migrateMetaCloudRoutes(
   direction: "up" | "down",
 ): Promise<void> {
   const file = direction === "up" ? "0004_meta_cloud_routes.up.sql" : "0004_meta_cloud_routes.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateFaqCards(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0005_faq_cards.up.sql" : "0005_faq_cards.down.sql";
   await runMigrationFile(db, file);
 }
 

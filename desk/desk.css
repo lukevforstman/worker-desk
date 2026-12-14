@@ -133,7 +133,7 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-side { background: var(--surface); border-right: 1px solid var(--line); padding: 12px; overflow-y: auto; gap: 3px; }
 .dk-side h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 10px 8px 4px; }
 .dk-side hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; width: 100%; }
-.dk-mode-seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 6px; }
+.dk-mode-seg { display: grid; grid-template-columns: 1fr 1fr 1fr; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 6px; }
 .dk-mode-seg button { border: 0; background: var(--bg); color: var(--muted); padding: 7px 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
 .dk-mode-seg button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 .dk-q {
@@ -193,6 +193,23 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-pill.p-ch-whatsapp { background: #e6f4ea; color: #137333; }
 [data-theme="dark"] .dk-pill.p-ch-telegram { background: #14324a; color: #7cc4ff; }
 [data-theme="dark"] .dk-pill.p-ch-whatsapp { background: #123321; color: #7be0a2; }
+.dk-pill.p-approved { background: var(--teal-tint); color: var(--teal-text); }
+.dk-pill.p-draft { background: var(--time-tint); color: var(--time); }
+.dk-pill.p-retired { background: var(--sunk); color: var(--muted); }
+.dk-pill.p-conflict { background: var(--urgent-tint); color: var(--urgent); }
+.dk-faq-conflict-bar {
+  background: var(--urgent-tint); color: var(--urgent); border-bottom: 1px solid var(--urgent);
+  padding: 10px 14px; font-size: 12px; font-weight: 600; display: flex; flex-direction: column; gap: 4px;
+}
+.dk-faq-wrap { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.dk-faq-form textarea {
+  width: 100%; min-height: 96px; padding: 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink); font-family: inherit; font-size: 14px; resize: vertical;
+}
+.dk-faq-hist-row {
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface);
+  display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+}
 
 /* Case View + 320px Worker/Case Sidebar */
 .dk-case { background: var(--bg); }
