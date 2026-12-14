@@ -204,7 +204,8 @@ export async function dispatchPendingReplies(
                     AND COALESCE(ctrl.automation_enabled, true) = false
                   )
                   AND (
-                    (to_jsonb(c)->>'last_inbound_at') IS NULL
+                    c.conversation_id LIKE 'conv_tg_%'
+                    OR (to_jsonb(c)->>'last_inbound_at') IS NULL
                     OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
                   )
                 ORDER BY e.event_id
@@ -222,7 +223,8 @@ export async function dispatchPendingReplies(
                     AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
                   )
                   AND (
-                    (to_jsonb(c)->>'last_inbound_at') IS NULL
+                    c.conversation_id LIKE 'conv_tg_%'
+                    OR (to_jsonb(c)->>'last_inbound_at') IS NULL
                     OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
                   )
                 ORDER BY e.event_id
@@ -286,7 +288,8 @@ export async function dispatchPendingReplies(
             return null;
           }
           const lastInboundAt = convLock.rows[0]?.last_inbound_at ?? null;
-          if (lastInboundAt && !isWithin24hReplyWindow(lastInboundAt, checkNow)) {
+          // Telegram demo transport has NO 24-hour reply window (WhatsApp rule does not apply).
+          if (!candidate.conversation_id.startsWith("conv_tg_") && lastInboundAt && !isWithin24hReplyWindow(lastInboundAt, checkNow)) {
             return null;
           }
 

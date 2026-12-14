@@ -24,6 +24,15 @@ import {
   saveMetaWaRoute,
 } from "./adapter/meta/meta-store.ts";
 import { verifySignature } from "./adapter/meta/signature.ts";
+import { loadTelegramConfigFromEnv, parseTelegramEnabled } from "./adapter/telegram/config.ts";
+import { createTelegramIngress } from "./adapter/telegram/telegram-ingress.ts";
+import { createTelegramOutboundSender } from "./adapter/telegram/telegram-outbound.ts";
+import { createTelegramWebhookHttpServer } from "./adapter/telegram/telegram-server.ts";
+import {
+  ensureTelegramRoutesTable,
+  getTelegramChatId,
+  saveTelegramRoute,
+} from "./adapter/telegram/telegram-store.ts";
 import { createWahaIngress } from "./adapter/waha/waha-ingress.ts";
 import { createWahaOutboundSender } from "./adapter/waha/waha-outbound.ts";
 import { createWahaWebhookHttpServer } from "./adapter/waha/waha-server.ts";
@@ -44,8 +53,10 @@ import type { RoutingCard } from "./core/routing/route.ts";
 import { createDeskServer } from "./desk/desk-server.ts";
 import { ensureDeskTables, storeProtectedTranscript } from "./desk/desk-store.ts";
 import { createWebhookHttpServer } from "./integration/http-webhook.ts";
-import { applyDeliveryStatus, dispatchPendingReplies } from "./integration/outbound-dispatch.ts";
+import { applyDeliveryStatus, dispatchPendingReplies, type OutboundSender } from "./integration/outbound-dispatch.ts";
 import { createStage1InboundSink, createStage1MetaIngress } from "./integration/stage1-pipeline.ts";
+
+export { parseTelegramEnabled };
 
 export type WhatsAppTransport = "meta" | "waha";
 
@@ -82,6 +93,100 @@ export interface MetaRuntimeOptions {
   staticDir?: string;
   now?: () => Date;
   fetchImpl?: typeof fetch;
+  /** Optional Telegram DEMO outbound sender routed for conv_tg_* conversations when TELEGRAM_ENABLED=true. */
+  telegramSender?: OutboundSender;
+}
+
+export interface TelegramDemoRuntimeOptions {
+  db: Kysely<PersistenceDatabase>;
+  cards: readonly RoutingCard[];
+  environment: Environment;
+  inboxId: string;
+  providerAccountId: string;
+  phoneNumberId: string;
+  botToken: string;
+  webhookSecret: string;
+  workerRefSalt: string;
+  apiBaseUrl?: string;
+  timeoutMs?: number;
+  webhookPath?: string;
+  now?: () => Date;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Builds the Telegram DEMO webhook server + OutboundSender (DEMO ONLY — swaps out for Meta Cloud API).
+ */
+export function buildTelegramDemoComponents(options: TelegramDemoRuntimeOptions): {
+  telegramServer: Server;
+  telegramSender: OutboundSender;
+} {
+  const now = options.now ?? (() => new Date());
+  const telegramSender = createTelegramOutboundSender({
+    botToken: options.botToken,
+    apiBaseUrl: options.apiBaseUrl,
+    timeoutMs: options.timeoutMs,
+    fetchImpl: options.fetchImpl,
+    resolveChatId: (lookup) => getTelegramChatId(options.db, lookup),
+  });
+
+  const inboundSink = createStage1InboundSink({
+    db: options.db,
+    cards: options.cards,
+    now,
+    resolveContext: () => ({
+      locale: "en",
+      automation: "auto",
+      firstContact: false,
+    }),
+  });
+
+  const ingress = createTelegramIngress(
+    {
+      environment: options.environment,
+      inboxId: options.inboxId,
+      providerAccountId: options.providerAccountId,
+      phoneNumberId: options.phoneNumberId,
+      botToken: options.botToken,
+      webhookSecret: options.webhookSecret,
+      workerRefSalt: options.workerRefSalt,
+      apiBaseUrl: options.apiBaseUrl,
+      timeoutMs: options.timeoutMs,
+    },
+    {
+      inboundSink,
+      now,
+      onTelegramRoute: async (route) => {
+        await saveTelegramRoute(options.db, route);
+      },
+      onTranscript: async ({ event, transcript }) => {
+        if (event.text_ref) {
+          await storeProtectedTranscript(options.db, {
+            text_ref: event.text_ref,
+            conversation_id: event.conversation_id,
+            environment: event.environment,
+            body: transcript.body,
+          });
+        }
+        void dispatchPendingReplies(options.db, telegramSender, { now }).catch(() => {});
+      },
+    },
+  );
+
+  const telegramServer = createTelegramWebhookHttpServer({
+    ingress,
+    webhookPath: options.webhookPath ?? "/webhooks/telegram",
+  });
+
+  return { telegramServer, telegramSender };
+}
+
+function routeOutboundByConversation(
+  primarySender: OutboundSender,
+  telegramSender?: OutboundSender,
+): OutboundSender {
+  if (!telegramSender) return primarySender;
+  return (req) => (req.conversation_id.startsWith("conv_tg_") ? telegramSender(req) : primarySender(req));
 }
 
 /**
@@ -172,7 +277,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     inboxId: options.inboxId,
     staticDir: options.staticDir,
     now,
-    outboundSender: metaOutboundSender,
+    outboundSender: routeOutboundByConversation(metaOutboundSender, options.telegramSender),
     templateSender: metaTemplateSender,
   });
 
@@ -197,6 +302,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
 
 async function main(): Promise<void> {
   const transport = parseWhatsAppTransport(process.env.WHATSAPP_TRANSPORT);
+  const telegramEnabled = parseTelegramEnabled(process.env.TELEGRAM_ENABLED);
   const databaseUrl = requiredEnv("DATABASE_URL");
   const deskPort = Number(process.env.DESK_PORT || "8787");
   const webhookPort = Number(process.env.WAHA_BRIDGE_PORT || process.env.WEBHOOK_PORT || "8789");
@@ -236,6 +342,38 @@ async function main(): Promise<void> {
       .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
       .execute();
 
+    let telegramServer: Server | undefined;
+    let telegramSender: OutboundSender | undefined;
+    let telegramPort = 8790;
+    let telegramPath = "/webhooks/telegram";
+    if (telegramEnabled) {
+      await ensureTelegramRoutesTable(db);
+      const tgCfg = loadTelegramConfigFromEnv(process.env, {
+        environment,
+        inboxId,
+        providerAccountId: wabaId,
+        phoneNumberId,
+      });
+      telegramPort = tgCfg.webhookPort;
+      telegramPath = tgCfg.webhookPath;
+      const tgBuilt = buildTelegramDemoComponents({
+        db,
+        cards,
+        environment,
+        inboxId,
+        providerAccountId: wabaId,
+        phoneNumberId,
+        botToken: tgCfg.botToken,
+        webhookSecret: tgCfg.webhookSecret,
+        workerRefSalt: tgCfg.workerRefSalt,
+        apiBaseUrl: tgCfg.apiBaseUrl,
+        timeoutMs: tgCfg.timeoutMs,
+        webhookPath: tgCfg.webhookPath,
+      });
+      telegramServer = tgBuilt.telegramServer;
+      telegramSender = tgBuilt.telegramSender;
+    }
+
     const { deskServer, webhookServer } = buildMetaTransportRuntime({
       db,
       cards,
@@ -252,14 +390,20 @@ async function main(): Promise<void> {
       graphBaseUrl: process.env.META_GRAPH_BASE_URL?.trim() || "https://graph.facebook.com",
       webhookPath: process.env.META_WEBHOOK_PATH?.trim() || "/webhooks/whatsapp",
       staticDir,
+      telegramSender,
     });
 
     deskServer.listen(deskPort, "0.0.0.0", () => {
-      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta)`);
+      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_demo=${telegramEnabled})`);
     });
     webhookServer.listen(webhookPort, "0.0.0.0", () => {
       console.log(`[vps] Meta Cloud webhook listening on 0.0.0.0:${webhookPort} (env=${environment})`);
     });
+    if (telegramServer) {
+      telegramServer.listen(telegramPort, "0.0.0.0", () => {
+        console.log(`[vps] Telegram DEMO webhook listening on 0.0.0.0:${telegramPort}${telegramPath} (demo only)`);
+      });
+    }
     return;
   }
 
@@ -335,21 +479,58 @@ async function main(): Promise<void> {
     },
   );
 
+  let telegramServer: Server | undefined;
+  let telegramSender: OutboundSender | undefined;
+  let telegramPort = 8790;
+  let telegramPath = "/webhooks/telegram";
+  if (telegramEnabled) {
+    await ensureTelegramRoutesTable(db);
+    const tgCfg = loadTelegramConfigFromEnv(process.env, {
+      environment,
+      inboxId,
+      providerAccountId,
+      phoneNumberId,
+    });
+    telegramPort = tgCfg.webhookPort;
+    telegramPath = tgCfg.webhookPath;
+    const tgBuilt = buildTelegramDemoComponents({
+      db,
+      cards,
+      environment,
+      inboxId,
+      providerAccountId,
+      phoneNumberId,
+      botToken: tgCfg.botToken,
+      webhookSecret: tgCfg.webhookSecret,
+      workerRefSalt: tgCfg.workerRefSalt,
+      apiBaseUrl: tgCfg.apiBaseUrl,
+      timeoutMs: tgCfg.timeoutMs,
+      webhookPath: tgCfg.webhookPath,
+    });
+    telegramServer = tgBuilt.telegramServer;
+    telegramSender = tgBuilt.telegramSender;
+  }
+
   const deskServer = createDeskServer({
     db,
     environment,
     inboxId,
     staticDir,
-    outboundSender: wahaSender,
+    outboundSender: routeOutboundByConversation(wahaSender, telegramSender),
   });
   const wahaServer = createWahaWebhookHttpServer({ ingress });
 
   deskServer.listen(deskPort, "0.0.0.0", () => {
-    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha)`);
+    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_demo=${telegramEnabled})`);
   });
   wahaServer.listen(webhookPort, "0.0.0.0", () => {
     console.log(`[vps] WAHA webhook bridge listening on 0.0.0.0:${webhookPort}/webhooks/waha (demo only)`);
   });
+  if (telegramServer) {
+    telegramServer.listen(telegramPort, "0.0.0.0", () => {
+      console.log(`[vps] Telegram DEMO webhook listening on 0.0.0.0:${telegramPort}${telegramPath} (demo only)`);
+    });
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

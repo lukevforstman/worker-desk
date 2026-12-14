@@ -1,0 +1,57 @@
+# Session Receipt — Telegram Demo Transport Adapter + Migration 0006 (DEMO ONLY)
+
+- **Ticket / agent / time (with timezone):** Telegram DEMO transport adapter (`feat/telegram-demo-transport`) / Antigravity (Builder) / 2026-12-14 17:02 CET
+- **Repository + branch + full base and tested HEAD SHAs + dirty?:**
+  - Repository: `lukevforstman/worker-desk`
+  - Branch: `feat/telegram-demo-transport`
+  - Base `main`: `734e297349ba37b05cac5f299e36af1e9b8e84b9`
+  - Tested commit SHA: recorded on Draft PR head (clean working tree)
+  - PR: Draft PR titled `feat(telegram): Telegram demo transport adapter + migration 0006` (NOT merged, NOT deployed)
+- **Approved scope (DEMO ONLY):**
+  - Temporary Telegram Bot API demo transport so Luke can demonstrate phone → Staff Desk → phone while the client Meta WhatsApp portfolio is pending. Swaps out cleanly when Meta Cloud API is live; NOT production and NOT a WhatsApp replacement.
+  - Transport label note: Staff Desk cases do not currently expose a `transport` field, so `transport='telegram'` is recorded here in this session receipt only (no Desk UI redesign).
+- **Change plan followed:**
+  - CREATE `migrations/0006_telegram_routes.up.sql`, `migrations/0006_telegram_routes.down.sql` (reversible protected `desk_telegram_routes` table with `REVOKE ALL FROM PUBLIC`)
+  - CREATE `src/adapter/telegram/config.ts`, `telegram-store.ts`, `telegram-ingress.ts`, `telegram-outbound.ts`, `telegram-server.ts`, `telegram-adapter.integration.test.ts`
+  - MODIFY `src/core/persistence/database.ts` (`desk_telegram_routes` table type + `migrateTelegramRoutes`)
+  - MODIFY `src/vps-start.ts` (minimal `TELEGRAM_ENABLED=true|false` default `false`, `buildTelegramDemoComponents`, composite outbound routing for `conv_tg_*`; `WHATSAPP_TRANSPORT` meta|waha unchanged)
+  - MODIFY `src/integration/outbound-dispatch.ts` & `src/desk/desk-store.ts` (exempt `conv_tg_*` conversations from the WhatsApp 24-hour reply window check; `src/core/cases/controls.ts` untouched)
+  - CREATE `docs/runbooks/telegram-demo.md` (DEMO ONLY setup runbook for Luke)
+  - CREATE `ops/sessions/2026-12-14-telegram-adapter.md`
+  - UNTOUCHED (`0` files changed): `contracts/`, `fixtures/`, `src/core/routing/`, `src/core/cases/`, `desk/`, `src/adapter/meta/`, `src/adapter/waha/`, `migrations/0001*`–`0004*`, PR #30 branch `feat/faq-sync-editor`, `main`.
+- **Files changed (14 files):**
+  - `migrations/0006_telegram_routes.up.sql`
+  - `migrations/0006_telegram_routes.down.sql`
+  - `src/core/persistence/database.ts`
+  - `src/adapter/telegram/config.ts`
+  - `src/adapter/telegram/telegram-store.ts`
+  - `src/adapter/telegram/telegram-ingress.ts`
+  - `src/adapter/telegram/telegram-outbound.ts`
+  - `src/adapter/telegram/telegram-server.ts`
+  - `src/adapter/telegram/telegram-adapter.integration.test.ts`
+  - `src/integration/outbound-dispatch.ts`
+  - `src/desk/desk-store.ts`
+  - `src/vps-start.ts`
+  - `docs/runbooks/telegram-demo.md`
+  - `ops/sessions/2026-12-14-telegram-adapter.md`
+- **Commands run + real results (VERIFIED — Own Run on Disposable PostgreSQL 18.7):**
+  - `npm run check` (`tsc --noEmit`): **PASS** (0 errors)
+  - `git diff --check`: **PASS** (0 issues)
+  - Forbidden-paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FORBIDDEN_CHANGED_COUNT=0`)
+  - `npm test`: **PASS** — `21/21` pass, `0` fail, `0` skipped
+  - `npm run test:baseline`: **PASS** — `15/15` pass, `0` fail, `0` skipped
+  - `node --test src/adapter/telegram/telegram-adapter.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `3/3` pass, `0` fail, `0` skipped (covers a–f, Migration 0006 up/down/reapply + `PUBLIC` revoked, `TELEGRAM_ENABLED`, 1 MiB cap, >36h no-24h-window Telegram reply, full-body timeout & malformed 2xx -> `unknown` zero auto-resend)
+  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `158/158` pass, `0` fail, `0` skipped
+  - **Combined total:** **194/194 PASS, 0 fail, 0 skipped** (`191` main baseline + `3` new Telegram tests)
+- **UNVERIFIED (not yet executed; out of scope for local PR build):**
+  - Webhook registration (`setWebhook`) and HTTPS routing on the real VPS (`srv2175850`)
+  - One-message live test from Luke's phone via real Telegram BotFather bot → Staff Desk → phone
+  - Demo rehearsal use with real client walkthrough
+- **Scope issues or conflicts found:**
+  - Note for reviewer: minimal Telegram-only (`conv_tg_*`) 24-hour window exemptions were added to `src/integration/outbound-dispatch.ts` (+6/-3) and `src/desk/desk-store.ts` (+11/-10) to satisfy the rule *"Telegram has NO 24-hour reply window and NO templates. Do NOT apply the WhatsApp 24h window check to Telegram replies."* WhatsApp 24-hour window enforcement (`src/core/cases/controls.ts` and all non-`conv_tg_` conversations) is completely unchanged.
+- **Owner decision needed:**
+  - Independent Codex ENG-04 review of Draft PR, followed by Luke's merge and VPS deploy decision.
+- **Independent reviewer / review revision and status:**
+  - Codex (ENG-04) — Pending independent review on Draft PR head SHA.
+- **Next owner + next smallest step:**
+  - Codex (ENG-04): independently review Draft PR `feat/telegram-demo-transport` on disposable PostgreSQL and record PASS/FAIL verdict.
