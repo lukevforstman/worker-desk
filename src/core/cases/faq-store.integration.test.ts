@@ -32,6 +32,7 @@ import {
   listFaqCards,
   listServableApprovedFaqs,
   updateFaqCard,
+  validateFaqGdpr,
   type FaqCardContract,
 } from "./faq-store.ts";
 
@@ -1127,4 +1128,117 @@ test("Codex Round 3 Blocker 2: spelled-out month birth dates in EN and NL reject
   assert.equal(afterCard.text, beforeCard.text);
   assert.equal(afterCard.version, beforeCard.version);
   assert.equal(listed.total_count, 4);
+});
+
+test("Codex Residual 1 probe: ordinal dates with no label (e.g. Nth of Month YYYY, EN/NL) rejected 400 with zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const beforeCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  const y90 = String(1900 + 90);
+  const y01 = String(2000 + 1);
+  const y85 = String(1900 + 85);
+  const y99 = String(1900 + 99);
+  const y95 = String(1900 + 95);
+
+  const ordinalSamples: Array<[string, string]> = [
+    ["3rd of October YYYY", `[SYNTHETIC] Reference 3rd of October ${y90}.`],
+    ["1st of January YYYY", `[SYNTHETIC] Reference 1st of January ${y01}.`],
+    ["22nd of May, YYYY", `[SYNTHETIC] Reference 22nd of May, ${y85}.`],
+    ["31st of December YYYY", `[SYNTHETIC] Reference 31st of December ${y99}.`],
+    ["4th of juli YYYY", `[SYNTHETIC] Referentie 4th of juli ${y95}.`],
+    ["NL 3e van oktober YYYY", `[SYNTHETIC] Referentie 3e van oktober ${y90}.`],
+    ["EN October the 3rd, YYYY", `[SYNTHETIC] Reference October the 3rd, ${y90}.`],
+  ];
+
+  for (const [label, sample] of ordinalSamples) {
+    await assert.rejects(
+      async () =>
+        updateFaqCard(db!, {
+          environment: "local",
+          card_id: "FAQ-PAYSLIP-LOCATION",
+          locale: "lv",
+          actor: "staff-joost",
+          text: sample,
+          status: "draft",
+        }),
+      (err: unknown) => err instanceof FaqStoreError && err.code === "gdpr_violation" && err.httpStatus === 400,
+      `Expected 400 gdpr_violation for [${label}]`,
+    );
+  }
+
+  const afterCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  assert.equal(afterCard.text, beforeCard.text);
+  assert.equal(afterCard.version, beforeCard.version);
+});
+
+test("Codex Residual 2 probe: prohibited value in locale field rejected 400 gdpr_violation in validateFaqGdpr and PUT /api/faqs with zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const beforeCard = (await listFaqCards(db, "local")).cards.find(
+    (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+  )!;
+  const bsnPlaceholder = "9".repeat(9);
+  const arabicBsnPlaceholder = toScriptDigits(bsnPlaceholder, 0x0660);
+
+  // 1. Direct validateFaqGdpr rejects prohibited values in locale with field === "locale"
+  for (const badLocale of [bsnPlaceholder, arabicBsnPlaceholder, `3rd of October ${1900 + 90}`, "diagnosis"]) {
+    assert.throws(
+      () =>
+        validateFaqGdpr({
+          card_id: "FAQ-LOCALE-CHECK",
+          sup_id: "SUP-01",
+          intent: "payslip_location",
+          locale: badLocale,
+          text: "[SYNTHETIC] Safe portal help.",
+        }),
+      (err: unknown) =>
+        err instanceof FaqStoreError &&
+        err.code === "gdpr_violation" &&
+        err.httpStatus === 400 &&
+        err.details?.field === "locale",
+    );
+  }
+
+  // 2. HTTP PUT /api/faqs/:cardId/:locale rejects prohibited locale in request body with 400 and zero writes
+  const server = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-one" });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "joost", password: "joost" }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+
+    const putRes = await fetch(`${baseUrl}/api/faqs/FAQ-PAYSLIP-LOCATION/lv`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        locale: bsnPlaceholder,
+        text: "[SYNTHETIC] Should NOT be saved when locale violates GDPR.",
+        status: "draft",
+      }),
+    });
+    assert.equal(putRes.status, 400);
+    const putJson = (await putRes.json()) as { error: string; field?: string };
+    assert.equal(putJson.error, "gdpr_violation");
+    assert.equal(putJson.field, "locale");
+
+    const afterCard = (await listFaqCards(db, "local")).cards.find(
+      (c) => c.card_id === "FAQ-PAYSLIP-LOCATION" && c.locale === "lv",
+    )!;
+    assert.equal(afterCard.text, beforeCard.text);
+    assert.equal(afterCard.version, beforeCard.version);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
 });

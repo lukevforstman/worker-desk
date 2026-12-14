@@ -566,6 +566,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             locale: decodeURIComponent(faqCardMatch[2]!),
             actor: staff.actor,
             requested_card_id: "card_id" in body ? body.card_id : undefined,
+            requested_locale: "locale" in body ? body.locale : undefined,
             intent: "intent" in body ? body.intent : undefined,
             source_ref: "source_ref" in body ? body.source_ref : undefined,
             text: body.text as string | undefined,

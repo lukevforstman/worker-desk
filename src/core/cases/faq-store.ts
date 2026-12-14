@@ -88,10 +88,12 @@ const validateFaqCardSchema = ajv.compile(faqCardSchema);
 const MONTH_NAMES =
   "(?:january|januari|jan\\.?|february|februari|feb\\.?|march|maart|mar\\.?|mrt\\.?|april|apr\\.?|may|mei|june|juni|jun\\.?|july|juli|jul\\.?|august|augustus|aug\\.?|september|sept\\.?|sep\\.?|october|oktober|oct\\.?|okt\\.?|november|nov\\.?|december|dec\\.?)";
 
+const ORDINAL_DAY = "(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|de|ste|e)?";
+
 const SPELLED_MONTH_DOB_RE = new RegExp(
-  `\\b(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?[\\s,./-]+${MONTH_NAMES}[\\s,./-]+(?:19|20)\\d{2}\\b` +
-    `|\\b${MONTH_NAMES}[\\s,./-]+(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?[\\s,./-]+(?:19|20)\\d{2}\\b` +
-    `|\\b(?:19|20)\\d{2}[\\s,./-]+${MONTH_NAMES}[\\s,./-]+(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?\\b`,
+  `\\b${ORDINAL_DAY}(?:[\\s,./-]+(?:of|van)[\\s,./-]+|[\\s,./-]+)${MONTH_NAMES}[\\s,./-]+(?:19|20)\\d{2}\\b` +
+    `|\\b${MONTH_NAMES}(?:[\\s,./-]+the[\\s,./-]+|[\\s,./-]+)${ORDINAL_DAY}[\\s,./-]+(?:19|20)\\d{2}\\b` +
+    `|\\b(?:19|20)\\d{2}[\\s,./-]+${MONTH_NAMES}[\\s,./-]+${ORDINAL_DAY}\\b`,
   "i",
 );
 
@@ -198,6 +200,7 @@ export function validateFaqGdpr(card: {
   card_id: string;
   sup_id: string;
   intent: string;
+  locale?: string | null;
   text: string;
   aliases?: readonly string[];
   policy_owner?: string | null;
@@ -210,6 +213,9 @@ export function validateFaqGdpr(card: {
     { field: "text", value: card.text },
     ...(card.aliases ?? []).map((value, idx) => ({ field: `aliases[${idx}]`, value })),
   ];
+  if (typeof card.locale === "string" && card.locale.trim()) {
+    fields.push({ field: "locale", value: card.locale });
+  }
   if (typeof card.policy_owner === "string" && card.policy_owner.trim()) {
     fields.push({ field: "policy_owner", value: card.policy_owner });
   }
@@ -494,6 +500,8 @@ export interface UpdateFaqCardInput {
   actor: string;
   /** Optional card_id supplied in request body — validated (GDPR + schema + match) before any write. */
   requested_card_id?: unknown;
+  /** Optional locale supplied in request body — validated (GDPR + match) before any write. */
+  requested_locale?: unknown;
   /** Optional intent supplied in request body — validated (GDPR + schema) before any write. */
   intent?: unknown;
   /** Optional source_ref supplied in request body — validated (GDPR + schema) before any write. */
@@ -558,6 +566,14 @@ export async function updateFaqCard(
       checkedCardId = input.requested_card_id.trim();
     }
 
+    let checkedLocale = current.locale;
+    if (input.requested_locale !== undefined) {
+      if (typeof input.requested_locale !== "string" || !input.requested_locale.trim()) {
+        throw new FaqStoreError("invalid_locale", 400, "locale must be a non-empty string.");
+      }
+      checkedLocale = input.requested_locale.trim();
+    }
+
     let nextIntent = current.intent;
     if (input.intent !== undefined) {
       if (typeof input.intent !== "string" || !input.intent.trim()) {
@@ -599,12 +615,13 @@ export async function updateFaqCard(
         ? input.aliases.filter((a) => typeof a === "string" && a.trim().length > 0).map((a) => a.trim())
         : current.aliases;
 
-    // Requirement 8 + Round 2 Blockers 1-4: GDPR minimisation enforced on ALL fields (including
-    // supplied card_id, intent, source_ref, text, aliases, policy_owner, approved_by) BEFORE any DB write.
+    // Requirement 8 + Round 2-4 GDPR minimisation enforced on ALL fields (including
+    // supplied card_id, locale, intent, source_ref, text, aliases, policy_owner, approved_by) BEFORE any DB write.
     validateFaqGdpr({
       card_id: checkedCardId,
       sup_id: current.sup_id,
       intent: nextIntent,
+      locale: checkedLocale,
       text: nextText,
       aliases: nextAliases,
       policy_owner: nextPolicyOwner,
@@ -619,6 +636,10 @@ export async function updateFaqCard(
       if (checkedCardId !== current.card_id) {
         throw new FaqStoreError("invalid_card_id", 400, "card_id in body must match the target card_id.");
       }
+    }
+
+    if (input.requested_locale !== undefined && checkedLocale !== current.locale) {
+      throw new FaqStoreError("invalid_locale", 400, "locale in body must match the target locale.");
     }
 
     // Requirement 2: Approving REQUIRES both policy_owner and approved_by non-empty strings.
