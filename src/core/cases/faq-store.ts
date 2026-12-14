@@ -529,6 +529,28 @@ export async function updateFaqCard(
   db: Kysely<PersistenceDatabase>,
   input: UpdateFaqCardInput,
 ): Promise<FaqCardRecord> {
+  // Pre-lookup GDPR guard: reject prohibited values in URL card_id / locale
+  // (and supplied body fields) BEFORE any database read or write.
+  validateFaqGdpr({
+    card_id: input.card_id,
+    sup_id: "",
+    intent: typeof input.intent === "string" ? input.intent : "",
+    locale: input.locale,
+    text: typeof input.text === "string" ? input.text : "",
+    aliases: Array.isArray(input.aliases)
+      ? input.aliases.filter((a): a is string => typeof a === "string")
+      : undefined,
+    policy_owner: typeof input.policy_owner === "string" ? input.policy_owner : null,
+    approved_by: typeof input.approved_by === "string" ? input.approved_by : null,
+    source_ref: typeof input.source_ref === "string" ? input.source_ref : null,
+  });
+  if (typeof input.requested_card_id === "string" && input.requested_card_id.trim()) {
+    validateFaqGdpr({ card_id: input.requested_card_id, sup_id: "", intent: "", text: "" });
+  }
+  if (typeof input.requested_locale === "string" && input.requested_locale.trim()) {
+    validateFaqGdpr({ card_id: "", sup_id: "", intent: "", locale: input.requested_locale, text: "" });
+  }
+
   await ensureFaqCardsTable(db);
   const nowIso = input.at ?? new Date().toISOString();
 
@@ -552,7 +574,7 @@ export async function updateFaqCard(
 
     const currentRow = curRes.rows[0];
     if (!currentRow) {
-      throw new FaqStoreError("not_found", 404, `FAQ card ${input.card_id} (${input.locale}) not found.`);
+      throw new FaqStoreError("not_found", 404, "FAQ card not found.");
     }
     const current = normalizeRow(currentRow);
 
@@ -828,13 +850,6 @@ export async function importFaqCardsJson(
       });
       continue;
     }
-    const key = `${card.card_id}\n${card.locale}`;
-    if (seenKeys.has(key)) {
-      errors.push({ index: i, error: `Duplicate card in file: ${card.card_id} (${card.locale}).`, code: "import_validation_failed" });
-      continue;
-    }
-    seenKeys.add(key);
-
     try {
       validateFaqGdpr(card);
     } catch (err) {
@@ -845,6 +860,12 @@ export async function importFaqCardsJson(
       });
       continue;
     }
+    const key = `${card.card_id}\n${card.locale}`;
+    if (seenKeys.has(key)) {
+      errors.push({ index: i, error: "Duplicate card_id and locale in import file.", code: "import_validation_failed" });
+      continue;
+    }
+    seenKeys.add(key);
     validated.push(card);
   }
 

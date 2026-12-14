@@ -1242,3 +1242,135 @@ test("Codex Residual 2 probe: prohibited value in locale field rejected 400 gdpr
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Codex pre-lookup GDPR & no-echo probe: PUT unknown BSN-shaped locale/cardId rejects 400 gdpr_violation before DB read with zero echo and zero writes", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const bsnPlaceholder = "9".repeat(9);
+  const beforeList = await listFaqCards(db, "local");
+
+  // 1. Direct pre-lookup proof: db MUST NOT be touched at all before GDPR rejects URL :locale or :cardId
+  let dbTouched = false;
+  const poisonDb = new Proxy(
+    {},
+    {
+      get() {
+        dbTouched = true;
+        throw new Error("DB must not be queried before GDPR guard runs");
+      },
+    },
+  ) as unknown as NonNullable<typeof db>;
+
+  await assert.rejects(
+    async () =>
+      updateFaqCard(poisonDb, {
+        environment: "local",
+        card_id: "FAQ-PAYSLIP-LOCATION",
+        locale: bsnPlaceholder,
+        actor: "staff-joost",
+        text: "[SYNTHETIC] Safe text.",
+        status: "draft",
+      }),
+    (err: unknown) =>
+      err instanceof FaqStoreError &&
+      err.code === "gdpr_violation" &&
+      err.httpStatus === 400 &&
+      err.details?.field === "locale" &&
+      !err.message.includes(bsnPlaceholder),
+  );
+  assert.equal(dbTouched, false, "updateFaqCard must reject prohibited URL :locale before any DB read");
+
+  // 2. HTTP PUT /api/faqs/:cardId/:locale with unknown BSN-shaped :locale and :cardId -> 400 gdpr_violation, zero echo, zero writes
+  const server = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-one" });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "joost", password: "joost" }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+
+    // Unknown locale with BSN-shaped value
+    const putBadLocale = await fetch(`${baseUrl}/api/faqs/FAQ-PAYSLIP-LOCATION/${bsnPlaceholder}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ text: "[SYNTHETIC] Should never write.", status: "draft" }),
+    });
+    assert.equal(putBadLocale.status, 400);
+    const badLocaleRaw = await putBadLocale.text();
+    assert.equal(badLocaleRaw.includes(bsnPlaceholder), false, "400 gdpr_violation response must NEVER echo the prohibited locale value");
+    const badLocaleJson = JSON.parse(badLocaleRaw) as { error: string; field?: string };
+    assert.equal(badLocaleJson.error, "gdpr_violation");
+    assert.equal(badLocaleJson.field, "locale");
+
+    // Unknown card_id with BSN-shaped value
+    const badCardId = `FAQ-${bsnPlaceholder}`;
+    const putBadCardId = await fetch(`${baseUrl}/api/faqs/${badCardId}/en`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ text: "[SYNTHETIC] Should never write.", status: "draft" }),
+    });
+    assert.equal(putBadCardId.status, 400);
+    const badCardIdRaw = await putBadCardId.text();
+    assert.equal(badCardIdRaw.includes(bsnPlaceholder), false, "400 gdpr_violation response must NEVER echo the prohibited card_id value");
+    const badCardIdJson = JSON.parse(badCardIdRaw) as { error: string; field?: string };
+    assert.equal(badCardIdJson.error, "gdpr_violation");
+    assert.equal(badCardIdJson.field, "card_id");
+
+    // Clean unknown locale -> 404 not_found without echoing URL parameters
+    const putMissing = await fetch(`${baseUrl}/api/faqs/FAQ-PAYSLIP-LOCATION/zz`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ text: "[SYNTHETIC] Missing card.", status: "draft" }),
+    });
+    assert.equal(putMissing.status, 404);
+    const missingRaw = await putMissing.text();
+    assert.equal(missingRaw.includes("FAQ-PAYSLIP-LOCATION"), false, "404 response must not echo raw URL card_id");
+    assert.equal(missingRaw.includes("(zz)"), false, "404 response must not echo raw URL locale");
+
+    // POST /api/faqs/import duplicate cards with prohibited locale -> 400 gdpr_violation, zero echo of prohibited value, zero writes
+    const dupCard: FaqCardContract = {
+      card_id: "FAQ-DUP-ECHO-PROBE",
+      sup_id: "SUP-01",
+      intent: "portal_help",
+      version: 1,
+      locale: bsnPlaceholder,
+      status: "draft",
+      environment: "local",
+      text: "[SYNTHETIC] Portal guidance.",
+      aliases: ["portal help"],
+      policy_owner: "SYNTH-OWNER-OPS",
+      approved_by: null,
+      source_ref: "notion:export#dup-probe",
+      effective_from: "2026-12-08",
+      review_by: "2027-03-08",
+      fallback_queue: "operations",
+      synthetic: true,
+    };
+    const impRes = await fetch(`${baseUrl}/api/faqs/import`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ raw_json: JSON.stringify([dupCard, dupCard]) }),
+    });
+    assert.equal(impRes.status, 400);
+    const impRaw = await impRes.text();
+    assert.equal(impRaw.includes(bsnPlaceholder), false, "Import 400 response must NEVER echo prohibited locale/card_id");
+    const impJson = JSON.parse(impRaw) as { error: string };
+    assert.equal(impJson.error, "gdpr_violation");
+
+    // Verify zero writes to DB
+    const afterList = await listFaqCards(db, "local");
+    assert.equal(afterList.total_count, beforeList.total_count);
+    assert.deepEqual(
+      afterList.cards.map((c) => [c.card_id, c.locale, c.version, c.text]),
+      beforeList.cards.map((c) => [c.card_id, c.locale, c.version, c.text]),
+    );
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

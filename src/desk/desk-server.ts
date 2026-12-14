@@ -16,6 +16,7 @@ import {
   importFaqCardsJson,
   listFaqCards,
   updateFaqCard,
+  validateFaqGdpr,
 } from "../core/cases/faq-store.ts";
 import { HandbackError } from "../core/cases/handback.ts";
 import { CaseLifecycleError, type CaseActorScope, type OutcomeCode } from "../core/cases/lifecycle.ts";
@@ -539,6 +540,10 @@ export function createDeskServer(config: DeskServerConfig): Server {
 
         const faqCardMatch = path.match(/^\/api\/faqs\/([^/]+)\/([^/]+)$/);
         if (req.method === "PUT" && faqCardMatch) {
+          const urlCardId = decodeURIComponent(faqCardMatch[1]!);
+          const urlLocale = decodeURIComponent(faqCardMatch[2]!);
+          // Run GDPR guard on URL :cardId and :locale BEFORE body/DB card lookup.
+          validateFaqGdpr({ card_id: urlCardId, sup_id: "", intent: "", locale: urlLocale, text: "" });
           const body = await readJson(req);
           if (body.text !== undefined && typeof body.text !== "string") {
             sendJson(res, 400, { error: "invalid_text", message: "text must be a string." });
@@ -562,8 +567,8 @@ export function createDeskServer(config: DeskServerConfig): Server {
           }
           const updated = await updateFaqCard(db, {
             environment,
-            card_id: decodeURIComponent(faqCardMatch[1]!),
-            locale: decodeURIComponent(faqCardMatch[2]!),
+            card_id: urlCardId,
+            locale: urlLocale,
             actor: staff.actor,
             requested_card_id: "card_id" in body ? body.card_id : undefined,
             requested_locale: "locale" in body ? body.locale : undefined,
