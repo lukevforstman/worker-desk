@@ -64,13 +64,17 @@ function makeEl(id?: string, dataset: Record<string, string> = {}): StubElement 
 function makeCaseFixture(opts: {
   caseId: string;
   conversationId: string;
-  channel: Channel;
+  channel?: Channel;
+  windowStatus?: "open" | "closing_soon" | "closed";
+  within24hWindow?: boolean;
 }): { listItem: Record<string, unknown>; detail: Record<string, unknown> } {
   const nowIso = "2026-12-15T00:15:00.000Z";
-  const listItem = {
+  const windowStatus = opts.windowStatus ?? "open";
+  const within24hWindow = opts.within24hWindow ?? true;
+  const listItem: Record<string, unknown> = {
     case_id: opts.caseId,
     conversation_id: opts.conversationId,
-    channel: opts.channel,
+    ...(opts.channel !== undefined ? { channel: opts.channel } : {}),
     worker_ref: "wk_synth_01",
     sup_id: "SUP-01",
     queue: "intake",
@@ -90,8 +94,8 @@ function makeCaseFixture(opts: {
     language: "en",
     tags: [],
     open_tasks_count: 0,
-    window_status: "open",
-    window_remaining_minutes: 1200,
+    window_status: windowStatus,
+    window_remaining_minutes: windowStatus === "closed" ? 0 : 1200,
     worker_profile: {
       worker_ref: "wk_synth_01",
       display_name: "Synthetic Worker",
@@ -108,7 +112,7 @@ function makeCaseFixture(opts: {
     case: {
       case_id: opts.caseId,
       conversation_id: opts.conversationId,
-      channel: opts.channel,
+      ...(opts.channel !== undefined ? { channel: opts.channel } : {}),
       worker_ref: "wk_synth_01",
       sup_id: "SUP-01",
       queue: "intake",
@@ -124,15 +128,15 @@ function makeCaseFixture(opts: {
     },
     conversation: {
       conversation_id: opts.conversationId,
-      channel: opts.channel,
+      ...(opts.channel !== undefined ? { channel: opts.channel } : {}),
       automation_state: "human",
       automation_version: 2,
       first_contact_disclosed_at: nowIso,
       last_inbound_at: nowIso,
-      within_24h_window: true,
+      within_24h_window: within24hWindow,
       window_closes_at: null,
-      window_status: "open",
-      window_remaining_minutes: 1200,
+      window_status: windowStatus,
+      window_remaining_minutes: windowStatus === "closed" ? 0 : 1200,
     },
     triage: {
       priority: "normal",
@@ -179,7 +183,9 @@ async function flushMicrotasks(): Promise<void> {
 async function renderComposerForCase(opts: {
   caseId: string;
   conversationId: string;
-  channel: Channel;
+  channel?: Channel;
+  windowStatus?: "open" | "closing_soon" | "closed";
+  within24hWindow?: boolean;
 }): Promise<{
   getCaseHtml: () => string;
   setLang: (lang: "en" | "nl") => void;
@@ -388,4 +394,56 @@ test("Composer channel label probe: WhatsApp case renders WhatsApp tab & placeho
   assert.equal(enNote.replyTab, "Reply on WhatsApp");
   assert.equal(enNote.noteTab, "Internal note (staff only)");
   assert.equal(enNote.placeholder, "Internal note (staff only)");
+});
+
+test("Codex Blocker 1(a) probe: case with NO channel + conv_tg_ conversation_id keeps WhatsApp composer label in EN and NL (no prefix inference)", async () => {
+  const rendered = await renderComposerForCase({
+    caseId: "case-no-ch-tg-prefix-01",
+    conversationId: "conv_tg_no_channel_field_01",
+    channel: undefined,
+  });
+
+  // EN
+  const enHtml = rendered.getCaseHtml();
+  const en = extractComposer(enHtml);
+  assert.equal(en.replyTab, "Reply on WhatsApp");
+  assert.equal(en.placeholder, "Reply on WhatsApp");
+  assert.equal(en.noteTab, "Internal note (staff only)");
+  assert.equal(enHtml.includes("Reply on Telegram"), false);
+
+  // NL
+  rendered.setLang("nl");
+  const nlHtml = rendered.getCaseHtml();
+  const nl = extractComposer(nlHtml);
+  assert.equal(nl.replyTab, "Antwoord via WhatsApp");
+  assert.equal(nl.placeholder, "Antwoord via WhatsApp");
+  assert.equal(nl.noteTab, "Interne notitie (alleen team)");
+  assert.equal(nlHtml.includes("Antwoord via Telegram"), false);
+});
+
+test("Codex Blocker 2 probe: claimed Telegram case with closed-window flags preserves exact base gating (template panel shown, free-text hidden)", async () => {
+  const rendered = await renderComposerForCase({
+    caseId: "case-tg-closed-window-01",
+    conversationId: "conv_opaque_closed_01",
+    channel: "Telegram",
+    windowStatus: "closed",
+    within24hWindow: false,
+  });
+
+  // EN
+  const enHtml = rendered.getCaseHtml();
+  const enReplyMatch = enHtml.match(/<button[^>]*data-cmode="reply"[^>]*>([^<]+)<\/button>/);
+  assert.ok(enReplyMatch);
+  assert.equal(enReplyMatch[1], "Reply on Telegram");
+  assert.equal(enHtml.includes('class="dk-tpl-box"'), true, "Closed-window Telegram case must show template panel exactly like base main");
+  assert.equal(enHtml.includes('id="dkDraft"'), false, "Closed-window case must not render free-text #dkDraft textarea");
+
+  // NL
+  rendered.setLang("nl");
+  const nlHtml = rendered.getCaseHtml();
+  const nlReplyMatch = nlHtml.match(/<button[^>]*data-cmode="reply"[^>]*>([^<]+)<\/button>/);
+  assert.ok(nlReplyMatch);
+  assert.equal(nlReplyMatch[1], "Antwoord via Telegram");
+  assert.equal(nlHtml.includes('class="dk-tpl-box"'), true, "Closed-window Telegram case must show template panel in NL too");
+  assert.equal(nlHtml.includes('id="dkDraft"'), false, "Closed-window case must not render free-text #dkDraft textarea in NL");
 });

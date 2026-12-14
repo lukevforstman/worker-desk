@@ -717,10 +717,8 @@
       timeline,
     } = state.detail;
 
-    const channel = channelOf(k);
-    const replyLabel = channel === "Telegram" ? L().replyTabTelegram : L().replyTab;
     const isMine = k.assignee === state.staff.actor;
-    const isWindowClosed = channel !== "Telegram" && (conv.window_status === "closed" || !conv.within_24h_window);
+    const isWindowClosed = conv.window_status === "closed" || !conv.within_24h_window;
     const canFreeReply = isMine && k.state !== "resolved" && !isWindowClosed;
     const missFields = missingResolveFields(triage);
 
@@ -739,6 +737,8 @@
     if (conv.automation_state === "human") actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
 
     const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
+    const channel = channelOf(k);
+    const replyLabel = k.channel === "Telegram" ? L().replyTabTelegram : L().replyTab;
     const winCls = conv.window_status === "closed" ? "p-closed" : conv.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
     const winLabel = channel === "Telegram" ? "No 24h limit" : formatWindowBadge(conv.window_status, conv.window_remaining_minutes);
 
