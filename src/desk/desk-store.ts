@@ -509,10 +509,11 @@ export async function createStaffReply(
   }
 
   // If a real OutboundSender is wired, dispatch through the shared outbox dispatcher
-  // so only provider-confirmed replies transition to 'accepted' with provider_message_id.
+  // scoped strictly to this conversation's channel so Telegram and WhatsApp never cross-claim.
   if (input.outboundSender) {
     const dispatchNow = input.now ?? new Date(input.at);
-    await dispatchPendingReplies(db, input.outboundSender, { now: () => dispatchNow, maxBatch: 10 });
+    const channel = queued.conversation_id.startsWith("conv_tg_") ? "telegram" : "whatsapp";
+    await dispatchPendingReplies(db, input.outboundSender, { now: () => dispatchNow, maxBatch: 10, channel });
     const synced = await sql<{ state: DeskStaffReplyRow["state"]; provider_message_id: string | null }>`
       SELECT (envelope->>'state') AS state, (envelope->>'provider_message_id') AS provider_message_id
       FROM persistence_effects

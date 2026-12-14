@@ -1,6 +1,8 @@
 // Telegram LIVE (test period) outbound sender.
 // Implements OutboundSender (POST https://api.telegram.org/bot<token>/sendMessage { chat_id, text }).
 // Maps strictly to the frozen outbox lifecycle: pending -> sending -> accepted | failed | unknown.
+//   - Channel guard: accepts ONLY conv_tg_* conversations (never sends WhatsApp replies).
+//   - Send-time opt-out guard: checks opaque worker_ref opt-out state and refuses sends to opted-out users.
 //   - Valid Telegram 2xx { ok: true, result: { message_id: <positive int> } } -> accepted (real message_id).
 //   - Explicit Telegram API error ({ ok: false, error_code } or non-2xx API error) -> failed.
 //   - Full-body timeout (headers AND body read past timeoutMs), transport error, or malformed 2xx body
@@ -80,6 +82,13 @@ export interface TelegramOutboundConfig {
     workerRef: string;
     conversationId: string;
   }) => string | undefined | Promise<string | undefined>;
+  /** Send-time opt-out check keyed by opaque worker_ref (never sends to opted-out users). */
+  isOptedOut?: (lookup: {
+    environment: Environment;
+    inboxId: string;
+    workerRef: string;
+    conversationId: string;
+  }) => boolean | Promise<boolean>;
   rateLimiter?: TelegramOutboundRateLimiter;
   fetchImpl?: typeof fetch;
 }
@@ -98,7 +107,10 @@ export function formatTelegramProviderMessageId(messageId: number): string {
   return `wamid.tg_out_${messageId}`;
 }
 
-export function createTelegramOutboundSender(config: TelegramOutboundConfig): OutboundSender {
+function buildValidatedSender(
+  config: TelegramOutboundConfig,
+  options: { bypassOptOutCheckForStopConfirmation?: boolean } = {},
+): OutboundSender {
   if (typeof config.botToken !== "string" || !config.botToken || HAS_WHITESPACE_OR_CTRL.test(config.botToken)) {
     throw new Error("Telegram botToken must be non-empty without whitespace or control characters");
   }
@@ -115,7 +127,26 @@ export function createTelegramOutboundSender(config: TelegramOutboundConfig): Ou
   const endpointUrl = `${apiBaseUrl}/bot${config.botToken}/sendMessage`;
 
   return async function sendViaTelegram(req: OutboundSendRequest): Promise<OutboundSendResult> {
+    // Channel guard: Telegram sender MUST ONLY send conv_tg_* conversations.
+    if (typeof req.conversation_id !== "string" || !req.conversation_id.startsWith("conv_tg_")) {
+      return { ok: false, error_code: 400 };
+    }
+
     const env: Environment = req.environment === "local" ? "local" : "staging";
+
+    // Send-time opt-out check by opaque worker_ref: refuse ALL replies to opted-out users.
+    if (!options.bypassOptOutCheckForStopConfirmation && config.isOptedOut) {
+      const optedOut = await config.isOptedOut({
+        environment: env,
+        inboxId: req.inbox_id,
+        workerRef: req.worker_ref,
+        conversationId: req.conversation_id,
+      });
+      if (optedOut) {
+        return { ok: false, error_code: 403 };
+      }
+    }
+
     const chatId = await config.resolveChatId({
       environment: env,
       inboxId: req.inbox_id,
@@ -220,4 +251,16 @@ export function createTelegramOutboundSender(config: TelegramOutboundConfig): Ou
       provider_message_id: formatTelegramProviderMessageId(messageId),
     };
   };
+}
+
+export function createTelegramOutboundSender(config: TelegramOutboundConfig): OutboundSender {
+  return buildValidatedSender(config, { bypassOptOutCheckForStopConfirmation: false });
+}
+
+/**
+ * Dedicated sender used ONLY to deliver the single STOP opt-out confirmation message
+ * right after durable opt-out commit (never used for staff replies, FAQ answers, or disclosures).
+ */
+export function createTelegramOptOutConfirmationSender(config: TelegramOutboundConfig): OutboundSender {
+  return buildValidatedSender(config, { bypassOptOutCheckForStopConfirmation: true });
 }

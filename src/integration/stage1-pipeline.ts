@@ -16,6 +16,13 @@ import {
 } from "../adapter/meta/ingress.ts";
 import type { DeliveryObservation, InboundEvent } from "../adapter/meta/normalize.ts";
 import type { DurableReceipt } from "../adapter/meta/receipt.ts";
+import type { TelegramAdapterConfig } from "../adapter/telegram/config.ts";
+import {
+  createTelegramIngress,
+  type TelegramIngressDeps,
+  type TelegramIngressResponse,
+  type TelegramWebhookRequest,
+} from "../adapter/telegram/telegram-ingress.ts";
 import {
   persistStage1CaseIntake,
   type AcknowledgmentReplyRecord,
@@ -60,6 +67,10 @@ export interface Stage1MetaIngressDeps extends Stage1InboundSinkDeps {
   diagnostics?: (diagnostic: IngressDiagnostic) => void;
   newEventId?: () => string;
 }
+
+export interface Stage1TelegramIngressDeps
+  extends Stage1InboundSinkDeps,
+    Omit<TelegramIngressDeps, "inboundSink" | "now"> {}
 
 function toNormalizedEvent(event: InboundEvent): NormalizedEvent {
   return { ...event };
@@ -479,6 +490,52 @@ export function createStage1MetaIngress(
     inboundSink,
     statusSink,
     diagnostics: deps.diagnostics,
+    newEventId: deps.newEventId,
+    now: deps.now,
+  });
+}
+
+/**
+ * Wires Telegram LIVE (test period) ingress through the exact same Stage 1 routeInbound + FAQ match
+ * path as Meta: a first message matching an approved FAQ card produces the FAQ reply with ZERO cases,
+ * while Telegram ingress handles canonical EN/NL first-contact disclosure independently.
+ */
+export function createStage1TelegramIngress(
+  config: TelegramAdapterConfig,
+  deps: Stage1TelegramIngressDeps,
+): (request: TelegramWebhookRequest) => Promise<TelegramIngressResponse> {
+  const inboundSink = createStage1InboundSink({
+    db: deps.db,
+    cards: deps.cards,
+    now: deps.now,
+    nextId: deps.nextId,
+    caseCheckpoint: deps.caseCheckpoint,
+    faqCheckpoint: deps.faqCheckpoint,
+    onReceipt: deps.onReceipt,
+    resolveContext: async (event) => {
+      const ctx = await deps.resolveContext(event);
+      if (!ctx) return undefined;
+      // Telegram ingress delivers and records its own canonical EN/NL disclosure independently,
+      // so routeInbound evaluates approved FAQ matches on first contact identically to Meta.
+      return {
+        ...ctx,
+        firstContact: false,
+      };
+    },
+  });
+  return createTelegramIngress(config, {
+    inboundSink,
+    onTelegramRoute: deps.onTelegramRoute,
+    getRouteState: deps.getRouteState,
+    onMarkDisclosed: deps.onMarkDisclosed,
+    onMarkDisclosureDelivered: deps.onMarkDisclosureDelivered,
+    onMarkOptedOut: deps.onMarkOptedOut,
+    sendBotNotice: deps.sendBotNotice,
+    getUpdateReceipt: deps.getUpdateReceipt,
+    recordUpdateReceipt: deps.recordUpdateReceipt,
+    onTranscript: deps.onTranscript,
+    onRateLimited: deps.onRateLimited,
+    rateLimiter: deps.rateLimiter,
     newEventId: deps.newEventId,
     now: deps.now,
   });

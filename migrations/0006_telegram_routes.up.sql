@@ -12,6 +12,9 @@ CREATE TABLE IF NOT EXISTS desk_telegram_routes (
     telegram_chat_id text NOT NULL CHECK (telegram_chat_id ~ '^[1-9][0-9]{0,19}$'),
     telegram_user_id text NOT NULL CHECK (telegram_user_id ~ '^[1-9][0-9]{0,19}$'),
     disclosed_at timestamptz NULL,
+    disclosure_delivered_at timestamptz NULL,
+    disclosure_locale text NULL CHECK (disclosure_locale IS NULL OR disclosure_locale IN ('en', 'nl')),
+    disclosure_notice_key text NULL,
     opted_out_at timestamptz NULL,
     updated_at timestamptz NOT NULL DEFAULT NOW(),
     PRIMARY KEY (environment, inbox_id, worker_ref)

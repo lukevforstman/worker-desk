@@ -26,8 +26,12 @@ import {
 } from "./adapter/meta/meta-store.ts";
 import { verifySignature } from "./adapter/meta/signature.ts";
 import { loadTelegramConfigFromEnv, parseTelegramEnabled } from "./adapter/telegram/config.ts";
-import { createTelegramIngress, type TelegramInboundRateLimiter } from "./adapter/telegram/telegram-ingress.ts";
 import {
+  TELEGRAM_DISCLOSURE_TEXT,
+  type TelegramInboundRateLimiter,
+} from "./adapter/telegram/telegram-ingress.ts";
+import {
+  createTelegramOptOutConfirmationSender,
   createTelegramOutboundSender,
   type TelegramOutboundRateLimiter,
 } from "./adapter/telegram/telegram-outbound.ts";
@@ -37,7 +41,10 @@ import {
   getTelegramChatId,
   getTelegramRouteState,
   getTelegramUpdateReceipt,
+  isTelegramWorkerOptedOut,
+  listPendingTelegramDisclosures,
   markTelegramDisclosed,
+  markTelegramDisclosureDelivered,
   markTelegramOptedOut,
   recordTelegramUpdateReceipt,
   saveTelegramRoute,
@@ -63,7 +70,11 @@ import { createDeskServer } from "./desk/desk-server.ts";
 import { ensureDeskTables, storeProtectedTranscript } from "./desk/desk-store.ts";
 import { createWebhookHttpServer } from "./integration/http-webhook.ts";
 import { applyDeliveryStatus, dispatchPendingReplies, type OutboundSender } from "./integration/outbound-dispatch.ts";
-import { createStage1InboundSink, createStage1MetaIngress } from "./integration/stage1-pipeline.ts";
+import {
+  createStage1InboundSink,
+  createStage1MetaIngress,
+  createStage1TelegramIngress,
+} from "./integration/stage1-pipeline.ts";
 
 export { parseTelegramEnabled };
 
@@ -127,35 +138,82 @@ export interface TelegramLiveRuntimeOptions {
 }
 
 /**
+ * Retries any durably recorded Telegram first-contact disclosures whose network send failed,
+ * using the exact idempotent notice key tg:disclosure:... without ever delivering twice.
+ */
+export async function retryPendingTelegramDisclosures(
+  db: Kysely<PersistenceDatabase>,
+  telegramSender: OutboundSender,
+  options: { environment?: Environment; inboxId?: string; now?: () => Date } = {},
+): Promise<{ attempted: number; delivered: number; failed: number }> {
+  const now = options.now ?? (() => new Date());
+  const pending = await listPendingTelegramDisclosures(db, {
+    environment: options.environment,
+    inboxId: options.inboxId,
+  });
+  let attempted = 0;
+  let delivered = 0;
+  let failed = 0;
+  for (const item of pending) {
+    attempted += 1;
+    try {
+      const res = await telegramSender({
+        reply_id: randomUUID(),
+        idempotency_key: item.idempotencyKey,
+        conversation_id: item.conversationId,
+        environment: item.environment,
+        inbox_id: item.inboxId,
+        worker_ref: item.workerRef,
+        kind: "acknowledgment",
+        text: TELEGRAM_DISCLOSURE_TEXT[item.language],
+      });
+      if (res.ok) {
+        await markTelegramDisclosureDelivered(db, {
+          environment: item.environment,
+          inboxId: item.inboxId,
+          workerRef: item.workerRef,
+          at: now().toISOString(),
+        });
+        delivered += 1;
+      } else {
+        failed += 1;
+      }
+    } catch {
+      failed += 1;
+    }
+  }
+  if (delivered > 0) {
+    await dispatchPendingReplies(db, telegramSender, { now, channel: "telegram" });
+  }
+  return { attempted, delivered, failed };
+}
+
+/**
  * Builds the Telegram LIVE (test period) webhook server + OutboundSender.
+ * Wires through Stage 1 routeInbound (same FAQ match as Meta: first FAQ gets answer, zero cases).
  * Both Telegram and WhatsApp feed the same Staff Desk; zero allowlist in code.
  */
 export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions): {
   telegramServer: Server;
   telegramSender: OutboundSender;
+  retryPendingDisclosures: () => Promise<{ attempted: number; delivered: number; failed: number }>;
 } {
   const now = options.now ?? (() => new Date());
-  const telegramSender = createTelegramOutboundSender({
+  const sharedOutboundConfig = {
     botToken: options.botToken,
     apiBaseUrl: options.apiBaseUrl,
     timeoutMs: options.timeoutMs,
     rateLimiter: options.outboundRateLimiter,
     fetchImpl: options.fetchImpl,
-    resolveChatId: (lookup) => getTelegramChatId(options.db, lookup),
-  });
+    resolveChatId: (lookup: { environment: Environment; inboxId: string; workerRef: string; conversationId: string }) =>
+      getTelegramChatId(options.db, lookup),
+    isOptedOut: (lookup: { environment: Environment; inboxId: string; workerRef: string; conversationId: string }) =>
+      isTelegramWorkerOptedOut(options.db, lookup),
+  };
+  const telegramSender = createTelegramOutboundSender(sharedOutboundConfig);
+  const telegramOptOutSender = createTelegramOptOutConfirmationSender(sharedOutboundConfig);
 
-  const inboundSink = createStage1InboundSink({
-    db: options.db,
-    cards: options.cards,
-    now,
-    resolveContext: () => ({
-      locale: "en",
-      automation: "auto",
-      firstContact: false,
-    }),
-  });
-
-  const ingress = createTelegramIngress(
+  const ingress = createStage1TelegramIngress(
     {
       environment: options.environment,
       inboxId: options.inboxId,
@@ -168,8 +226,14 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       timeoutMs: options.timeoutMs,
     },
     {
-      inboundSink,
+      db: options.db,
+      cards: options.cards,
       now,
+      resolveContext: () => ({
+        locale: "en",
+        automation: "auto",
+        firstContact: false,
+      }),
       rateLimiter: options.inboundRateLimiter,
       onRateLimited: options.onRateLimited,
       onTelegramRoute: async (route) => {
@@ -177,11 +241,13 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       },
       getRouteState: (lookup) => getTelegramRouteState(options.db, lookup),
       onMarkDisclosed: (input) => markTelegramDisclosed(options.db, input),
+      onMarkDisclosureDelivered: (input) => markTelegramDisclosureDelivered(options.db, input),
       onMarkOptedOut: (input) => markTelegramOptedOut(options.db, input),
       getUpdateReceipt: (lookup) => getTelegramUpdateReceipt(options.db, lookup),
       recordUpdateReceipt: (input) => recordTelegramUpdateReceipt(options.db, input),
       sendBotNotice: async (notice) => {
-        await telegramSender({
+        const sender = notice.noticeKind === "optout" ? telegramOptOutSender : telegramSender;
+        const result = await sender({
           reply_id: randomUUID(),
           idempotency_key: notice.idempotencyKey,
           conversation_id: notice.conversationId,
@@ -191,8 +257,9 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
           kind: "acknowledgment",
           text: notice.text,
         });
+        return result.ok;
       },
-      onTranscript: async ({ event, transcript }) => {
+      onTranscript: async ({ event, transcript, disclosureDelivered }) => {
         if (event.text_ref) {
           await storeProtectedTranscript(options.db, {
             text_ref: event.text_ref,
@@ -201,7 +268,9 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
             body: transcript.body,
           });
         }
-        void dispatchPendingReplies(options.db, telegramSender, { now }).catch(() => {});
+        if (disclosureDelivered) {
+          await dispatchPendingReplies(options.db, telegramSender, { now, channel: "telegram" }).catch(() => {});
+        }
       },
     },
   );
@@ -211,7 +280,14 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
     webhookPath: options.webhookPath ?? "/webhooks/telegram",
   });
 
-  return { telegramServer, telegramSender };
+  const retryPendingDisclosures = () =>
+    retryPendingTelegramDisclosures(options.db, telegramSender, {
+      environment: options.environment,
+      inboxId: options.inboxId,
+      now,
+    });
+
+  return { telegramServer, telegramSender, retryPendingDisclosures };
 }
 
 function routeOutboundByConversation(
@@ -298,7 +374,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
         for (const route of routes) {
           await saveMetaWaRoute(options.db, route);
         }
-        void dispatchPendingReplies(options.db, metaOutboundSender, { now }).catch(() => {});
+        void dispatchPendingReplies(options.db, metaOutboundSender, { now, channel: "whatsapp" }).catch(() => {});
       }
       return response;
     },
@@ -507,7 +583,7 @@ async function main(): Promise<void> {
             body: transcript.body,
           });
         }
-        void dispatchPendingReplies(db, wahaSender).catch(() => {});
+        void dispatchPendingReplies(db, wahaSender, { channel: "whatsapp" }).catch(() => {});
       },
     },
   );

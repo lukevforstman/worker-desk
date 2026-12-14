@@ -187,6 +187,9 @@ export interface PersistenceDatabase {
     telegram_chat_id: string;
     telegram_user_id: string;
     disclosed_at: Date | string | null;
+    disclosure_delivered_at: Date | string | null;
+    disclosure_locale: "en" | "nl" | null;
+    disclosure_notice_key: string | null;
     opted_out_at: Date | string | null;
     updated_at: Date | string;
   };

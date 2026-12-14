@@ -26,7 +26,19 @@ export interface TelegramRouteRecord {
 
 export interface TelegramRouteState {
   disclosedAt: string | null;
+  disclosureDeliveredAt: string | null;
+  disclosureLocale: "en" | "nl" | null;
+  disclosureNoticeKey: string | null;
   optedOutAt: string | null;
+}
+
+export interface PendingTelegramDisclosure {
+  environment: Environment;
+  inboxId: string;
+  workerRef: string;
+  conversationId: string;
+  language: "en" | "nl";
+  idempotencyKey: string;
 }
 
 export function isValidPrivateTelegramId(value: unknown): value is string {
@@ -90,8 +102,14 @@ export async function getTelegramRouteState(
   db: Kysely<PersistenceDatabase>,
   lookup: { environment: Environment; inboxId: string; workerRef: string },
 ): Promise<TelegramRouteState | null> {
-  const res = await sql<{ disclosed_at: Date | string | null; opted_out_at: Date | string | null }>`
-    SELECT disclosed_at, opted_out_at
+  const res = await sql<{
+    disclosed_at: Date | string | null;
+    disclosure_delivered_at: Date | string | null;
+    disclosure_locale: "en" | "nl" | null;
+    disclosure_notice_key: string | null;
+    opted_out_at: Date | string | null;
+  }>`
+    SELECT disclosed_at, disclosure_delivered_at, disclosure_locale, disclosure_notice_key, opted_out_at
     FROM desk_telegram_routes
     WHERE environment = ${lookup.environment}
       AND inbox_id = ${lookup.inboxId}
@@ -102,8 +120,43 @@ export async function getTelegramRouteState(
   if (!row) return null;
   return {
     disclosedAt: row.disclosed_at ? new Date(row.disclosed_at).toISOString() : null,
+    disclosureDeliveredAt: row.disclosure_delivered_at ? new Date(row.disclosure_delivered_at).toISOString() : null,
+    disclosureLocale: row.disclosure_locale === "nl" ? "nl" : row.disclosure_locale === "en" ? "en" : null,
+    disclosureNoticeKey: row.disclosure_notice_key ?? null,
     optedOutAt: row.opted_out_at ? new Date(row.opted_out_at).toISOString() : null,
   };
+}
+
+export async function isTelegramWorkerOptedOut(
+  db: Kysely<PersistenceDatabase>,
+  lookup: { environment: Environment; inboxId: string; workerRef: string },
+): Promise<boolean> {
+  const routeRes = await sql<{ opted_out: boolean }>`
+    SELECT (opted_out_at IS NOT NULL) AS opted_out
+    FROM desk_telegram_routes
+    WHERE environment = ${lookup.environment}
+      AND inbox_id = ${lookup.inboxId}
+      AND worker_ref = ${lookup.workerRef}
+    LIMIT 1
+  `.execute(db);
+  if (routeRes.rows[0]?.opted_out === true) {
+    return true;
+  }
+  const hasProfiles = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
+  `.execute(db);
+  if (hasProfiles.rows[0]?.exists) {
+    const profRes = await sql<{ opt_in_status: string }>`
+      SELECT opt_in_status
+      FROM worker_profiles
+      WHERE worker_ref = ${lookup.workerRef}
+      LIMIT 1
+    `.execute(db);
+    if (profRes.rows[0]?.opt_in_status === "opted_out") {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function markTelegramDisclosed(
@@ -114,41 +167,101 @@ export async function markTelegramDisclosed(
     workerRef: string;
     conversationId: string;
     language?: "en" | "nl";
+    noticeKey?: string;
+    at: string;
+  },
+): Promise<void> {
+  const lang: "en" | "nl" = input.language === "nl" ? "nl" : "en";
+  const noticeKey = input.noticeKey ?? `tg:disclosure:${input.environment}:${input.inboxId}:${input.workerRef}`;
+
+  await db.transaction().execute(async (trx) => {
+    await sql`
+      UPDATE desk_telegram_routes
+      SET disclosed_at = COALESCE(disclosed_at, ${input.at}::timestamptz),
+          disclosure_locale = COALESCE(disclosure_locale, ${lang}),
+          disclosure_notice_key = COALESCE(disclosure_notice_key, ${noticeKey}),
+          updated_at = ${input.at}::timestamptz
+      WHERE environment = ${input.environment}
+        AND inbox_id = ${input.inboxId}
+        AND worker_ref = ${input.workerRef}
+    `.execute(trx);
+
+    await sql`
+      UPDATE persistence_conversations
+      SET first_contact_disclosed_at = COALESCE(first_contact_disclosed_at, ${input.at}::timestamptz)
+      WHERE conversation_id = ${input.conversationId}
+    `.execute(trx);
+
+    const hasProfiles = await sql<{ exists: boolean }>`
+      SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
+    `.execute(trx);
+    if (hasProfiles.rows[0]?.exists) {
+      const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
+      await sql`
+        INSERT INTO worker_profiles
+          (worker_ref, environment, display_name, language, masked_phone, opt_in_status, updated_at)
+        VALUES
+          (${input.workerRef}, ${input.environment}, ${label}, ${lang}, 'Telegram (opaque)', 'opted_in', ${input.at}::timestamptz)
+        ON CONFLICT (worker_ref)
+        DO UPDATE SET
+          opt_in_status = CASE WHEN worker_profiles.opt_in_status = 'opted_out' THEN 'opted_out' ELSE 'opted_in' END,
+          updated_at = ${input.at}::timestamptz
+      `.execute(trx);
+    }
+  });
+}
+
+export async function markTelegramDisclosureDelivered(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    workerRef: string;
     at: string;
   },
 ): Promise<void> {
   await sql`
     UPDATE desk_telegram_routes
-    SET disclosed_at = COALESCE(disclosed_at, ${input.at}::timestamptz),
+    SET disclosure_delivered_at = COALESCE(disclosure_delivered_at, ${input.at}::timestamptz),
         updated_at = ${input.at}::timestamptz
     WHERE environment = ${input.environment}
       AND inbox_id = ${input.inboxId}
       AND worker_ref = ${input.workerRef}
   `.execute(db);
+}
 
-  await sql`
-    UPDATE persistence_conversations
-    SET first_contact_disclosed_at = COALESCE(first_contact_disclosed_at, ${input.at}::timestamptz)
-    WHERE conversation_id = ${input.conversationId}
+export async function listPendingTelegramDisclosures(
+  db: Kysely<PersistenceDatabase>,
+  filter?: { environment?: Environment; inboxId?: string; workerRef?: string },
+): Promise<PendingTelegramDisclosure[]> {
+  const res = await sql<{
+    environment: Environment;
+    inbox_id: string;
+    worker_ref: string;
+    conversation_id: string;
+    disclosure_locale: string | null;
+    disclosure_notice_key: string | null;
+  }>`
+    SELECT environment, inbox_id, worker_ref, conversation_id, disclosure_locale, disclosure_notice_key
+    FROM desk_telegram_routes
+    WHERE disclosed_at IS NOT NULL
+      AND disclosure_delivered_at IS NULL
+      AND opted_out_at IS NULL
+      AND (${filter?.environment ?? null}::text IS NULL OR environment = ${filter?.environment ?? null})
+      AND (${filter?.inboxId ?? null}::text IS NULL OR inbox_id = ${filter?.inboxId ?? null})
+      AND (${filter?.workerRef ?? null}::text IS NULL OR worker_ref = ${filter?.workerRef ?? null})
+    ORDER BY disclosed_at ASC
   `.execute(db);
 
-  const hasProfiles = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
-  `.execute(db);
-  if (hasProfiles.rows[0]?.exists) {
-    const lang = input.language ?? "en";
-    const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
-    await sql`
-      INSERT INTO worker_profiles
-        (worker_ref, environment, display_name, language, masked_phone, opt_in_status, updated_at)
-      VALUES
-        (${input.workerRef}, ${input.environment}, ${label}, ${lang}, 'Telegram (opaque)', 'opted_in', ${input.at}::timestamptz)
-      ON CONFLICT (worker_ref)
-      DO UPDATE SET
-        opt_in_status = CASE WHEN worker_profiles.opt_in_status = 'opted_out' THEN 'opted_out' ELSE 'opted_in' END,
-        updated_at = ${input.at}::timestamptz
-    `.execute(db);
-  }
+  return res.rows.map((row) => ({
+    environment: row.environment,
+    inboxId: row.inbox_id,
+    workerRef: row.worker_ref,
+    conversationId: row.conversation_id,
+    language: row.disclosure_locale === "nl" ? "nl" : "en",
+    idempotencyKey:
+      row.disclosure_notice_key ?? `tg:disclosure:${row.environment}:${row.inbox_id}:${row.worker_ref}`,
+  }));
 }
 
 export async function markTelegramOptedOut(
@@ -157,36 +270,67 @@ export async function markTelegramOptedOut(
     environment: Environment;
     inboxId: string;
     workerRef: string;
+    conversationId?: string;
     language?: "en" | "nl";
     at: string;
   },
 ): Promise<void> {
-  await sql`
-    UPDATE desk_telegram_routes
-    SET opted_out_at = COALESCE(opted_out_at, ${input.at}::timestamptz),
-        updated_at = ${input.at}::timestamptz
-    WHERE environment = ${input.environment}
-      AND inbox_id = ${input.inboxId}
-      AND worker_ref = ${input.workerRef}
-  `.execute(db);
-
-  const hasProfiles = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
-  `.execute(db);
-  if (hasProfiles.rows[0]?.exists) {
-    const lang = input.language ?? "en";
-    const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
+  await db.transaction().execute(async (trx) => {
     await sql`
-      INSERT INTO worker_profiles
-        (worker_ref, environment, display_name, language, masked_phone, opt_in_status, updated_at)
-      VALUES
-        (${input.workerRef}, ${input.environment}, ${label}, ${lang}, 'Telegram (opaque)', 'opted_out', ${input.at}::timestamptz)
-      ON CONFLICT (worker_ref)
-      DO UPDATE SET
-        opt_in_status = 'opted_out',
-        updated_at = ${input.at}::timestamptz
-    `.execute(db);
-  }
+      UPDATE desk_telegram_routes
+      SET opted_out_at = COALESCE(opted_out_at, ${input.at}::timestamptz),
+          updated_at = ${input.at}::timestamptz
+      WHERE environment = ${input.environment}
+        AND inbox_id = ${input.inboxId}
+        AND worker_ref = ${input.workerRef}
+    `.execute(trx);
+
+    const hasProfiles = await sql<{ exists: boolean }>`
+      SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
+    `.execute(trx);
+    if (hasProfiles.rows[0]?.exists) {
+      const lang = input.language ?? "en";
+      const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
+      await sql`
+        INSERT INTO worker_profiles
+          (worker_ref, environment, display_name, language, masked_phone, opt_in_status, updated_at)
+        VALUES
+          (${input.workerRef}, ${input.environment}, ${label}, ${lang}, 'Telegram (opaque)', 'opted_out', ${input.at}::timestamptz)
+        ON CONFLICT (worker_ref)
+        DO UPDATE SET
+          opt_in_status = 'opted_out',
+          updated_at = ${input.at}::timestamptz
+      `.execute(trx);
+    }
+
+    // Suppress any already-queued pending outbound replies for this opted-out worker so they are never sent.
+    const pendingEffects = await sql<{ event_id: string; effect_id: string; envelope: Record<string, unknown> }>`
+      SELECT e.event_id, e.effect_id, e.envelope
+      FROM persistence_effects e
+      JOIN persistence_events ev ON ev.event_id = e.event_id
+      WHERE e.kind = 'reply'
+        AND e.envelope->>'state' = 'pending'
+        AND ev.environment = ${input.environment}
+        AND ev.inbox_id = ${input.inboxId}
+        AND ev.worker_ref = ${input.workerRef}
+      FOR UPDATE OF e
+    `.execute(trx);
+
+    for (const row of pendingEffects.rows) {
+      const existingHistory = Array.isArray(row.envelope.history) ? row.envelope.history : [];
+      const suppressedEnvelope = {
+        ...row.envelope,
+        state: "suppressed",
+        history: [...existingHistory, { state: "suppressed", source: "core", at: input.at }],
+      };
+      await trx
+        .updateTable("persistence_effects")
+        .set({ envelope: JSON.stringify(suppressedEnvelope) })
+        .where("event_id", "=", row.event_id)
+        .where("kind", "=", "reply")
+        .execute();
+    }
+  });
 }
 
 export async function getTelegramUpdateReceipt(

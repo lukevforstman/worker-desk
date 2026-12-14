@@ -32,16 +32,19 @@ import {
 } from "../../core/persistence/database.ts";
 import type { RoutingCard } from "../../core/routing/route.ts";
 import { createDeskServer } from "../../desk/desk-server.ts";
-import { ensureDeskTables } from "../../desk/desk-store.ts";
+import { createStaffReply, ensureDeskTables } from "../../desk/desk-store.ts";
 import { dispatchPendingReplies } from "../../integration/outbound-dispatch.ts";
 import { createStage1MetaIngress } from "../../integration/stage1-pipeline.ts";
 import { buildTelegramLiveComponents, parseTelegramEnabled } from "../../vps-start.ts";
+import { createMetaTemplateSender } from "../meta/meta-outbound.ts";
 import { FIXTURES, PHONE_NUMBER_ID, WABA, config as metaTestConfig, fixture as metaFixture, sign as signMeta } from "../meta/test-support.ts";
 import { loadTelegramConfigFromEnv, validateTelegramConfig } from "./config.ts";
 import {
   TELEGRAM_DISCLOSURE_TEXT,
   TELEGRAM_OPTOUT_TEXT,
   TelegramInboundRateLimiter,
+  deriveTelegramConversationId,
+  deriveTelegramWorkerRef,
 } from "./telegram-ingress.ts";
 import {
   TelegramOutboundRateLimiter,
@@ -1093,6 +1096,686 @@ test("V2 (e, f) Staff Desk channel badge ('Telegram' vs 'WhatsApp') on BOTH case
       assert.equal(/DEMO ONLY/i.test(src), false, `Remove DEMO ONLY label from ${file}`);
       assert.equal(/allowlist/i.test(src), false, `No allowlist code allowed in ${file}`);
     }
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => deskServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Blocker 1 probe: FAQ-matching first message gets disclosure + approved FAQ answer with ZERO cases; non-FAQ creates a case", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 8000;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T12:00:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. First-ever message matching approved FAQ card FAQ-PAYSLIP-LOCATION
+    const faqRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(81001, 1, "Where can I get my payslip?", {
+          chatId: 91001,
+          userId: 91001,
+          languageCode: "en",
+        }),
+      ),
+    });
+    assert.equal(faqRes.status, 200);
+    const faqJson = (await faqRes.json()) as {
+      outcome: string;
+      disclosure_sent: boolean;
+      effect: { kind: string; id: string };
+    };
+    assert.equal(faqJson.outcome, "committed");
+    assert.equal(faqJson.disclosure_sent, true);
+    assert.equal(faqJson.effect.kind, "reply", "First-contact FAQ match must produce a reply effect, not a case");
+
+    // ZERO cases in PostgreSQL!
+    const casesAfterFaq = await db.selectFrom("persistence_cases").selectAll().execute();
+    assert.equal(casesAfterFaq.length, 0, "FAQ-matching first message must create ZERO cases");
+
+    // Two Telegram messages delivered in order: (1) first-contact disclosure, (2) approved FAQ answer
+    assert.equal(mockTg.requests.length, 2);
+    assert.equal(mockTg.requests[0]?.body.text, TELEGRAM_DISCLOSURE_TEXT.en);
+    assert.ok(
+      String(mockTg.requests[1]?.body.text).includes("worker portal under 'Documents'"),
+      "Approved FAQ answer must be delivered to the worker",
+    );
+
+    // 2. Non-FAQ first message from another user DOES create a case
+    const nonFaqRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(81002, 2, "My shift schedule changed unexpectedly", {
+          chatId: 91002,
+          userId: 91002,
+          languageCode: "en",
+        }),
+      ),
+    });
+    assert.equal(nonFaqRes.status, 200);
+    const nonFaqJson = (await nonFaqRes.json()) as { effect: { kind: string } };
+    assert.equal(nonFaqJson.effect.kind, "case");
+    const casesAfterNonFaq = await db.selectFrom("persistence_cases").selectAll().execute();
+    assert.equal(casesAfterNonFaq.length, 1);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Blocker 2 probe: disclosure send fails once -> disclosed_at still recorded durably; retry delivers exactly one disclosure via idempotent key", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let sendAttempts = 0;
+  let deliveredCount = 0;
+  const mockTg = await startMockTelegramApi(async (req) => {
+    sendAttempts += 1;
+    if (sendAttempts === 1) {
+      // Simulate first disclosure network/API failure
+      return { status: 502, json: { ok: false, error_code: 502, description: "Bad Gateway" } };
+    }
+    if (req.body.text === TELEGRAM_DISCLOSURE_TEXT.en) {
+      deliveredCount += 1;
+    }
+    return { status: 200, json: { ok: true, result: { message_id: 8200 + sendAttempts } } };
+  });
+
+  const { telegramServer, retryPendingDisclosures } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T12:10:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    const firstPayload = makePrivateTextUpdate(82001, 1, "My schedule needs adjustment", {
+      chatId: 92001,
+      userId: 92001,
+      languageCode: "en",
+    });
+
+    // 1. First webhook: disclosure send fails (502), but case + disclosed_at MUST still commit durably
+    const res1 = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(firstPayload),
+    });
+    assert.equal(res1.status, 200);
+    const json1 = (await res1.json()) as { outcome: string; disclosure_sent: boolean; effect: { id: string } };
+    assert.equal(json1.outcome, "committed");
+    assert.equal(json1.disclosure_sent, false);
+    assert.equal(deliveredCount, 0);
+
+    const workerRef = deriveTelegramWorkerRef("92001", TEST_WORKER_SALT);
+    const convId = deriveTelegramConversationId("local", inbox.inbox_id, workerRef);
+    const stateAfterFail = await getTelegramRouteState(db, {
+      environment: "local",
+      inboxId: inbox.inbox_id,
+      workerRef,
+    });
+    assert.ok(stateAfterFail?.disclosedAt, "disclosed_at MUST be recorded durably even when network send fails");
+    assert.equal(stateAfterFail?.disclosureDeliveredAt, null, "disclosure_delivered_at stays null until accepted");
+    assert.equal(
+      stateAfterFail?.disclosureNoticeKey,
+      `tg:disclosure:local:${inbox.inbox_id}:${workerRef}`,
+      "idempotent disclosure notice key must be recorded",
+    );
+    const convRow = await db
+      .selectFrom("persistence_conversations")
+      .select(["first_contact_disclosed_at"])
+      .where("conversation_id", "=", convId)
+      .executeTakeFirstOrThrow();
+    assert.ok(convRow.first_contact_disclosed_at, "Committed conversation must never be left undisclosed");
+
+    // 2. Retry pending disclosures -> succeeds and delivers disclosure ONCE
+    const retry1 = await retryPendingDisclosures();
+    assert.deepEqual(retry1, { attempted: 1, delivered: 1, failed: 0 });
+    assert.equal(deliveredCount, 1);
+
+    const stateAfterRetry = await getTelegramRouteState(db, {
+      environment: "local",
+      inboxId: inbox.inbox_id,
+      workerRef,
+    });
+    assert.ok(stateAfterRetry?.disclosureDeliveredAt);
+
+    // 3. Subsequent retry, webhook replay, and 2nd message NEVER deliver disclosure a second time
+    const retry2 = await retryPendingDisclosures();
+    assert.deepEqual(retry2, { attempted: 0, delivered: 0, failed: 0 });
+
+    const replayRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(firstPayload),
+    });
+    assert.equal(replayRes.status, 200);
+    assert.equal(((await replayRes.json()) as { outcome: string }).outcome, "replay");
+
+    const msg2Res = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(82002, 2, "Follow-up on schedule", { chatId: 92001, userId: 92001, languageCode: "en" }),
+      ),
+    });
+    assert.equal(msg2Res.status, 200);
+    assert.equal(deliveredCount, 1, "Disclosure must be delivered EXACTLY ONCE across retries and follow-ups");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 1);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Blocker 3 probe: concurrent two first messages + STOP in one conversation serialized -> 1 disclosure, STOP wins, no case after STOP, other conversation unaffected", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 8300;
+  let resolveFirstStarted!: () => void;
+  const firstDisclosureStarted = new Promise<void>((r) => {
+    resolveFirstStarted = r;
+  });
+  let releaseFirstDisclosure!: () => void;
+  const firstDisclosureGate = new Promise<void>((r) => {
+    releaseFirstDisclosure = r;
+  });
+
+  const otherFinishedBeforeFirstDone: boolean[] = [];
+  let firstDisclosureCompleted = false;
+
+  const mockTg = await startMockTelegramApi(async (req) => {
+    msgSeq += 1;
+    // Pause ONLY the first disclosure of conversation A (chat 93001) so msg2, STOP, and conv B arrive concurrently
+    if (req.body.chat_id === 93001 && req.body.text === TELEGRAM_DISCLOSURE_TEXT.en) {
+      resolveFirstStarted();
+      await firstDisclosureGate;
+      firstDisclosureCompleted = true;
+    }
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T12:20:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  const postUpdate = (payload: unknown) =>
+    fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(payload),
+    }).then(async (r) => ({ status: r.status, json: (await r.json()) as { outcome: string; disclosure_sent?: boolean } }));
+
+  try {
+    // 1. Start first message of Conv A (holds per-conversation lock during its disclosure send)
+    const msg1Promise = postUpdate(
+      makePrivateTextUpdate(83001, 1, "Need help with housing key", { chatId: 93001, userId: 93001, languageCode: "en" }),
+    );
+    await firstDisclosureStarted;
+
+    // 2. While Conv A msg1 is mid-flight, send STOP + second first-contact message for Conv A AND a message for Conv B concurrently
+    const stopPromise = postUpdate(
+      makePrivateTextUpdate(83002, 2, "STOP", { chatId: 93001, userId: 93001, languageCode: "en" }),
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    const msg2Promise = postUpdate(
+      makePrivateTextUpdate(83003, 3, "Second message after STOP", { chatId: 93001, userId: 93001, languageCode: "en" }),
+    );
+    const convBPromise = postUpdate(
+      makePrivateTextUpdate(83004, 1, "Independent worker question", { chatId: 93002, userId: 93002, languageCode: "en" }),
+    ).then((res) => {
+      otherFinishedBeforeFirstDone.push(!firstDisclosureCompleted);
+      return res;
+    });
+
+    // Conv B MUST finish immediately without waiting on Conv A's lock
+    const convBRes = await convBPromise;
+    assert.equal(convBRes.status, 200);
+    assert.equal(convBRes.json.outcome, "committed");
+    assert.equal(otherFinishedBeforeFirstDone[0], true, "Other conversation must NOT be blocked by Conv A's lock");
+
+    // Release Conv A's first disclosure and await serialized completion
+    releaseFirstDisclosure();
+    const [r1, rStop, r2] = await Promise.all([msg1Promise, stopPromise, msg2Promise]);
+
+    assert.equal(r1.status, 200);
+    assert.equal(r1.json.outcome, "committed");
+    assert.equal(rStop.status, 200);
+    assert.equal(rStop.json.outcome, "opted_out");
+    assert.equal(r2.status, 200);
+    assert.equal(r2.json.outcome, "ignored_opted_out", "Message queued after STOP must be ignored, not create a case");
+
+    // Verify Conv A received EXACTLY ONE disclosure, STOP won, and NO new case after STOP
+    const convADisclosures = mockTg.requests.filter(
+      (r) => r.body.chat_id === 93001 && r.body.text === TELEGRAM_DISCLOSURE_TEXT.en,
+    );
+    const convAOptOuts = mockTg.requests.filter(
+      (r) => r.body.chat_id === 93001 && r.body.text === TELEGRAM_OPTOUT_TEXT.en,
+    );
+    assert.equal(convADisclosures.length, 1, "Conv A must receive EXACTLY ONE disclosure");
+    assert.equal(convAOptOuts.length, 1, "Conv A must receive EXACTLY ONE opt-out confirmation");
+
+    const workerRefA = deriveTelegramWorkerRef("93001", TEST_WORKER_SALT);
+    const convIdA = deriveTelegramConversationId("local", inbox.inbox_id, workerRefA);
+    const stateA = await getTelegramRouteState(db, { environment: "local", inboxId: inbox.inbox_id, workerRef: workerRefA });
+    assert.ok(stateA?.optedOutAt, "STOP must win and persist opted_out_at");
+
+    // Any further message after STOP also creates ZERO new cases
+    const r3 = await postUpdate(
+      makePrivateTextUpdate(83005, 4, "My payslip is missing eight hours", { chatId: 93001, userId: 93001, languageCode: "en" }),
+    );
+    assert.equal(r3.json.outcome, "ignored_opted_out");
+
+    const casesA = await db
+      .selectFrom("persistence_cases")
+      .selectAll()
+      .where("conversation_id", "=", convIdA)
+      .execute();
+    assert.equal(casesA.length, 1, "No case may be created after STOP");
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Blocker 4 probe: rate-limited user sends STOP -> opted out; opted-out user with queued staff reply -> reply never sent", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let nowMs = Date.parse("2026-12-14T13:00:00.000Z");
+  let msgSeq = 8400;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const limiter = new TelegramInboundRateLimiter({ now: () => new Date(nowMs) });
+  const { telegramServer, telegramSender } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    inboundRateLimiter: limiter,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    onRateLimited: () => {},
+    now: () => new Date(nowMs),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Send 10 messages -> all accepted; 11th triggers 5-min rate limit
+    let firstCaseId = "";
+    for (let i = 1; i <= 10; i++) {
+      const r = await fetch(`${hookUrl}/webhooks/telegram`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+        body: JSON.stringify(makePrivateTextUpdate(84000 + i, i, `Schedule question ${i}`, { chatId: 94001, userId: 94001 })),
+      });
+      const j = (await r.json()) as { outcome: string; effect?: { id: string } };
+      assert.equal(j.outcome, "committed");
+      if (i === 1 && j.effect?.id) firstCaseId = j.effect.id;
+    }
+
+    const r11 = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(84011, 11, "Flood 11", { chatId: 94001, userId: 94001 })),
+    });
+    assert.equal(((await r11.json()) as { outcome: string }).outcome, "rate_limited");
+
+    // 2. Claim case and queue a staff reply in PostgreSQL BEFORE user sends STOP (no immediate outboundSender)
+    await db
+      .updateTable("persistence_cases")
+      .set({ assignee: "staff-joost", state: "claimed" })
+      .where("case_id", "=", firstCaseId)
+      .execute();
+
+    const queuedStaffReply = await createStaffReply(db, {
+      case_id: firstCaseId,
+      body: "Queued staff reply that must NEVER be sent after STOP",
+      scope: { environment: "local", inbox_id: inbox.inbox_id, actor: "staff-joost", allowedQueues: ["intake", "operations", "payroll", "safety"] },
+      at: new Date(nowMs).toISOString(),
+    });
+    assert.equal(queuedStaffReply.state, "pending");
+
+    // 3. While STILL rate-limited, user sends STOP -> MUST succeed (opted_out), NEVER rate-limited!
+    const stopRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(84012, 12, "STOP", { chatId: 94001, userId: 94001 })),
+    });
+    assert.equal(stopRes.status, 200);
+    assert.equal(((await stopRes.json()) as { outcome: string }).outcome, "opted_out");
+
+    const workerRef = deriveTelegramWorkerRef("94001", TEST_WORKER_SALT);
+    const convId = deriveTelegramConversationId("local", inbox.inbox_id, workerRef);
+    const state = await getTelegramRouteState(db, { environment: "local", inboxId: inbox.inbox_id, workerRef });
+    assert.ok(state?.optedOutAt, "Rate-limited user sending STOP must be opted out");
+
+    // 4. Run dispatcher -> already-queued staff reply must NOT be sent
+    const callsBeforeDispatch = mockTg.requests.length;
+    const disp1 = await dispatchPendingReplies(db, telegramSender, { now: () => new Date(nowMs), channel: "telegram" });
+    assert.equal(disp1.attempted, 0);
+    assert.equal(mockTg.requests.length, callsBeforeDispatch);
+
+    // 5. Even if a fresh pending reply is inserted AFTER opt-out, dispatcher skips it AND telegramSender refuses it (403)
+    await seedPendingTelegramReply(convId, workerRef, "Post-optout queued reply must NEVER be sent");
+    const disp2 = await dispatchPendingReplies(db, telegramSender, { now: () => new Date(nowMs), channel: "telegram" });
+    assert.equal(disp2.attempted, 0, "Dispatcher must refuse/skip pending replies for opted-out worker_ref");
+    assert.equal(mockTg.requests.length, callsBeforeDispatch);
+
+    const directSend = await telegramSender({
+      reply_id: randomUUID(),
+      idempotency_key: `direct:${randomUUID()}`,
+      conversation_id: convId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: workerRef,
+      kind: "human",
+      text: "Direct send must be refused",
+    });
+    assert.deepEqual(directSend, { ok: false, error_code: 403 });
+    assert.equal(mockTg.requests.length, callsBeforeDispatch, "Zero Telegram API calls for opted-out user");
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Blocker 5 probe: channel-aware dispatch -> Telegram dispatcher never claims WhatsApp pending reply; WhatsApp sender sends it", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 8500;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramSender } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T14:00:00.000Z"),
+  });
+
+  try {
+    // 1. Seed ONE pending WhatsApp reply (non-conv_tg_) AND ONE pending Telegram reply (conv_tg_*)
+    const waConvId = "conv-whatsapp-channel-isolation-1";
+    const waWorkerRef = "worker:wa_channel_iso_1";
+    const waSeed = await seedPendingTelegramReply(waConvId, waWorkerRef, "WhatsApp reply must stay untouched");
+    // Give WhatsApp conversation a fresh last_inbound_at inside 24h window so it IS eligible for WhatsApp dispatch
+    await db
+      .updateTable("persistence_conversations")
+      .set({ last_inbound_at: "2026-12-14T13:30:00.000Z" })
+      .where("conversation_id", "=", waConvId)
+      .execute();
+
+    const tgWorkerRef = deriveTelegramWorkerRef("95001", TEST_WORKER_SALT);
+    const tgConvId = deriveTelegramConversationId("local", inbox.inbox_id, tgWorkerRef);
+    await saveTelegramRoute(db, {
+      environment: "local",
+      inboxId: inbox.inbox_id,
+      workerRef: tgWorkerRef,
+      conversationId: tgConvId,
+      telegramChatId: "95001",
+      telegramUserId: "95001",
+    });
+    const tgSeed = await seedPendingTelegramReply(tgConvId, tgWorkerRef, "Telegram reply dispatches only on Telegram");
+
+    // 2. Run Telegram channel dispatcher -> ONLY Telegram reply is claimed and sent!
+    const tgReport = await dispatchPendingReplies(db, telegramSender, {
+      now: () => new Date("2026-12-14T14:00:00.000Z"),
+      channel: "telegram",
+    });
+    assert.deepEqual(tgReport, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
+    assert.equal(mockTg.requests.length, 1);
+    assert.equal(mockTg.requests[0]?.body.text, "Telegram reply dispatches only on Telegram");
+
+    // WhatsApp reply MUST remain completely untouched and still 'pending'
+    const waEffectAfterTg = (
+      await db
+        .selectFrom("persistence_effects")
+        .select(["envelope"])
+        .where("event_id", "=", waSeed.evId)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow()
+    ).envelope as { state: string; provider_message_id: string | null; history: unknown[] };
+    assert.equal(waEffectAfterTg.state, "pending", "WhatsApp reply must stay pending after Telegram dispatch");
+    assert.equal(waEffectAfterTg.provider_message_id, null);
+    assert.equal(waEffectAfterTg.history.length, 1);
+
+    // Direct telegramSender call with WhatsApp conversation_id is ALSO rejected (400, 0 HTTP calls)
+    const crossSend = await telegramSender({
+      reply_id: randomUUID(),
+      idempotency_key: `cross:${randomUUID()}`,
+      conversation_id: waConvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: waWorkerRef,
+      kind: "human",
+      text: "Must never go to Telegram",
+    });
+    assert.deepEqual(crossSend, { ok: false, error_code: 400 });
+    assert.equal(mockTg.requests.length, 1);
+
+    // 3. WhatsApp channel dispatcher claims and sends the untouched WhatsApp reply cleanly
+    const waSent: string[] = [];
+    const waReport = await dispatchPendingReplies(
+      db,
+      async (req) => {
+        waSent.push(req.conversation_id);
+        return { ok: true, provider_message_id: "wamid.meta_out_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+      },
+      { now: () => new Date("2026-12-14T14:00:00.000Z"), channel: "whatsapp" },
+    );
+    assert.deepEqual(waReport, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
+    assert.deepEqual(waSent, [waConvId]);
+    assert.ok(tgSeed.evId);
+  } finally {
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Blocker 6 probe: template endpoint and Meta template sender reject conv_tg_* Telegram conversations with zero sends and zero case effects", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 8600;
+  let metaFetchCalls = 0;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const metaTemplateSender = createMetaTemplateSender({
+    phoneNumberId: inbox.phone_number_id,
+    accessToken: "SYNTH-TEST-META-TOKEN",
+    providerIdSalt: TEST_WORKER_SALT,
+    resolveWaId: () => "31600000111",
+    fetchImpl: (async () => {
+      metaFetchCalls += 1;
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.should_never_run" }] }), { status: 200 });
+    }) as typeof fetch,
+  });
+
+  const { telegramServer, telegramSender } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T15:00:00.000Z"),
+  });
+  const deskServer = createDeskServer({
+    db,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    outboundSender: telegramSender,
+    templateSender: metaTemplateSender,
+    now: () => new Date("2026-12-14T15:00:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => deskServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+  const deskUrl = `http://127.0.0.1:${(deskServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Create a Telegram case via webhook
+    const tgRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(86001, 1, "My housing check-in question", { chatId: 96001, userId: 96001 }),
+      ),
+    });
+    assert.equal(tgRes.status, 200);
+    const tgJson = (await tgRes.json()) as { effect: { id: string } };
+    const tgCaseId = tgJson.effect.id;
+    const tgCase = await db
+      .selectFrom("persistence_cases")
+      .select(["conversation_id", "worker_ref", "version"])
+      .where("case_id", "=", tgCaseId)
+      .executeTakeFirstOrThrow();
+    assert.ok(tgCase.conversation_id.startsWith("conv_tg_"));
+
+    // Mark an existing utility template approved=true so the ONLY reason for rejection is channel=telegram
+    await sql`
+      INSERT INTO whatsapp_templates (template_id, template_name, language, category, body_preview, approved)
+      VALUES ('tpl-tg-block-test', 'worker_update_en', 'en', 'utility', '[SYNTHETIC] Update', true)
+      ON CONFLICT (template_id) DO UPDATE SET approved = true
+    `.execute(db);
+
+    // Login to Staff Desk & claim the Telegram case
+    const login = await fetch(`${deskUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "joost", password: "joost" }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const claimRes = await fetch(`${deskUrl}/api/cases/${tgCaseId}/claim`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ expected_version: tgCase.version }),
+    });
+    assert.equal(claimRes.status, 200);
+
+    const tgCallsBefore = mockTg.requests.length;
+    const effectsBefore = (await db.selectFrom("persistence_effects").selectAll().execute()).length;
+    const caseEventsBefore = (await sql`SELECT count(*)::int AS c FROM case_events WHERE case_id = ${tgCaseId}`.execute(db))
+      .rows[0] as { c: number };
+    const staffRepliesBefore = (
+      await sql`SELECT count(*)::int AS c FROM desk_staff_replies WHERE case_id = ${tgCaseId}`.execute(db)
+    ).rows[0] as { c: number };
+
+    // 2. POST /api/cases/:id/template-replies on the Telegram case -> MUST be rejected (400 channel_not_supported)
+    const tplRes = await fetch(`${deskUrl}/api/cases/${tgCaseId}/template-replies`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ template_id: "tpl-tg-block-test" }),
+    });
+    assert.equal(tplRes.status, 400);
+    const tplJson = (await tplRes.json()) as { error: string };
+    assert.equal(tplJson.error, "channel_not_supported");
+
+    // ZERO Telegram messages sent, ZERO Meta Graph calls, ZERO DB/case effects!
+    assert.equal(mockTg.requests.length, tgCallsBefore);
+    assert.equal(metaFetchCalls, 0);
+    assert.equal((await db.selectFrom("persistence_effects").selectAll().execute()).length, effectsBefore);
+    const caseEventsAfter = (await sql`SELECT count(*)::int AS c FROM case_events WHERE case_id = ${tgCaseId}`.execute(db))
+      .rows[0] as { c: number };
+    const staffRepliesAfter = (
+      await sql`SELECT count(*)::int AS c FROM desk_staff_replies WHERE case_id = ${tgCaseId}`.execute(db)
+    ).rows[0] as { c: number };
+    assert.equal(caseEventsAfter.c, caseEventsBefore.c, "Zero case_events created on rejected template send");
+    assert.equal(staffRepliesAfter.c, staffRepliesBefore.c, "Zero desk_staff_replies created on rejected template send");
+
+    // 3. Direct createMetaTemplateSender call with conv_tg_* -> ALSO rejected (400, 0 network calls)
+    const directTpl = await metaTemplateSender({
+      reply_id: randomUUID(),
+      idempotency_key: `tpl:${randomUUID()}`,
+      conversation_id: tgCase.conversation_id,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: tgCase.worker_ref,
+      template_name: "worker_update_en",
+      language: "en",
+      category: "utility",
+      approved: true,
+    });
+    assert.deepEqual(directTpl, { ok: false, error_code: 400 });
+    assert.equal(metaFetchCalls, 0);
+    assert.equal(mockTg.requests.length, tgCallsBefore);
   } finally {
     await new Promise<void>((r) => telegramServer.close(() => r()));
     await new Promise<void>((r) => deskServer.close(() => r()));

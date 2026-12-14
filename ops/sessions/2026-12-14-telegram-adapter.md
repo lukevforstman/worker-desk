@@ -1,38 +1,29 @@
 # Session Receipt — Telegram Live Channel + Migration 0006 (`LIVE — test period`)
 
-- **Ticket / agent / time (with timezone):** Telegram LIVE channel (`feat/telegram-demo-transport`, PR #31 reworked to Spec V2) / Antigravity (Builder) / 2026-12-14 17:25 CET
+- **Ticket / agent / time (with timezone):** Telegram LIVE channel (`feat/telegram-demo-transport`, PR #31 Codex ENG-04 6-blocker fix pass) / Antigravity (Builder) / 2026-12-14 18:10 CET
 - **Repository + branch + full base and tested HEAD SHAs + dirty?:**
   - Repository: `lukevforstman/worker-desk`
-  - Branch: `feat/telegram-demo-transport` (existing branch, reworked in place per V2 instruction)
+  - Branch: `feat/telegram-demo-transport` (existing branch, same Draft PR #31)
   - Base `main`: `734e297349ba37b05cac5f299e36af1e9b8e84b9`
-  - Prior v1 commit SHA (superseded): `7c8a283fcf2930d006079593da4e37daf9ed95b0`
-  - Tested V2 commit SHA: recorded on Draft PR #31 head (clean working tree)
-  - PR: Draft PR #31 (`https://github.com/lukevforstman/worker-desk/pull/31`), retitled `feat(telegram): Telegram live channel + migration 0006` (NOT merged, NOT deployed)
-- **Approved scope (`LIVE — test period`, Luke decision 14 Dec):**
-  - Telegram is a LIVE channel during the test period before the deal closes; Flextalent4U uses the Telegram bot for real with the people Luke gives the `@handle` to. WhatsApp remains the main channel later under the Flextalent4U portfolio; both feed the same Staff Desk.
-  - **Open access (no allowlist / invite list in code):** Anyone with the bot's `@handle` can message it, receives the first-contact disclosure, and creates a case. Access is controlled operationally by who Luke shares the `@handle` with.
-  - **First-contact disclosure:** One canonical constant (`TELEGRAM_DISCLOSURE_TEXT`) with the exact EN/NL wording, sent as the bot's first reply on a user's first message, case created, `disclosure sent` recorded against opaque `worker_ref` (`desk_telegram_routes.disclosed_at`, `persistence_conversations.first_contact_disclosed_at`, `worker_profiles.opt_in_status = 'opted_in'`) and visible to staff on the case.
-  - **Opt-out (`STOP` / `/stop`):** One canonical constant (`TELEGRAM_OPTOUT_TEXT`) with the exact EN/NL wording, sent once, opt-out recorded against opaque `worker_ref` (`desk_telegram_routes.opted_out_at`, `worker_profiles.opt_in_status = 'opted_out'`), visible to staff on existing cases, no new case created, subsequent messages ignored.
-  - **Staff Desk channel label:** `"Telegram"` for `conv_tg_*` cases and `"WhatsApp"` for WhatsApp cases, derived from `conversation_id` prefix (`deriveCaseChannel`) with zero schema change, displayed on BOTH case list and case detail.
-  - **Idempotency & double-send lock:** Inbound `update_id` deduplicated via `desk_telegram_updates` PK + in-flight serialization; outbound concurrent double-send prevented via existing outbox advisory lock; `unknown` never auto-resent.
-  - **Rate limits:** Inbound max 10 msgs/user/min (11th ignored for 5 min with opaque-only log; accepted again in 6th min); outbound max 1 msg/sec/chat and max 20 msg/sec overall (queued & backed off, never bursts); 1 MiB webhook cap and 401 on repeated secret header preserved.
-- **Change plan followed:**
-  - CREATE/UPDATE `migrations/0006_telegram_routes.up.sql`, `migrations/0006_telegram_routes.down.sql` (reversible protected `desk_telegram_routes` with `disclosed_at`/`opted_out_at` + `desk_telegram_updates` PK for `update_id` dedup; `REVOKE ALL ... FROM PUBLIC`, zero raw Telegram IDs in core tables)
-  - CREATE/UPDATE `src/adapter/telegram/config.ts`, `telegram-store.ts`, `telegram-ingress.ts`, `telegram-outbound.ts`, `telegram-server.ts`, `telegram-adapter.integration.test.ts`
-  - MODIFY `src/core/persistence/database.ts` (`desk_telegram_routes` & `desk_telegram_updates` table types + `migrateTelegramRoutes`)
-  - MODIFY `src/desk/desk-store.ts`, `desk/desk.js`, `desk/desk.css` (`deriveCaseChannel`, channel label `"Telegram"` / `"WhatsApp"` on case list + case detail, disclosure/opt-out status visibility, `conv_tg_*` no-24h-window exemption)
-  - MODIFY `src/integration/outbound-dispatch.ts` (exempt `conv_tg_*` conversations from WhatsApp 24-hour reply window)
-  - MODIFY `src/vps-start.ts` (`TELEGRAM_ENABLED=true|false` default `false`, `buildTelegramLiveComponents`, composite outbound routing for `conv_tg_*`; `WHATSAPP_TRANSPORT` meta|waha unchanged)
-  - RENAME/REWRITE `docs/runbooks/telegram-demo.md` → `docs/runbooks/telegram-live.md` (`LIVE — test period` setup, private `@handle` sharing, disclosure/opt-out verification, turn-off steps)
-  - UPDATE `ops/sessions/2026-12-14-telegram-adapter.md`
-  - UNTOUCHED (`0` files changed): `contracts/`, `fixtures/`, `src/core/routing/`, `src/core/cases/`, `src/adapter/meta/`, `src/adapter/waha/`, `migrations/0001*`–`0004*`, PR #30 branch `feat/faq-sync-editor`, `main`.
-- **Files changed vs `main` `734e297349ba37b05cac5f299e36af1e9b8e84b9` (16 files):**
+  - Prior v1 SHA (superseded): `7c8a283fcf2930d006079593da4e37daf9ed95b0`
+  - Prior V2 SHA (Codex ENG-04 FAIL): `5f5875c7368690bee4983db5febde98a0ff5cac7`
+  - Tested V2 fix commit SHA: recorded on Draft PR #31 head (clean working tree)
+  - PR: Draft PR #31 (`https://github.com/lukevforstman/worker-desk/pull/31`), titled `feat(telegram): Telegram live channel + migration 0006` (NOT merged, NOT deployed)
+- **Codex ENG-04 6 Blockers Fixed (no new features, no spec changes, `contracts/` untouched):**
+  1. **First FAQ still creates case:** Added `createStage1TelegramIngress` in `src/integration/stage1-pipeline.ts` (mirroring `createStage1MetaIngress`) and wired `buildTelegramLiveComponents` in `src/vps-start.ts` through `createStage1InboundSink` → `routeInbound` with `firstContact: false` (since Telegram delivers its own canonical EN/NL disclosure). First message matching an approved FAQ card (`"Where can I get my payslip?"`) delivers disclosure + approved FAQ answer with **zero cases**; non-FAQ creates a case.
+  2. **Disclosure recorded only after send succeeds:** Added durable `disclosure_delivered_at`, `disclosure_locale`, `disclosure_notice_key` columns to `desk_telegram_routes` (Migration 0006). `telegram-ingress.ts` now persists `disclosed_at` + `first_contact_disclosed_at` + `disclosure_notice_key` (`tg:disclosure:...`) durably AT COMMIT TIME BEFORE any network send, and only marks `disclosure_delivered_at` after Telegram accepts the notice. Failed sends retry via `retryPendingTelegramDisclosures` or replay using the exact idempotent key `tg:disclosure:...` and never send disclosure twice or leave a committed case undisclosed.
+  3. **Serialize disclosure/STOP per conversation:** Replaced `update_id`-only in-flight tracking in `src/adapter/telegram/telegram-ingress.ts` with a per-`conversation_id` FIFO serialization lock (`withConversationLock`) covering `update_id` dedup, route state reads, `STOP`, rate limiting, message intake, and disclosure delivery — strictly one at a time per conversation, leaving other conversations unaffected.
+  4. **STOP before rate limit; opt-out blocks sends:** Moved `STOP` / `/stop` handling BEFORE `rateLimiter.checkAndRecord` in `src/adapter/telegram/telegram-ingress.ts` (STOP never counts toward the 10/min limit and is never rate-limited). Enforced opt-out at send time across three layers using opaque `worker_ref`: `markTelegramOptedOut` suppresses already-queued pending replies in `persistence_effects`, `dispatchPendingReplies` skips opted-out workers in peek + locked check, and `createTelegramOutboundSender` refuses sends with `{ ok: false, error_code: 403 }`. Dedicated `createTelegramOptOutConfirmationSender` delivers only the single opt-out confirmation.
+  5. **Channel-aware dispatch:** Added `channel?: "all" | "telegram" | "whatsapp"` to `recoverInterruptedSends` and `dispatchPendingReplies` in `src/integration/outbound-dispatch.ts`. Telegram webhook/retry uses `channel: "telegram"` (`conv_tg_%`), Meta/WAHA webhooks use `channel: "whatsapp"` (`NOT LIKE 'conv_tg_%'`), Staff Desk `createStaffReply` scopes by conversation prefix, and `createTelegramOutboundSender` / `createMetaOutboundSender` reject cross-channel conversations with `400`.
+  6. **Reject template endpoint on Telegram:** `sendTemplateReplyGuarded` in `src/desk/triage-store.ts` rejects `conv_tg_*` cases before any DB writes with HTTP `400` (`channel_not_supported`, zero case_events/outbox/staff_replies/sends), and `createMetaTemplateSender` in `src/adapter/meta/meta-outbound.ts` rejects `conv_tg_*` directly with `{ ok: false, error_code: 400 }` (zero network calls).
+- **Files changed vs `main` `734e297349ba37b05cac5f299e36af1e9b8e84b9` (19 files):**
   - `desk/desk.css`
   - `desk/desk.js`
-  - `docs/runbooks/telegram-live.md` (replaces deleted `docs/runbooks/telegram-demo.md`)
+  - `docs/runbooks/telegram-live.md` *(replaces deleted `docs/runbooks/telegram-demo.md`)*
   - `migrations/0006_telegram_routes.down.sql`
   - `migrations/0006_telegram_routes.up.sql`
   - `ops/sessions/2026-12-14-telegram-adapter.md`
+  - `src/adapter/meta/meta-outbound.ts`
   - `src/adapter/telegram/config.ts`
   - `src/adapter/telegram/telegram-adapter.integration.test.ts`
   - `src/adapter/telegram/telegram-ingress.ts`
@@ -41,27 +32,25 @@
   - `src/adapter/telegram/telegram-store.ts`
   - `src/core/persistence/database.ts`
   - `src/desk/desk-store.ts`
+  - `src/desk/triage-store.ts`
   - `src/integration/outbound-dispatch.ts`
+  - `src/integration/stage1-pipeline.ts`
   - `src/vps-start.ts`
+- **Untouched (`0` files changed):** `contracts/`, `fixtures/`, `migrations/0001*`–`0004*`, `src/core/routing/`, `src/core/cases/`, `src/adapter/waha/`, PR #30 (`feat/faq-sync-editor`), `main`.
 - **Commands run + real results (VERIFIED — Own Run on Disposable PostgreSQL 18.7):**
-  - `npm run check` (`tsc --noEmit`): **PASS** (0 errors)
-  - `git diff --check`: **PASS** (0 issues)
-  - Forbidden-paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FORBIDDEN_CHANGED_COUNT=0`)
+  - `npm run check` (`tsc --noEmit`): **PASS** (`0` errors)
+  - `git diff --check`: **PASS** (`0` issues)
+  - Frozen paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FROZEN_PATHS_CHANGED=0`)
   - `npm test`: **PASS** — `21/21` pass, `0` fail, `0` skipped
   - `npm run test:baseline`: **PASS** — `15/15` pass, `0` fail, `0` skipped
-  - `node --test src/adapter/telegram/telegram-adapter.integration.test.ts` (disposable PostgreSQL 18.7): **PASS** — `8/8` pass, `0` fail, `0` skipped (3 preserved v1 tests + 5 V2 tests covering first-contact disclosure, `STOP`/`/stop` opt-out, Staff Desk channel badge on list + detail, `update_id` dedup + concurrent double-send lock + `unknown` no auto-resend, inbound 10/min cooldown + outbound 1/sec/chat & 20/sec global throttling, open access / zero allowlist, and zero `DEMO ONLY` labels)
-  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `163/163` pass, `0` fail, `0` skipped
-  - **Combined total:** **199/199 PASS, 0 fail, 0 skipped** (`191` main baseline + `8` Telegram live channel tests)
+  - `src/adapter/telegram/telegram-adapter.integration.test.ts`: **PASS** — `14/14` pass, `0` fail, `0` skipped (3 v1 + 5 V2 + 6 Codex ENG-04 blocker probes)
+  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `169/169` pass, `0` fail, `0` skipped
+  - **Combined total:** **205/205 PASS, 0 fail, 0 skipped** (`199` previous + `6` new blocker probe tests)
 - **UNVERIFIED (not yet executed; out of scope for local PR build):**
   - Webhook registration (`setWebhook`) and HTTPS routing on the real VPS (`srv2175850`)
   - One-message live test with a person Luke gave the `@handle` to via real Telegram BotFather bot → Staff Desk → phone
-  - Live rehearsal / test-period operation with real participants
-- **Scope issues or conflicts found:**
-  - Minimal `desk/desk.js` (+18/-2) and `desk/desk.css` (+4) additions were made exclusively to render the `"Telegram"` / `"WhatsApp"` channel label on case list & case detail and display `Disclosure sent` / `OPTED OUT` status as required by Spec V2.
-  - Minimal Telegram-only (`conv_tg_*`) 24-hour window exemptions remain in `src/integration/outbound-dispatch.ts` and `src/desk/desk-store.ts`; WhatsApp 24-hour window enforcement (`src/core/cases/controls.ts` and non-`conv_tg_` conversations) is completely unchanged.
-- **Owner decision needed:**
-  - Independent Codex ENG-04 review of Draft PR #31 V2 HEAD, followed by Luke's merge and VPS deploy decision.
+  - Live test-period / rehearsal operation with real participants
 - **Independent reviewer / review revision and status:**
-  - Codex (ENG-04) — Pending independent review on Draft PR #31 V2 HEAD SHA.
+  - Codex (ENG-04) — Pending independent re-review on new Draft PR #31 HEAD SHA.
 - **Next owner + next smallest step:**
-  - Codex (ENG-04): independently review Draft PR #31 (`feat/telegram-demo-transport`) V2 HEAD on disposable PostgreSQL and record PASS/FAIL verdict.
+  - Codex (ENG-04): independently re-review Draft PR #31 (`feat/telegram-demo-transport`) new HEAD on disposable PostgreSQL and record PASS/FAIL verdict.
