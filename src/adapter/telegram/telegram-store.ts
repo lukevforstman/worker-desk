@@ -233,6 +233,101 @@ export async function markTelegramDisclosed(
   }
 }
 
+export type TelegramStoredUpdate = DurableReceipt | { kind: "start" };
+
+export async function recordTelegramStartUpdateReceipt(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    updateId: number;
+    workerRef: string;
+    conversationId: string;
+    at: string;
+  },
+): Promise<void> {
+  const dedupeKey = `${input.environment}:${input.inboxId}:start:${input.updateId}`;
+  await sql`
+    INSERT INTO desk_telegram_updates
+      (environment, inbox_id, update_id, dedupe_key, worker_ref, conversation_id,
+       event_id, action_id, effect_kind, effect_id, received_at)
+    VALUES
+      (${input.environment}, ${input.inboxId}, ${input.updateId}, ${dedupeKey},
+       ${input.workerRef}, ${input.conversationId}, 'start', 'start', 'start', 'start', ${input.at}::timestamptz)
+    ON CONFLICT (environment, inbox_id, update_id) DO NOTHING
+  `.execute(db);
+}
+
+/**
+ * Atomically records a first-contact /start command in ONE PostgreSQL transaction:
+ * upserts desk_telegram_routes, ensures persistence_conversations exists with
+ * first_contact_disclosed_at set, sets disclosed_at / disclosure_notice_key /
+ * disclosure_state='pending', and records the /start update_id receipt in
+ * desk_telegram_updates — creating ZERO cases, events, decisions, or effects.
+ */
+export async function recordTelegramStartContact(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    updateId: number;
+    workerRef: string;
+    conversationId: string;
+    telegramChatId: string;
+    telegramUserId: string;
+    language: "en" | "nl";
+    noticeKey: string;
+    at: string;
+  },
+): Promise<void> {
+  const run = async (trx: Kysely<PersistenceDatabase>): Promise<void> => {
+    await saveTelegramRoute(trx, {
+      environment: input.environment,
+      inboxId: input.inboxId,
+      workerRef: input.workerRef,
+      conversationId: input.conversationId,
+      telegramChatId: input.telegramChatId,
+      telegramUserId: input.telegramUserId,
+    });
+
+    await trx
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: input.conversationId,
+        environment: input.environment,
+        inbox_id: input.inboxId,
+        worker_ref: input.workerRef,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+
+    await markTelegramDisclosed(trx, {
+      environment: input.environment,
+      inboxId: input.inboxId,
+      workerRef: input.workerRef,
+      conversationId: input.conversationId,
+      language: input.language,
+      noticeKey: input.noticeKey,
+      at: input.at,
+    });
+
+    await recordTelegramStartUpdateReceipt(trx, {
+      environment: input.environment,
+      inboxId: input.inboxId,
+      updateId: input.updateId,
+      workerRef: input.workerRef,
+      conversationId: input.conversationId,
+      at: input.at,
+    });
+  };
+
+  if (db.isTransaction) {
+    await run(db);
+  } else {
+    await db.transaction().execute(run);
+  }
+}
+
 /**
  * Atomic durable once-only claim for sending a pending first-contact disclosure notice.
  * Exactly ONE caller transitions disclosure_state 'pending' -> 'sending' with a unique claimId.
@@ -483,7 +578,7 @@ export async function markTelegramOptedOut(
 export async function getTelegramUpdateReceipt(
   db: Kysely<PersistenceDatabase>,
   lookup: { environment: Environment; inboxId: string; updateId: number },
-): Promise<DurableReceipt | null> {
+): Promise<TelegramStoredUpdate | null> {
   const res = await sql<{
     dedupe_key: string;
     worker_ref: string;
@@ -502,6 +597,9 @@ export async function getTelegramUpdateReceipt(
   `.execute(db);
   const row = res.rows[0];
   if (!row) return null;
+  if (row.effect_kind === "start") {
+    return { kind: "start" };
+  }
   return {
     dedupe_key: row.dedupe_key,
     environment: lookup.environment,
