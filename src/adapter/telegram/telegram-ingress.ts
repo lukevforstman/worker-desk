@@ -18,7 +18,12 @@ import type { InboundEvent, Transcript } from "../meta/normalize.ts";
 import { isValidReceipt, type DurableReceipt } from "../meta/receipt.ts";
 import { validateTelegramConfig, type TelegramAdapterConfig } from "./config.ts";
 import { TelegramConversationLock } from "./telegram-outbound.ts";
-import type { ClaimedTelegramDisclosure, TelegramRouteRecord, TelegramRouteState } from "./telegram-store.ts";
+import type {
+  ClaimedTelegramDisclosure,
+  TelegramRouteRecord,
+  TelegramRouteState,
+  TelegramStoredUpdate,
+} from "./telegram-store.ts";
 
 // Single canonical disclosure & opt-out copy constants (do not duplicate across files).
 export const TELEGRAM_DISCLOSURE_TEXT = {
@@ -127,16 +132,26 @@ export interface TelegramIngressDeps {
     inboxId: string;
     workerRef: string;
   }) => Promise<TelegramRouteState | null>;
-  /** Atomically records route + disclosure marker on /start in one transaction with ZERO case/event writes. */
+  /** Atomically records route + disclosure marker + update_id receipt on /start in one transaction with ZERO case/event writes. */
   onRecordStartContact?: (input: {
     environment: "local" | "staging";
     inboxId: string;
+    updateId: number;
     workerRef: string;
     conversationId: string;
     telegramChatId: string;
     telegramUserId: string;
     language: TelegramLocale;
     noticeKey: string;
+    at: string;
+  }) => void | Promise<void>;
+  /** Records update_id receipt for a repeat /start command so replays cost zero rate-limit budget. */
+  onRecordStartUpdate?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    updateId: number;
+    workerRef: string;
+    conversationId: string;
     at: string;
   }) => void | Promise<void>;
   /** Fallback non-transactional disclosure marker (used only when atomicIntakeTransaction is false). */
@@ -186,12 +201,12 @@ export interface TelegramIngressDeps {
    * Returns true if explicitly accepted by Telegram, false if explicitly rejected, or throws on uncertain error.
    */
   sendBotNotice?: (input: TelegramBotNoticeInput) => Promise<boolean | void>;
-  /** Persistent update_id dedup lookup. */
+  /** Persistent update_id dedup lookup (returns DurableReceipt for message intake or { kind: "start" } for /start). */
   getUpdateReceipt?: (lookup: {
     environment: "local" | "staging";
     inboxId: string;
     updateId: number;
-  }) => Promise<DurableReceipt | null>;
+  }) => Promise<TelegramStoredUpdate | null>;
   /** Fallback persistent update_id dedup write (used only when atomicIntakeTransaction is false). */
   recordUpdateReceipt?: (input: {
     environment: "local" | "staging";
@@ -265,8 +280,13 @@ function isStopCommand(text: string): boolean {
   return normalized === "stop" || normalized === "/stop";
 }
 
+/**
+ * Matches ONLY a complete /start command token:
+ *   /start, /start@BotName, /start <payload>, /start@BotName <payload> (case-insensitive).
+ * Non-space, non-@ suffixes such as /startXYZ are treated as normal worker messages.
+ */
 export function isStartCommand(text: string): boolean {
-  return text.trim().toLowerCase().startsWith("/start");
+  return /^\/start(?:@[a-z0-9_]+)?(?:\s|$)/i.test(text.trim());
 }
 
 export function verifyTelegramSecretHeader(headerValue: string | undefined, expectedSecret: string): boolean {
@@ -311,6 +331,7 @@ export function createTelegramIngress(
   const rateLimiter = deps.rateLimiter ?? new TelegramInboundRateLimiter({ now });
   const conversationLock = deps.conversationLock ?? new TelegramConversationLock();
   const seenMemoryUpdates = new Map<number, DurableReceipt>();
+  const seenMemoryStartUpdates = new Set<number>();
   const deliveredNoticeKeys = new Set<string>();
 
   /**
@@ -430,7 +451,7 @@ export function createTelegramIngress(
     // Phase 1: Critical section under per-conversation lock (DB state reads/commits ONLY — never holds lock across network sends).
     type LockedOutcome =
       | { kind: "done"; response: TelegramIngressResponse }
-      | { kind: "replay"; receipt: DurableReceipt; retryDisclosure: boolean; disclosureLocale: TelegramLocale; disclosureKey: string }
+      | { kind: "replay"; receipt?: DurableReceipt; retryDisclosure: boolean; disclosureLocale: TelegramLocale; disclosureKey: string }
       | { kind: "start"; disclosureLocale: TelegramLocale; disclosureKey: string }
       | { kind: "opted_out"; sendConfirmation: boolean }
       | {
@@ -449,11 +470,23 @@ export function createTelegramIngress(
         ? await deps.getRouteState({ environment: resolved.environment, inboxId: resolved.inboxId, workerRef })
         : null;
 
-      // 2. Inbound update_id dedup (PostgreSQL-backed + in-process fallback).
+      // 2. Inbound update_id dedup BEFORE rate-limit charge (covers BOTH normal messages AND /start).
       const persistedDup = deps.getUpdateReceipt
         ? await deps.getUpdateReceipt({ environment: resolved.environment, inboxId: resolved.inboxId, updateId })
         : null;
-      const dupReceipt = persistedDup ?? seenMemoryUpdates.get(updateId) ?? null;
+      if ((persistedDup && "kind" in persistedDup && persistedDup.kind === "start") || seenMemoryStartUpdates.has(updateId)) {
+        const retryDisclosure = Boolean(
+          routeState?.disclosedAt && !routeState.disclosureDeliveredAt && !routeState.optedOutAt,
+        );
+        return {
+          kind: "replay",
+          retryDisclosure,
+          disclosureLocale: routeState?.disclosureLocale ?? locale,
+          disclosureKey: routeState?.disclosureNoticeKey ?? disclosureKey,
+        };
+      }
+      const dupReceipt =
+        (persistedDup && !("kind" in persistedDup) ? persistedDup : null) ?? seenMemoryUpdates.get(updateId) ?? null;
       if (dupReceipt) {
         const retryDisclosure = Boolean(
           routeState?.disclosedAt && !routeState.disclosureDeliveredAt && !routeState.optedOutAt,
@@ -516,10 +549,26 @@ export function createTelegramIngress(
         return { kind: "done", response: { status: 200, outcome: "rate_limited" } };
       }
 
-      // 6. /start (exact or /start + anything after it): NEVER creates a case — first contact or not.
-      //    First /start records disclosure durably and delivers it once; repeat /start sends nothing.
+      // 6. /start (complete /start token only): NEVER creates a case — first contact or not.
+      //    First /start records disclosure + update_id receipt durably and delivers once; repeat /start
+      //    records update_id receipt and sends nothing.
       if (isStartCommand(text)) {
         if (routeState?.disclosureDeliveredAt) {
+          try {
+            if (deps.onRecordStartUpdate) {
+              await deps.onRecordStartUpdate({
+                environment: resolved.environment,
+                inboxId: resolved.inboxId,
+                updateId,
+                workerRef,
+                conversationId,
+                at: receivedAt,
+              });
+            }
+            seenMemoryStartUpdates.add(updateId);
+          } catch {
+            return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+          }
           return {
             kind: "done",
             response: { status: 200, outcome: "start_ignored", disclosure_sent: false },
@@ -531,6 +580,7 @@ export function createTelegramIngress(
               await deps.onRecordStartContact({
                 environment: resolved.environment,
                 inboxId: resolved.inboxId,
+                updateId,
                 workerRef,
                 conversationId,
                 telegramChatId: rawChatId,
@@ -561,8 +611,28 @@ export function createTelegramIngress(
                   at: receivedAt,
                 });
               }
+              if (deps.onRecordStartUpdate) {
+                await deps.onRecordStartUpdate({
+                  environment: resolved.environment,
+                  inboxId: resolved.inboxId,
+                  updateId,
+                  workerRef,
+                  conversationId,
+                  at: receivedAt,
+                });
+              }
             }
+          } else if (deps.onRecordStartUpdate) {
+            await deps.onRecordStartUpdate({
+              environment: resolved.environment,
+              inboxId: resolved.inboxId,
+              updateId,
+              workerRef,
+              conversationId,
+              at: receivedAt,
+            });
           }
+          seenMemoryStartUpdates.add(updateId);
           return {
             kind: "start",
             disclosureLocale: routeState?.disclosureLocale ?? locale,
@@ -736,8 +806,8 @@ export function createTelegramIngress(
       return {
         status: 200,
         outcome: "replay",
-        receipt: locked.receipt,
-        ...(disclosureSentOnReplay ? { disclosure_sent: true } : {}),
+        ...(locked.receipt ? { receipt: locked.receipt } : {}),
+        disclosure_sent: disclosureSentOnReplay,
       };
     }
 

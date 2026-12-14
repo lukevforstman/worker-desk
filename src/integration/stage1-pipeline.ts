@@ -618,6 +618,7 @@ export function createStage1TelegramIngress(
     onTelegramRoute: deps.onTelegramRoute,
     getRouteState: deps.getRouteState,
     onRecordStartContact: deps.onRecordStartContact,
+    onRecordStartUpdate: deps.onRecordStartUpdate,
     onMarkDisclosed: deps.onMarkDisclosed,
     claimDisclosureForSend: deps.claimDisclosureForSend,
     completeDisclosureClaim: deps.completeDisclosureClaim,

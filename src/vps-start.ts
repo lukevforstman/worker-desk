@@ -50,6 +50,7 @@ import {
   markTelegramDisclosureDelivered,
   markTelegramOptedOut,
   recordTelegramStartContact,
+  recordTelegramStartUpdateReceipt,
   recordTelegramUpdateReceipt,
   saveTelegramRoute,
 } from "./adapter/telegram/telegram-store.ts";
@@ -274,6 +275,7 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       },
       getRouteState: (lookup) => getTelegramRouteState(options.db, lookup),
       onRecordStartContact: (input) => recordTelegramStartContact(options.db, input),
+      onRecordStartUpdate: (input) => recordTelegramStartUpdateReceipt(options.db, input),
       onMarkDisclosed: (input) => markTelegramDisclosed(options.db, input),
       claimDisclosureForSend: (input) => claimTelegramDisclosureForSend(options.db, input),
       completeDisclosureClaim: (input) => completeTelegramDisclosureClaim(options.db, input),

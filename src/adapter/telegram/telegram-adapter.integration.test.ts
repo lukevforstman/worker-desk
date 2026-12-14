@@ -45,6 +45,7 @@ import {
   TelegramInboundRateLimiter,
   deriveTelegramConversationId,
   deriveTelegramWorkerRef,
+  isStartCommand,
 } from "./telegram-ingress.ts";
 import {
   TelegramOutboundRateLimiter,
@@ -2333,6 +2334,224 @@ test("/start probe 3: /start then real message creates 1 case without re-sending
   } finally {
     await new Promise<void>((r) => telegramServer.close(() => r()));
     await new Promise<void>((r) => deskServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("PR #33 Blocker 1 probe: isStartCommand matches complete /start token only; /startXYZ goes to normal intake and creates a case", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  // Exact token boundary checks
+  assert.equal(isStartCommand("/start"), true);
+  assert.equal(isStartCommand("/START"), true);
+  assert.equal(isStartCommand("/start@Techtalent4u_bot"), true);
+  assert.equal(isStartCommand("/start payload"), true);
+  assert.equal(isStartCommand("/start@Techtalent4u_bot ref_123"), true);
+  assert.equal(isStartCommand("/startXYZ"), false);
+  assert.equal(isStartCommand("/start123"), false);
+  assert.equal(isStartCommand("/start_foo"), false);
+  assert.equal(isStartCommand("/start-foo"), false);
+  assert.equal(isStartCommand("/start@"), false);
+  assert.equal(isStartCommand("start"), false);
+
+  let msgSeq = 9800;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T22:15:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. /startXYZ MUST NOT be swallowed — goes to normal intake and creates 1 case
+    const xyzRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(98001, 1, "/startXYZ", { chatId: 99401, userId: 99401, languageCode: "en" })),
+    });
+    assert.equal(xyzRes.status, 200);
+    const xyzJson = (await xyzRes.json()) as { outcome: string; disclosure_sent: boolean; effect?: { kind: string; id: string } };
+    assert.equal(xyzJson.outcome, "committed");
+    assert.equal(xyzJson.disclosure_sent, true);
+    assert.equal(xyzJson.effect?.kind, "case");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 1);
+
+    // 2. Valid /start@BotName <payload> on a second fresh user creates 0 additional cases
+    const validRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(98002, 1, "/start@Techtalent4u_bot deep_link_42", {
+          chatId: 99402,
+          userId: 99402,
+          languageCode: "en",
+        }),
+      ),
+    });
+    assert.equal(validRes.status, 200);
+    const validJson = (await validRes.json()) as { outcome: string; disclosure_sent: boolean };
+    assert.equal(validJson.outcome, "start_disclosed");
+    assert.equal(validJson.disclosure_sent, true);
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 1);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("PR #33 Blocker 2 probe: replayed /start (same update_id) deduplicates BEFORE rate limiter -> 0 rate-limit budget, 0 cases, 0 sends (including across restart)", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 9850;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const fixedNow = () => new Date("2026-12-14T22:20:00.000Z");
+  const limiter = new TelegramInboundRateLimiter({ now: fixedNow });
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    inboundRateLimiter: limiter,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    onRateLimited: () => {},
+    now: fixedNow,
+  });
+  // Second fresh instance simulating process restart (empty in-memory state, PG-only dedup)
+  const freshLimiter = new TelegramInboundRateLimiter({ now: fixedNow });
+  const { telegramServer: restartedServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    inboundRateLimiter: freshLimiter,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    onRateLimited: () => {},
+    now: fixedNow,
+  });
+
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => restartedServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+  const restartedUrl = `http://127.0.0.1:${(restartedServer.address() as AddressInfo).port}`;
+
+  try {
+    const startPayload = makePrivateTextUpdate(98101, 1, "/start", {
+      chatId: 99501,
+      userId: 99501,
+      languageCode: "en",
+    });
+
+    // 1. Initial /start -> 1 disclosure, 0 cases, durable /start receipt written in desk_telegram_updates (uses 1/10 budget)
+    const first = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(startPayload),
+    });
+    assert.equal(first.status, 200);
+    const firstJson = (await first.json()) as { outcome: string; disclosure_sent: boolean };
+    assert.equal(firstJson.outcome, "start_disclosed");
+    assert.equal(firstJson.disclosure_sent, true);
+    assert.equal(mockTg.requests.length, 1);
+
+    const storedStartUpdate = await sql<{ effect_kind: string }>`
+      SELECT effect_kind FROM desk_telegram_updates WHERE update_id = 98101
+    `.execute(db);
+    assert.equal(storedStartUpdate.rows[0]?.effect_kind, "start", "/start must leave durable update_id receipt");
+
+    // 2. Replay the EXACT same /start update_id 12 times (> 10/min limit) -> all 'replay', 0 budget, 0 cases, 0 sends
+    for (let i = 0; i < 12; i++) {
+      const rep = await fetch(`${hookUrl}/webhooks/telegram`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+        body: JSON.stringify(startPayload),
+      });
+      assert.equal(rep.status, 200);
+      const repJson = (await rep.json()) as { outcome: string; disclosure_sent: boolean };
+      assert.equal(repJson.outcome, "replay");
+      assert.equal(repJson.disclosure_sent, false);
+    }
+    assert.equal(mockTg.requests.length, 1, "Replayed /start must produce 0 additional sends");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+
+    // 3. Replay on fresh restarted instance (empty in-memory state) -> still 'replay' via PG, 0 sends, 0 cases
+    const restartedRep = await fetch(`${restartedUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(startPayload),
+    });
+    assert.equal(restartedRep.status, 200);
+    const restartedJson = (await restartedRep.json()) as { outcome: string; disclosure_sent: boolean };
+    assert.equal(restartedJson.outcome, "replay");
+    assert.equal(restartedJson.disclosure_sent, false);
+    assert.equal(mockTg.requests.length, 1);
+
+    // 4. Prove 0 rate-limit budget was consumed by the 12 replays: 9 distinct real messages all succeed (1 + 9 = 10/10),
+    //    and the 10th distinct real message (11th non-replay total) hits rate_limited.
+    for (let i = 1; i <= 9; i++) {
+      const msgRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+        body: JSON.stringify(
+          makePrivateTextUpdate(98101 + i, 1 + i, `Shift follow-up ${i}`, {
+            chatId: 99501,
+            userId: 99501,
+            languageCode: "en",
+          }),
+        ),
+      });
+      assert.equal(msgRes.status, 200);
+      assert.equal(((await msgRes.json()) as { outcome: string }).outcome, "committed");
+    }
+
+    const overRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(98111, 11, "11th unique update hits rate limit", {
+          chatId: 99501,
+          userId: 99501,
+          languageCode: "en",
+        }),
+      ),
+    });
+    assert.equal(overRes.status, 200);
+    assert.equal(((await overRes.json()) as { outcome: string }).outcome, "rate_limited");
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => restartedServer.close(() => r()));
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
 });
