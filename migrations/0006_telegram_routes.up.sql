@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS desk_telegram_routes (
     disclosure_delivered_at timestamptz NULL,
     disclosure_locale text NULL CHECK (disclosure_locale IS NULL OR disclosure_locale IN ('en', 'nl')),
     disclosure_notice_key text NULL,
+    disclosure_state text NULL CHECK (disclosure_state IS NULL OR disclosure_state IN ('pending', 'sending', 'delivered', 'unknown')),
+    disclosure_claim_id text NULL,
     opted_out_at timestamptz NULL,
     updated_at timestamptz NOT NULL DEFAULT NOW(),
     PRIMARY KEY (environment, inbox_id, worker_ref)

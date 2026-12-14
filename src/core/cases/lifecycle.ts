@@ -315,6 +315,7 @@ export async function persistStage1CaseIntake(
   db: Kysely<PersistenceDatabase>,
   input: Stage1CaseIntakeInput,
   checkpoint?: CaseIntakeCheckpoint,
+  onBeforeCommit?: (trx: Transaction<PersistenceDatabase>, receipt: MultiEffectReceipt) => Promise<void>,
 ): Promise<MultiEffectReceipt> {
   assertIntakeReferences(input);
   const { event, decision, caseRecord, acknowledgment } = input;
@@ -428,7 +429,7 @@ export async function persistStage1CaseIntake(
 
         if (checkpoint) await checkpoint("after_case");
 
-        return {
+        const convergedReceipt: MultiEffectReceipt = {
           status: "committed",
           converged: true,
           event_id: event.event_id,
@@ -436,6 +437,8 @@ export async function persistStage1CaseIntake(
           effect: { kind: "case", id: openCase.case_id },
           effects: [{ kind: "case", id: openCase.case_id }],
         };
+        if (onBeforeCommit) await onBeforeCommit(trx, convergedReceipt);
+        return convergedReceipt;
       }
 
       // New case creation (+ optional atomic acknowledgment reply).
@@ -507,7 +510,7 @@ export async function persistStage1CaseIntake(
         if (checkpoint) await checkpoint("after_ack");
       }
 
-      return {
+      const createdReceipt: MultiEffectReceipt = {
         status: "committed",
         converged: false,
         event_id: event.event_id,
@@ -515,6 +518,8 @@ export async function persistStage1CaseIntake(
         effect: { kind: "case", id: caseRecord.case_id },
         effects,
       };
+      if (onBeforeCommit) await onBeforeCommit(trx, createdReceipt);
+      return createdReceipt;
     });
   } catch (error) {
     if (error instanceof PersistenceRejected) throw error;

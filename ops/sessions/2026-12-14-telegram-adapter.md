@@ -1,51 +1,33 @@
 # Session Receipt — Telegram Live Channel + Migration 0006 (`LIVE — test period`)
 
-- **Ticket / agent / time (with timezone):** Telegram LIVE channel (`feat/telegram-demo-transport`, PR #31 Codex ENG-04 6-blocker fix pass) / Antigravity (Builder) / 2026-12-14 18:10 CET
+- **Ticket / agent / time (with timezone):** Telegram LIVE channel (`feat/telegram-demo-transport`, PR #31 Codex ENG-04 re-gate Race 1 & Race 2 fix pass) / Antigravity (Builder) / 2026-12-14 18:30 CET
 - **Repository + branch + full base and tested HEAD SHAs + dirty?:**
   - Repository: `lukevforstman/worker-desk`
   - Branch: `feat/telegram-demo-transport` (existing branch, same Draft PR #31)
   - Base `main`: `734e297349ba37b05cac5f299e36af1e9b8e84b9`
-  - Prior v1 SHA (superseded): `7c8a283fcf2930d006079593da4e37daf9ed95b0`
-  - Prior V2 SHA (Codex ENG-04 FAIL): `5f5875c7368690bee4983db5febde98a0ff5cac7`
-  - Tested V2 fix commit SHA: recorded on Draft PR #31 head (clean working tree)
+  - Prior SHAs on branch: `7c8a283fcf2930d006079593da4e37daf9ed95b0` (v1), `5f5875c7368690bee4983db5febde98a0ff5cac7` (V2), `9620bf93566fdc8a02fa9ce434794ec1fce15e1f` (6-blocker pass — 4/6 PASS, 2 races remaining)
+  - Tested Race 1 + Race 2 fix commit SHA: recorded on Draft PR #31 head (clean working tree)
   - PR: Draft PR #31 (`https://github.com/lukevforstman/worker-desk/pull/31`), titled `feat(telegram): Telegram live channel + migration 0006` (NOT merged, NOT deployed)
-- **Codex ENG-04 6 Blockers Fixed (no new features, no spec changes, `contracts/` untouched):**
-  1. **First FAQ still creates case:** Added `createStage1TelegramIngress` in `src/integration/stage1-pipeline.ts` (mirroring `createStage1MetaIngress`) and wired `buildTelegramLiveComponents` in `src/vps-start.ts` through `createStage1InboundSink` → `routeInbound` with `firstContact: false` (since Telegram delivers its own canonical EN/NL disclosure). First message matching an approved FAQ card (`"Where can I get my payslip?"`) delivers disclosure + approved FAQ answer with **zero cases**; non-FAQ creates a case.
-  2. **Disclosure recorded only after send succeeds:** Added durable `disclosure_delivered_at`, `disclosure_locale`, `disclosure_notice_key` columns to `desk_telegram_routes` (Migration 0006). `telegram-ingress.ts` now persists `disclosed_at` + `first_contact_disclosed_at` + `disclosure_notice_key` (`tg:disclosure:...`) durably AT COMMIT TIME BEFORE any network send, and only marks `disclosure_delivered_at` after Telegram accepts the notice. Failed sends retry via `retryPendingTelegramDisclosures` or replay using the exact idempotent key `tg:disclosure:...` and never send disclosure twice or leave a committed case undisclosed.
-  3. **Serialize disclosure/STOP per conversation:** Replaced `update_id`-only in-flight tracking in `src/adapter/telegram/telegram-ingress.ts` with a per-`conversation_id` FIFO serialization lock (`withConversationLock`) covering `update_id` dedup, route state reads, `STOP`, rate limiting, message intake, and disclosure delivery — strictly one at a time per conversation, leaving other conversations unaffected.
-  4. **STOP before rate limit; opt-out blocks sends:** Moved `STOP` / `/stop` handling BEFORE `rateLimiter.checkAndRecord` in `src/adapter/telegram/telegram-ingress.ts` (STOP never counts toward the 10/min limit and is never rate-limited). Enforced opt-out at send time across three layers using opaque `worker_ref`: `markTelegramOptedOut` suppresses already-queued pending replies in `persistence_effects`, `dispatchPendingReplies` skips opted-out workers in peek + locked check, and `createTelegramOutboundSender` refuses sends with `{ ok: false, error_code: 403 }`. Dedicated `createTelegramOptOutConfirmationSender` delivers only the single opt-out confirmation.
-  5. **Channel-aware dispatch:** Added `channel?: "all" | "telegram" | "whatsapp"` to `recoverInterruptedSends` and `dispatchPendingReplies` in `src/integration/outbound-dispatch.ts`. Telegram webhook/retry uses `channel: "telegram"` (`conv_tg_%`), Meta/WAHA webhooks use `channel: "whatsapp"` (`NOT LIKE 'conv_tg_%'`), Staff Desk `createStaffReply` scopes by conversation prefix, and `createTelegramOutboundSender` / `createMetaOutboundSender` reject cross-channel conversations with `400`.
-  6. **Reject template endpoint on Telegram:** `sendTemplateReplyGuarded` in `src/desk/triage-store.ts` rejects `conv_tg_*` cases before any DB writes with HTTP `400` (`channel_not_supported`, zero case_events/outbox/staff_replies/sends), and `createMetaTemplateSender` in `src/adapter/meta/meta-outbound.ts` rejects `conv_tg_*` directly with `{ ok: false, error_code: 400 }` (zero network calls).
-- **Files changed vs `main` `734e297349ba37b05cac5f299e36af1e9b8e84b9` (19 files):**
-  - `desk/desk.css`
-  - `desk/desk.js`
-  - `docs/runbooks/telegram-live.md` *(replaces deleted `docs/runbooks/telegram-demo.md`)*
-  - `migrations/0006_telegram_routes.down.sql`
-  - `migrations/0006_telegram_routes.up.sql`
-  - `ops/sessions/2026-12-14-telegram-adapter.md`
-  - `src/adapter/meta/meta-outbound.ts`
-  - `src/adapter/telegram/config.ts`
-  - `src/adapter/telegram/telegram-adapter.integration.test.ts`
-  - `src/adapter/telegram/telegram-ingress.ts`
-  - `src/adapter/telegram/telegram-outbound.ts`
-  - `src/adapter/telegram/telegram-server.ts`
-  - `src/adapter/telegram/telegram-store.ts`
-  - `src/core/persistence/database.ts`
-  - `src/desk/desk-store.ts`
-  - `src/desk/triage-store.ts`
-  - `src/integration/outbound-dispatch.ts`
-  - `src/integration/stage1-pipeline.ts`
-  - `src/vps-start.ts`
-- **Untouched (`0` files changed):** `contracts/`, `fixtures/`, `migrations/0001*`–`0004*`, `src/core/routing/`, `src/core/cases/`, `src/adapter/waha/`, PR #30 (`feat/faq-sync-editor`), `main`.
+- **Codex ENG-04 Re-Gate 2 Races Fixed (no new features, no spec changes, `contracts/` untouched):**
+  1. **Race 1 — Disclosure marker inside intake transaction + atomic once-only claim:**
+     - Added optional transactional `onBeforeCommit(trx, receipt)` hook to `persistStage1CaseIntake` (`src/core/cases/lifecycle.ts`) and `persistStage1FaqAtomic` (`src/integration/stage1-pipeline.ts`). `createStage1TelegramIngress` now persists `desk_telegram_routes` + `disclosed_at` + `disclosure_notice_key` (`tg:disclosure:...`) + `disclosure_state = 'pending'` + `persistence_conversations.first_contact_disclosed_at` + `desk_telegram_updates` **inside the exact same PostgreSQL transaction** as the case/FAQ intake receipt — marker and case/FAQ commit or roll back atomically together.
+     - Added `disclosure_state` (`pending | sending | delivered | unknown`) and `disclosure_claim_id` to `desk_telegram_routes` (`migrations/0006_telegram_routes.up.sql`, `src/core/persistence/database.ts`).
+     - Added atomic conditional row-level claim `claimTelegramDisclosureForSend` (`UPDATE desk_telegram_routes SET disclosure_state = 'sending', disclosure_claim_id = $claimId WHERE ... AND disclosed_at IS NOT NULL AND disclosure_delivered_at IS NULL AND COALESCE(disclosure_state, 'pending') = 'pending' AND opted_out_at IS NULL RETURNING ...`) and `completeTelegramDisclosureClaim` (`delivered` / `failed`->`pending` / `unknown`) in `src/adapter/telegram/telegram-store.ts`.
+     - Initial webhook delivery, webhook replay (`telegram-ingress.ts`), and `retryPendingTelegramDisclosures` (`src/vps-start.ts`) ALL go through the exact same atomic claim — only the single winner sends; losers never send or retry.
+  2. **Race 2 — Recheck opt-out after pacing wait + atomic per-conversation coordination with STOP:**
+     - Exported shared `TelegramConversationLock` from `src/adapter/telegram/telegram-outbound.ts` and shared ONE instance per runtime in `buildTelegramLiveComponents` (`src/vps-start.ts`) between `createStage1TelegramIngress` and `createTelegramOutboundSender`.
+     - Pacing wait (`await rateLimiter.acquireSlot(req.conversation_id)`) runs outside the lock so `STOP` is never blocked during a wait; after `acquireSlot` returns, `sendViaTelegram` acquires `conversationLock.run(req.conversation_id, ...)`, performs a **second fresh `isOptedOut` read** immediately before `fetch`, and executes `fetch` atomically inside the lock. `createTelegramOptOutConfirmationSender` (`bypassOptOutCheckForStopConfirmation: true`, independent rate limiter) remains exempt.
+     - `markTelegramOptedOut` (`src/adapter/telegram/telegram-store.ts`) atomically sets `opted_out_at` with `WHERE opted_out_at IS NULL RETURNING worker_ref` returning `{ newlyOptedOut }` so concurrent STOPs emit at most **1** opt-out confirmation.
+- **Untouched (`0` files changed vs `main`):** `contracts/`, `fixtures/`, `migrations/0001*`–`0004*`, `src/core/routing/`, `src/adapter/waha/`, PR #30 (`feat/faq-sync-editor`), `main`.
 - **Commands run + real results (VERIFIED — Own Run on Disposable PostgreSQL 18.7):**
   - `npm run check` (`tsc --noEmit`): **PASS** (`0` errors)
   - `git diff --check`: **PASS** (`0` issues)
-  - Frozen paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`FROZEN_PATHS_CHANGED=0`)
+  - Frozen paths diff vs `734e297349ba37b05cac5f299e36af1e9b8e84b9`: **PASS** (`CONTRACTS_AND_FROZEN_CHANGED=0`)
   - `npm test`: **PASS** — `21/21` pass, `0` fail, `0` skipped
   - `npm run test:baseline`: **PASS** — `15/15` pass, `0` fail, `0` skipped
-  - `src/adapter/telegram/telegram-adapter.integration.test.ts`: **PASS** — `14/14` pass, `0` fail, `0` skipped (3 v1 + 5 V2 + 6 Codex ENG-04 blocker probes)
-  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `169/169` pass, `0` fail, `0` skipped
-  - **Combined total:** **205/205 PASS, 0 fail, 0 skipped** (`199` previous + `6` new blocker probe tests)
+  - `src/adapter/telegram/telegram-adapter.integration.test.ts`: **PASS** — `16/16` pass, `0` fail, `0` skipped (`3` v1 + `5` V2 + `6` blocker probes + `2` race probes)
+  - Full `src/**/*.test.ts` (21 files, disposable PostgreSQL 18.7): **PASS** — `171/171` pass, `0` fail, `0` skipped
+  - **Combined total:** **207/207 PASS, 0 fail, 0 skipped** (`205` previous + `2` new race probe tests)
 - **UNVERIFIED (not yet executed; out of scope for local PR build):**
   - Webhook registration (`setWebhook`) and HTTPS routing on the real VPS (`srv2175850`)
   - One-message live test with a person Luke gave the `@handle` to via real Telegram BotFather bot → Staff Desk → phone

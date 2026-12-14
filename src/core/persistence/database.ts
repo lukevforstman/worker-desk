@@ -190,6 +190,8 @@ export interface PersistenceDatabase {
     disclosure_delivered_at: Date | string | null;
     disclosure_locale: "en" | "nl" | null;
     disclosure_notice_key: string | null;
+    disclosure_state: "pending" | "sending" | "delivered" | "unknown" | null;
+    disclosure_claim_id: string | null;
     opted_out_at: Date | string | null;
     updated_at: Date | string;
   };

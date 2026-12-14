@@ -31,12 +31,15 @@ import {
   type TelegramInboundRateLimiter,
 } from "./adapter/telegram/telegram-ingress.ts";
 import {
+  TelegramConversationLock,
   createTelegramOptOutConfirmationSender,
   createTelegramOutboundSender,
   type TelegramOutboundRateLimiter,
 } from "./adapter/telegram/telegram-outbound.ts";
 import { createTelegramWebhookHttpServer } from "./adapter/telegram/telegram-server.ts";
 import {
+  claimTelegramDisclosureForSend,
+  completeTelegramDisclosureClaim,
   ensureTelegramRoutesTable,
   getTelegramChatId,
   getTelegramRouteState,
@@ -58,6 +61,7 @@ import {
   saveWahaChatRoute,
   saveWahaProviderMessageId,
 } from "./adapter/waha/waha-store.ts";
+import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
   migrateSlice1,
   migrateStage1Lifecycle,
@@ -74,6 +78,7 @@ import {
   createStage1InboundSink,
   createStage1MetaIngress,
   createStage1TelegramIngress,
+  type FaqIntakeCheckpoint,
 } from "./integration/stage1-pipeline.ts";
 
 export { parseTelegramEnabled };
@@ -134,12 +139,16 @@ export interface TelegramLiveRuntimeOptions {
   fetchImpl?: typeof fetch;
   inboundRateLimiter?: TelegramInboundRateLimiter;
   outboundRateLimiter?: TelegramOutboundRateLimiter;
+  conversationLock?: TelegramConversationLock;
+  caseCheckpoint?: CaseIntakeCheckpoint;
+  faqCheckpoint?: FaqIntakeCheckpoint;
   onRateLimited?: (info: { workerRef: string; cooldownSeconds: number }) => void;
 }
 
 /**
  * Retries any durably recorded Telegram first-contact disclosures whose network send failed,
- * using the exact idempotent notice key tg:disclosure:... without ever delivering twice.
+ * claiming each row atomically ONCE via claimTelegramDisclosureForSend before sending so
+ * concurrent recovery runs and webhook replays can never deliver a duplicate disclosure.
  */
 export async function retryPendingTelegramDisclosures(
   db: Kysely<PersistenceDatabase>,
@@ -155,30 +164,44 @@ export async function retryPendingTelegramDisclosures(
   let delivered = 0;
   let failed = 0;
   for (const item of pending) {
+    // Atomic conditional row claim: ONLY the winning claimer sends; losers do nothing.
+    const claim = await claimTelegramDisclosureForSend(db, {
+      environment: item.environment,
+      inboxId: item.inboxId,
+      workerRef: item.workerRef,
+      at: now().toISOString(),
+    });
+    if (!claim) {
+      continue;
+    }
     attempted += 1;
+    let outcome: "delivered" | "failed" | "unknown";
     try {
       const res = await telegramSender({
         reply_id: randomUUID(),
-        idempotency_key: item.idempotencyKey,
-        conversation_id: item.conversationId,
-        environment: item.environment,
-        inbox_id: item.inboxId,
-        worker_ref: item.workerRef,
+        idempotency_key: claim.idempotencyKey,
+        conversation_id: claim.conversationId,
+        environment: claim.environment,
+        inbox_id: claim.inboxId,
+        worker_ref: claim.workerRef,
         kind: "acknowledgment",
-        text: TELEGRAM_DISCLOSURE_TEXT[item.language],
+        text: TELEGRAM_DISCLOSURE_TEXT[claim.language],
       });
-      if (res.ok) {
-        await markTelegramDisclosureDelivered(db, {
-          environment: item.environment,
-          inboxId: item.inboxId,
-          workerRef: item.workerRef,
-          at: now().toISOString(),
-        });
-        delivered += 1;
-      } else {
-        failed += 1;
-      }
+      outcome = res.ok ? "delivered" : "failed";
     } catch {
+      outcome = "unknown";
+    }
+    await completeTelegramDisclosureClaim(db, {
+      environment: claim.environment,
+      inboxId: claim.inboxId,
+      workerRef: claim.workerRef,
+      claimId: claim.claimId,
+      outcome,
+      at: now().toISOString(),
+    });
+    if (outcome === "delivered") {
+      delivered += 1;
+    } else {
       failed += 1;
     }
   }
@@ -190,7 +213,8 @@ export async function retryPendingTelegramDisclosures(
 
 /**
  * Builds the Telegram LIVE (test period) webhook server + OutboundSender.
- * Wires through Stage 1 routeInbound (same FAQ match as Meta: first FAQ gets answer, zero cases).
+ * Wires through Stage 1 routeInbound (same FAQ match as Meta: first FAQ gets answer, zero cases)
+ * and shares ONE per-conversation lock between ingress STOP and outbound final check-and-send.
  * Both Telegram and WhatsApp feed the same Staff Desk; zero allowlist in code.
  */
 export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions): {
@@ -199,10 +223,12 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
   retryPendingDisclosures: () => Promise<{ attempted: number; delivered: number; failed: number }>;
 } {
   const now = options.now ?? (() => new Date());
+  const conversationLock = options.conversationLock ?? new TelegramConversationLock();
   const sharedOutboundConfig = {
     botToken: options.botToken,
     apiBaseUrl: options.apiBaseUrl,
     timeoutMs: options.timeoutMs,
+    conversationLock,
     rateLimiter: options.outboundRateLimiter,
     fetchImpl: options.fetchImpl,
     resolveChatId: (lookup: { environment: Environment; inboxId: string; workerRef: string; conversationId: string }) =>
@@ -211,7 +237,10 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       isTelegramWorkerOptedOut(options.db, lookup),
   };
   const telegramSender = createTelegramOutboundSender(sharedOutboundConfig);
-  const telegramOptOutSender = createTelegramOptOutConfirmationSender(sharedOutboundConfig);
+  const telegramOptOutSender = createTelegramOptOutConfirmationSender({
+    ...sharedOutboundConfig,
+    rateLimiter: undefined,
+  });
 
   const ingress = createStage1TelegramIngress(
     {
@@ -229,6 +258,9 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       db: options.db,
       cards: options.cards,
       now,
+      caseCheckpoint: options.caseCheckpoint,
+      faqCheckpoint: options.faqCheckpoint,
+      conversationLock,
       resolveContext: () => ({
         locale: "en",
         automation: "auto",
@@ -241,6 +273,8 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       },
       getRouteState: (lookup) => getTelegramRouteState(options.db, lookup),
       onMarkDisclosed: (input) => markTelegramDisclosed(options.db, input),
+      claimDisclosureForSend: (input) => claimTelegramDisclosureForSend(options.db, input),
+      completeDisclosureClaim: (input) => completeTelegramDisclosureClaim(options.db, input),
       onMarkDisclosureDelivered: (input) => markTelegramDisclosureDelivered(options.db, input),
       onMarkOptedOut: (input) => markTelegramOptedOut(options.db, input),
       getUpdateReceipt: (lookup) => getTelegramUpdateReceipt(options.db, lookup),
@@ -259,7 +293,7 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
         });
         return result.ok;
       },
-      onTranscript: async ({ event, transcript, disclosureDelivered }) => {
+      onStoreTranscript: async ({ event, transcript }) => {
         if (event.text_ref) {
           await storeProtectedTranscript(options.db, {
             text_ref: event.text_ref,
@@ -268,6 +302,8 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
             body: transcript.body,
           });
         }
+      },
+      onTranscript: async ({ disclosureDelivered }) => {
         if (disclosureDelivered) {
           await dispatchPendingReplies(options.db, telegramSender, { now, channel: "telegram" }).catch(() => {});
         }

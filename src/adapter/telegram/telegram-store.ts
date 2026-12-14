@@ -1,9 +1,10 @@
 // Protected PostgreSQL store for Telegram LIVE (test period) routing, disclosure/opt-out state,
-// and inbound update_id deduplication.
+// durable once-only disclosure claim, and inbound update_id deduplication.
 // Strictly isolated from frozen core tables (persistence_events, persistence_cases, persistence_effects,
 // persistence_audit_log, desk_staff_replies), which store ONLY opaque keyed-HMAC tokens.
 // PUBLIC privileges are revoked on desk_telegram_routes and desk_telegram_updates.
 // Never logs raw Telegram chat/user IDs.
+import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import {
   migrateTelegramRoutes,
@@ -24,11 +25,14 @@ export interface TelegramRouteRecord {
   telegramUserId: string;
 }
 
+export type TelegramDisclosureState = "pending" | "sending" | "delivered" | "unknown";
+
 export interface TelegramRouteState {
   disclosedAt: string | null;
   disclosureDeliveredAt: string | null;
   disclosureLocale: "en" | "nl" | null;
   disclosureNoticeKey: string | null;
+  disclosureState: TelegramDisclosureState | null;
   optedOutAt: string | null;
 }
 
@@ -39,6 +43,10 @@ export interface PendingTelegramDisclosure {
   conversationId: string;
   language: "en" | "nl";
   idempotencyKey: string;
+}
+
+export interface ClaimedTelegramDisclosure extends PendingTelegramDisclosure {
+  claimId: string;
 }
 
 export function isValidPrivateTelegramId(value: unknown): value is string {
@@ -107,9 +115,10 @@ export async function getTelegramRouteState(
     disclosure_delivered_at: Date | string | null;
     disclosure_locale: "en" | "nl" | null;
     disclosure_notice_key: string | null;
+    disclosure_state: TelegramDisclosureState | null;
     opted_out_at: Date | string | null;
   }>`
-    SELECT disclosed_at, disclosure_delivered_at, disclosure_locale, disclosure_notice_key, opted_out_at
+    SELECT disclosed_at, disclosure_delivered_at, disclosure_locale, disclosure_notice_key, disclosure_state, opted_out_at
     FROM desk_telegram_routes
     WHERE environment = ${lookup.environment}
       AND inbox_id = ${lookup.inboxId}
@@ -123,6 +132,7 @@ export async function getTelegramRouteState(
     disclosureDeliveredAt: row.disclosure_delivered_at ? new Date(row.disclosure_delivered_at).toISOString() : null,
     disclosureLocale: row.disclosure_locale === "nl" ? "nl" : row.disclosure_locale === "en" ? "en" : null,
     disclosureNoticeKey: row.disclosure_notice_key ?? null,
+    disclosureState: row.disclosure_state ?? null,
     optedOutAt: row.opted_out_at ? new Date(row.opted_out_at).toISOString() : null,
   };
 }
@@ -159,6 +169,11 @@ export async function isTelegramWorkerOptedOut(
   return false;
 }
 
+/**
+ * Persists first-contact disclosure marker (disclosed_at, disclosure_notice_key, disclosure_state='pending')
+ * and persistence_conversations.first_contact_disclosed_at. Safe to run directly INSIDE the intake
+ * PostgreSQL transaction so case/FAQ receipt and disclosure marker commit or roll back atomically.
+ */
 export async function markTelegramDisclosed(
   db: Kysely<PersistenceDatabase>,
   input: {
@@ -174,27 +189,28 @@ export async function markTelegramDisclosed(
   const lang: "en" | "nl" = input.language === "nl" ? "nl" : "en";
   const noticeKey = input.noticeKey ?? `tg:disclosure:${input.environment}:${input.inboxId}:${input.workerRef}`;
 
-  await db.transaction().execute(async (trx) => {
+  const run = async (exec: Kysely<PersistenceDatabase>): Promise<void> => {
     await sql`
       UPDATE desk_telegram_routes
       SET disclosed_at = COALESCE(disclosed_at, ${input.at}::timestamptz),
           disclosure_locale = COALESCE(disclosure_locale, ${lang}),
           disclosure_notice_key = COALESCE(disclosure_notice_key, ${noticeKey}),
+          disclosure_state = COALESCE(disclosure_state, 'pending'),
           updated_at = ${input.at}::timestamptz
       WHERE environment = ${input.environment}
         AND inbox_id = ${input.inboxId}
         AND worker_ref = ${input.workerRef}
-    `.execute(trx);
+    `.execute(exec);
 
     await sql`
       UPDATE persistence_conversations
       SET first_contact_disclosed_at = COALESCE(first_contact_disclosed_at, ${input.at}::timestamptz)
       WHERE conversation_id = ${input.conversationId}
-    `.execute(trx);
+    `.execute(exec);
 
     const hasProfiles = await sql<{ exists: boolean }>`
       SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
-    `.execute(trx);
+    `.execute(exec);
     if (hasProfiles.rows[0]?.exists) {
       const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
       await sql`
@@ -206,9 +222,124 @@ export async function markTelegramDisclosed(
         DO UPDATE SET
           opt_in_status = CASE WHEN worker_profiles.opt_in_status = 'opted_out' THEN 'opted_out' ELSE 'opted_in' END,
           updated_at = ${input.at}::timestamptz
-      `.execute(trx);
+      `.execute(exec);
     }
-  });
+  };
+
+  if (db.isTransaction) {
+    await run(db);
+  } else {
+    await db.transaction().execute(run);
+  }
+}
+
+/**
+ * Atomic durable once-only claim for sending a pending first-contact disclosure notice.
+ * Exactly ONE caller transitions disclosure_state 'pending' -> 'sending' with a unique claimId.
+ * All concurrent callers (replays, recovery runs) receive null and MUST NOT send or retry.
+ */
+export async function claimTelegramDisclosureForSend(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    workerRef: string;
+    at: string;
+  },
+): Promise<ClaimedTelegramDisclosure | null> {
+  const claimId = randomUUID();
+  const res = await sql<{
+    environment: Environment;
+    inbox_id: string;
+    worker_ref: string;
+    conversation_id: string;
+    disclosure_locale: string | null;
+    disclosure_notice_key: string | null;
+  }>`
+    UPDATE desk_telegram_routes
+    SET disclosure_state = 'sending',
+        disclosure_claim_id = ${claimId},
+        updated_at = ${input.at}::timestamptz
+    WHERE environment = ${input.environment}
+      AND inbox_id = ${input.inboxId}
+      AND worker_ref = ${input.workerRef}
+      AND disclosed_at IS NOT NULL
+      AND disclosure_delivered_at IS NULL
+      AND COALESCE(disclosure_state, 'pending') = 'pending'
+      AND opted_out_at IS NULL
+    RETURNING environment, inbox_id, worker_ref, conversation_id, disclosure_locale, disclosure_notice_key
+  `.execute(db);
+
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    claimId,
+    environment: row.environment,
+    inboxId: row.inbox_id,
+    workerRef: row.worker_ref,
+    conversationId: row.conversation_id,
+    language: row.disclosure_locale === "nl" ? "nl" : "en",
+    idempotencyKey:
+      row.disclosure_notice_key ?? `tg:disclosure:${row.environment}:${row.inbox_id}:${row.worker_ref}`,
+  };
+}
+
+/**
+ * Finalizes an active disclosure claim owned by claimId:
+ *   - 'delivered': marks disclosure_delivered_at and disclosure_state = 'delivered' (terminal).
+ *   - 'failed': explicit Telegram rejection -> releases claim back to 'pending' so a later retry can claim it.
+ *   - 'unknown': uncertain network/timeout outcome -> marks 'unknown' (zero automatic resend).
+ */
+export async function completeTelegramDisclosureClaim(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    workerRef: string;
+    claimId: string;
+    outcome: "delivered" | "failed" | "unknown";
+    at: string;
+  },
+): Promise<void> {
+  if (input.outcome === "delivered") {
+    await sql`
+      UPDATE desk_telegram_routes
+      SET disclosure_state = 'delivered',
+          disclosure_delivered_at = COALESCE(disclosure_delivered_at, ${input.at}::timestamptz),
+          updated_at = ${input.at}::timestamptz
+      WHERE environment = ${input.environment}
+        AND inbox_id = ${input.inboxId}
+        AND worker_ref = ${input.workerRef}
+        AND disclosure_claim_id = ${input.claimId}
+    `.execute(db);
+    return;
+  }
+
+  if (input.outcome === "failed") {
+    await sql`
+      UPDATE desk_telegram_routes
+      SET disclosure_state = 'pending',
+          disclosure_claim_id = NULL,
+          updated_at = ${input.at}::timestamptz
+      WHERE environment = ${input.environment}
+        AND inbox_id = ${input.inboxId}
+        AND worker_ref = ${input.workerRef}
+        AND disclosure_claim_id = ${input.claimId}
+        AND disclosure_delivered_at IS NULL
+    `.execute(db);
+    return;
+  }
+
+  await sql`
+    UPDATE desk_telegram_routes
+    SET disclosure_state = 'unknown',
+        updated_at = ${input.at}::timestamptz
+    WHERE environment = ${input.environment}
+      AND inbox_id = ${input.inboxId}
+      AND worker_ref = ${input.workerRef}
+      AND disclosure_claim_id = ${input.claimId}
+      AND disclosure_delivered_at IS NULL
+  `.execute(db);
 }
 
 export async function markTelegramDisclosureDelivered(
@@ -222,7 +353,8 @@ export async function markTelegramDisclosureDelivered(
 ): Promise<void> {
   await sql`
     UPDATE desk_telegram_routes
-    SET disclosure_delivered_at = COALESCE(disclosure_delivered_at, ${input.at}::timestamptz),
+    SET disclosure_state = 'delivered',
+        disclosure_delivered_at = COALESCE(disclosure_delivered_at, ${input.at}::timestamptz),
         updated_at = ${input.at}::timestamptz
     WHERE environment = ${input.environment}
       AND inbox_id = ${input.inboxId}
@@ -246,6 +378,7 @@ export async function listPendingTelegramDisclosures(
     FROM desk_telegram_routes
     WHERE disclosed_at IS NOT NULL
       AND disclosure_delivered_at IS NULL
+      AND COALESCE(disclosure_state, 'pending') = 'pending'
       AND opted_out_at IS NULL
       AND (${filter?.environment ?? null}::text IS NULL OR environment = ${filter?.environment ?? null})
       AND (${filter?.inboxId ?? null}::text IS NULL OR inbox_id = ${filter?.inboxId ?? null})
@@ -264,6 +397,10 @@ export async function listPendingTelegramDisclosures(
   }));
 }
 
+/**
+ * Atomically marks a Telegram worker opted out, suppresses any currently pending outbox replies,
+ * and returns { newlyOptedOut: true } ONLY to the first caller that sets opted_out_at.
+ */
 export async function markTelegramOptedOut(
   db: Kysely<PersistenceDatabase>,
   input: {
@@ -274,16 +411,19 @@ export async function markTelegramOptedOut(
     language?: "en" | "nl";
     at: string;
   },
-): Promise<void> {
-  await db.transaction().execute(async (trx) => {
-    await sql`
+): Promise<{ newlyOptedOut: boolean }> {
+  const run = async (trx: Kysely<PersistenceDatabase>): Promise<{ newlyOptedOut: boolean }> => {
+    const upd = await sql<{ worker_ref: string }>`
       UPDATE desk_telegram_routes
-      SET opted_out_at = COALESCE(opted_out_at, ${input.at}::timestamptz),
+      SET opted_out_at = ${input.at}::timestamptz,
           updated_at = ${input.at}::timestamptz
       WHERE environment = ${input.environment}
         AND inbox_id = ${input.inboxId}
         AND worker_ref = ${input.workerRef}
+        AND opted_out_at IS NULL
+      RETURNING worker_ref
     `.execute(trx);
+    const newlyOptedOut = upd.rows.length === 1;
 
     const hasProfiles = await sql<{ exists: boolean }>`
       SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
@@ -330,7 +470,14 @@ export async function markTelegramOptedOut(
         .where("kind", "=", "reply")
         .execute();
     }
-  });
+
+    return { newlyOptedOut };
+  };
+
+  if (db.isTransaction) {
+    return run(db);
+  }
+  return db.transaction().execute(run);
 }
 
 export async function getTelegramUpdateReceipt(

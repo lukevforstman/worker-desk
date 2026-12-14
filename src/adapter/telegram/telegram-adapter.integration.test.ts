@@ -1782,3 +1782,307 @@ test("Blocker 6 probe: template endpoint and Meta template sender reject conv_tg
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
 });
+
+test("Race 1 probe: disclosure marker lives inside intake transaction (atomic rollback/commit) + 2 concurrent recovery runs + 1 webhook replay race -> exactly 1 disclosure delivered", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let failPreCommitOnce = true;
+  let sendAttempts = 0;
+  let deliveredCount = 0;
+  let disclosureCallsDuringRace = 0;
+  const mockTg = await startMockTelegramApi(async (req) => {
+    sendAttempts += 1;
+    if (sendAttempts === 1) {
+      // Fail the initial disclosure attempt explicitly (502) so claim releases back to 'pending'
+      return { status: 502, json: { ok: false, error_code: 502, description: "Bad Gateway" } };
+    }
+    if (req.body.text === TELEGRAM_DISCLOSURE_TEXT.en) {
+      disclosureCallsDuringRace += 1;
+      // Hold network open briefly so concurrent recovery runs + replay overlap in flight
+      await new Promise((r) => setTimeout(r, 60));
+      deliveredCount += 1;
+    }
+    return { status: 200, json: { ok: true, result: { message_id: 9100 + sendAttempts } } };
+  });
+
+  const { telegramServer, retryPendingDisclosures } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T16:00:00.000Z"),
+    caseCheckpoint: async (stage) => {
+      if (failPreCommitOnce && stage === "after_case") {
+        failPreCommitOnce = false;
+        throw new Error("Injected pre-commit intake fault");
+      }
+    },
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    const firstPayload = makePrivateTextUpdate(91001, 1, "My schedule needs help", {
+      chatId: 97001,
+      userId: 97001,
+      languageCode: "en",
+    });
+    const workerRef = deriveTelegramWorkerRef("97001", TEST_WORKER_SALT);
+
+    // 1. Pre-commit fault rolls back BOTH case AND disclosure marker together (atomicity proof)
+    const faultRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(firstPayload),
+    });
+    assert.equal(faultRes.status, 503);
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.equal(
+      await getTelegramRouteState(db, { environment: "local", inboxId: inbox.inbox_id, workerRef }),
+      null,
+      "Pre-commit rollback must leave zero desk_telegram_routes / disclosed_at rows",
+    );
+    assert.equal(mockTg.requests.length, 0);
+
+    // 2. Retry webhook: intake transaction commits case + disclosed_at + disclosure_notice_key atomically;
+    //    first disclosure network attempt returns 502 -> claim released back to 'pending'
+    const commitRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(firstPayload),
+    });
+    assert.equal(commitRes.status, 200);
+    const commitJson = (await commitRes.json()) as { outcome: string; disclosure_sent: boolean };
+    assert.equal(commitJson.outcome, "committed");
+    assert.equal(commitJson.disclosure_sent, false);
+    assert.equal(deliveredCount, 0);
+
+    const stateAfterFail = await getTelegramRouteState(db, { environment: "local", inboxId: inbox.inbox_id, workerRef });
+    assert.ok(stateAfterFail?.disclosedAt, "disclosed_at must be committed atomically with intake");
+    assert.equal(stateAfterFail?.disclosureState, "pending");
+    assert.equal(stateAfterFail?.disclosureDeliveredAt, null);
+    assert.equal(stateAfterFail?.disclosureNoticeKey, `tg:disclosure:local:${inbox.inbox_id}:${workerRef}`);
+    const originalDisclosedAt = stateAfterFail.disclosedAt;
+
+    // 3. RACE: 2 concurrent recovery runs + 1 concurrent webhook replay all fire together!
+    const [rec1, rec2, replayRes] = await Promise.all([
+      retryPendingDisclosures(),
+      retryPendingDisclosures(),
+      fetch(`${hookUrl}/webhooks/telegram`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+        body: JSON.stringify(firstPayload),
+      }).then(async (r) => ({ status: r.status, json: (await r.json()) as { outcome: string; disclosure_sent?: boolean } })),
+    ]);
+
+    assert.equal(replayRes.status, 200);
+    assert.equal(replayRes.json.outcome, "replay");
+
+    // Exactly ONE of the 3 racers won the durable claim and delivered; the other 2 sent ZERO!
+    const totalDeliveredAcrossRacers = rec1.delivered + rec2.delivered + (replayRes.json.disclosure_sent ? 1 : 0);
+    assert.equal(totalDeliveredAcrossRacers, 1, "Exactly one racer may win the atomic claim and deliver");
+    assert.equal(disclosureCallsDuringRace, 1, "Mock Telegram must receive exactly 1 disclosure call during race");
+    assert.equal(deliveredCount, 1, "Total disclosures delivered must be exactly 1 (0 duplicates)");
+
+    const stateAfterRace = await getTelegramRouteState(db, { environment: "local", inboxId: inbox.inbox_id, workerRef });
+    assert.equal(stateAfterRace?.disclosedAt, originalDisclosedAt, "disclosed_at must be set once and never overwritten");
+    assert.equal(stateAfterRace?.disclosureState, "delivered");
+    assert.ok(stateAfterRace?.disclosureDeliveredAt);
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 1);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Race 2 probe: STOP committing mid-pacing-wait blocks queued staff reply (0 sends, marked not-sent); 2 concurrent STOPs + queued reply racing -> 0 reply sends, 1 opt-out confirmation", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 9200;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  // Controllable pacing limiter: pauses inside acquireSlot's sleep on the 2nd send for a chat so STOP can commit mid-wait!
+  let virtualMs = 1_000_000;
+  let onPacingWaitEntered: (() => void) | null = null;
+  let releasePacingWait: (() => void) | null = null;
+  let pauseNextSleep = false;
+
+  const controllableLimiter = new TelegramOutboundRateLimiter({
+    perChatMinIntervalMs: 1_000,
+    now: () => virtualMs,
+    sleep: async (ms) => {
+      if (pauseNextSleep) {
+        pauseNextSleep = false;
+        const gate = new Promise<void>((r) => {
+          releasePacingWait = r;
+        });
+        onPacingWaitEntered?.();
+        await gate;
+      }
+      virtualMs += ms;
+    },
+  });
+
+  const { telegramServer, telegramSender } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: controllableLimiter,
+    now: () => new Date("2026-12-14T16:30:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  const postWebhook = (payload: unknown) =>
+    fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(payload),
+    }).then(async (r) => ({ status: r.status, json: (await r.json()) as { outcome: string; effect?: { id: string } } }));
+
+  try {
+    // --- Scenario A: Single STOP commits mid-pacing-wait while queued staff reply is waiting ---
+    const firstA = await postWebhook(
+      makePrivateTextUpdate(92001, 1, "My work boots issue", { chatId: 98001, userId: 98001, languageCode: "en" }),
+    );
+    assert.equal(firstA.status, 200);
+    const caseIdA = firstA.json.effect!.id;
+    await db
+      .updateTable("persistence_cases")
+      .set({ assignee: "staff-joost", state: "claimed" })
+      .where("case_id", "=", caseIdA)
+      .execute();
+
+    const replyA = await createStaffReply(db, {
+      case_id: caseIdA,
+      body: "Reply A must NEVER be sent after mid-wait STOP",
+      scope: { environment: "local", inbox_id: inbox.inbox_id, actor: "staff-joost", allowedQueues: ["intake", "operations", "payroll", "safety"] },
+      at: "2026-12-14T16:30:01.000Z",
+    });
+
+    // Because disclosure just sent at virtualMs = 1_000_000, the very next send to chat 98001 MUST enter acquireSlot sleep!
+    const waitEnteredA = new Promise<void>((r) => {
+      onPacingWaitEntered = r;
+    });
+    pauseNextSleep = true;
+    const dispatchPromiseA = dispatchPendingReplies(db, telegramSender, {
+      now: () => new Date("2026-12-14T16:30:02.000Z"),
+      channel: "telegram",
+    });
+    await waitEnteredA;
+
+    // Commit STOP mid-pacing-wait!
+    const stopA = await postWebhook(
+      makePrivateTextUpdate(92002, 2, "STOP", { chatId: 98001, userId: 98001, languageCode: "en" }),
+    );
+    assert.equal(stopA.status, 200);
+    assert.equal(stopA.json.outcome, "opted_out");
+
+    // Release pacing wait -> sendViaTelegram rechecks opt-out inside conversationLock -> refuses with 403!
+    releasePacingWait!();
+    const reportA = await dispatchPromiseA;
+    assert.deepEqual(reportA, { recovered: 0, attempted: 1, accepted: 0, failed: 1, unknown: 0 });
+
+    const replyASends = mockTg.requests.filter((r) => r.body.text === "Reply A must NEVER be sent after mid-wait STOP");
+    assert.equal(replyASends.length, 0, "Queued staff reply must produce 0 Telegram sends after mid-wait STOP");
+
+    const effectA = (
+      await db
+        .selectFrom("persistence_effects")
+        .select(["envelope"])
+        .where("event_id", "=", replyA.outbox_event_id!)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow()
+    ).envelope as { state: string; provider_message_id: string | null; error_code: number };
+    assert.equal(effectA.state, "failed", "Reply refused after mid-wait STOP must be marked not-sent (failed)");
+    assert.equal(effectA.provider_message_id, null);
+    assert.equal(effectA.error_code, 403);
+
+    // --- Scenario B: 2 concurrent STOPs + 1 queued staff reply racing mid-pacing-wait ---
+    const firstB = await postWebhook(
+      makePrivateTextUpdate(92011, 1, "My shift locker issue", { chatId: 98002, userId: 98002, languageCode: "en" }),
+    );
+    assert.equal(firstB.status, 200);
+    const caseIdB = firstB.json.effect!.id;
+    await db
+      .updateTable("persistence_cases")
+      .set({ assignee: "staff-joost", state: "claimed" })
+      .where("case_id", "=", caseIdB)
+      .execute();
+
+    const replyB = await createStaffReply(db, {
+      case_id: caseIdB,
+      body: "Reply B must NEVER be sent when 2 concurrent STOPs race",
+      scope: { environment: "local", inbox_id: inbox.inbox_id, actor: "staff-joost", allowedQueues: ["intake", "operations", "payroll", "safety"] },
+      at: "2026-12-14T16:31:01.000Z",
+    });
+
+    const waitEnteredB = new Promise<void>((r) => {
+      onPacingWaitEntered = r;
+    });
+    pauseNextSleep = true;
+    const dispatchPromiseB = dispatchPendingReplies(db, telegramSender, {
+      now: () => new Date("2026-12-14T16:31:02.000Z"),
+      channel: "telegram",
+    });
+    await waitEnteredB;
+
+    // Fire 2 concurrent STOPs while reply B is mid-pacing-wait, then release wait while they race!
+    const stopRace = Promise.all([
+      postWebhook(makePrivateTextUpdate(92012, 2, "STOP", { chatId: 98002, userId: 98002, languageCode: "en" })),
+      postWebhook(makePrivateTextUpdate(92013, 3, "STOP", { chatId: 98002, userId: 98002, languageCode: "en" })),
+    ]);
+    const [stopB1, stopB2] = await stopRace;
+    releasePacingWait!();
+    const reportB = await dispatchPromiseB;
+
+    assert.equal(stopB1.status, 200);
+    assert.equal(stopB2.status, 200);
+    const outcomes = [stopB1.json.outcome, stopB2.json.outcome].sort();
+    assert.deepEqual(outcomes, ["ignored_opted_out", "opted_out"]);
+    assert.deepEqual(reportB, { recovered: 0, attempted: 1, accepted: 0, failed: 1, unknown: 0 });
+
+    const replyBSends = mockTg.requests.filter(
+      (r) => r.body.text === "Reply B must NEVER be sent when 2 concurrent STOPs race",
+    );
+    const optOutConfirmationsB = mockTg.requests.filter(
+      (r) => r.body.chat_id === 98002 && r.body.text === TELEGRAM_OPTOUT_TEXT.en,
+    );
+    assert.equal(replyBSends.length, 0, "Queued reply B must produce 0 Telegram sends");
+    assert.equal(optOutConfirmationsB.length, 1, "2 concurrent STOPs must send EXACTLY 1 opt-out confirmation");
+
+    const effectB = (
+      await db
+        .selectFrom("persistence_effects")
+        .select(["envelope"])
+        .where("event_id", "=", replyB.outbox_event_id!)
+        .where("kind", "=", "reply")
+        .executeTakeFirstOrThrow()
+    ).envelope as { state: string; provider_message_id: string | null; error_code: number };
+    assert.equal(effectB.state, "failed");
+    assert.equal(effectB.provider_message_id, null);
+    assert.equal(effectB.error_code, 403);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});

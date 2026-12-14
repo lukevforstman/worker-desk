@@ -2,7 +2,9 @@
 // Implements OutboundSender (POST https://api.telegram.org/bot<token>/sendMessage { chat_id, text }).
 // Maps strictly to the frozen outbox lifecycle: pending -> sending -> accepted | failed | unknown.
 //   - Channel guard: accepts ONLY conv_tg_* conversations (never sends WhatsApp replies).
-//   - Send-time opt-out guard: checks opaque worker_ref opt-out state and refuses sends to opted-out users.
+//   - Send-time opt-out guard: checks opaque worker_ref opt-out state BEFORE pacing wait AND
+//     rechecks fresh opt-out state AFTER pacing wait inside the shared per-conversation lock
+//     atomically with the final fetch (so STOP committing during pacing wait always wins).
 //   - Valid Telegram 2xx { ok: true, result: { message_id: <positive int> } } -> accepted (real message_id).
 //   - Explicit Telegram API error ({ ok: false, error_code } or non-2xx API error) -> failed.
 //   - Full-body timeout (headers AND body read past timeoutMs), transport error, or malformed 2xx body
@@ -17,6 +19,34 @@ import type {
   OutboundSender,
 } from "../../integration/outbound-dispatch.ts";
 import { isValidPrivateTelegramId } from "./telegram-store.ts";
+
+/**
+ * Shared FIFO per-conversation lock coordinating ingress (STOP, intake) with the outbound
+ * final opt-out check-and-send so a STOP that commits before fetch always wins.
+ * Other conversations run completely concurrently.
+ */
+export class TelegramConversationLock {
+  private readonly chains = new Map<string, Promise<void>>();
+
+  async run<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.chains.get(conversationId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const next = prev.then(() => gate);
+    this.chains.set(conversationId, next);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.chains.get(conversationId) === next) {
+        this.chains.delete(conversationId);
+      }
+    }
+  }
+}
 
 export class TelegramOutboundRateLimiter {
   private readonly perChatMinIntervalMs: number;
@@ -89,6 +119,8 @@ export interface TelegramOutboundConfig {
     workerRef: string;
     conversationId: string;
   }) => boolean | Promise<boolean>;
+  /** Shared per-conversation lock coordinating final opt-out check-and-send with ingress STOP. */
+  conversationLock?: TelegramConversationLock;
   rateLimiter?: TelegramOutboundRateLimiter;
   fetchImpl?: typeof fetch;
 }
@@ -124,47 +156,10 @@ function buildValidatedSender(
   }
   const fetchFn = config.fetchImpl ?? fetch;
   const rateLimiter = config.rateLimiter ?? new TelegramOutboundRateLimiter();
+  const conversationLock = config.conversationLock;
   const endpointUrl = `${apiBaseUrl}/bot${config.botToken}/sendMessage`;
 
-  return async function sendViaTelegram(req: OutboundSendRequest): Promise<OutboundSendResult> {
-    // Channel guard: Telegram sender MUST ONLY send conv_tg_* conversations.
-    if (typeof req.conversation_id !== "string" || !req.conversation_id.startsWith("conv_tg_")) {
-      return { ok: false, error_code: 400 };
-    }
-
-    const env: Environment = req.environment === "local" ? "local" : "staging";
-
-    // Send-time opt-out check by opaque worker_ref: refuse ALL replies to opted-out users.
-    if (!options.bypassOptOutCheckForStopConfirmation && config.isOptedOut) {
-      const optedOut = await config.isOptedOut({
-        environment: env,
-        inboxId: req.inbox_id,
-        workerRef: req.worker_ref,
-        conversationId: req.conversation_id,
-      });
-      if (optedOut) {
-        return { ok: false, error_code: 403 };
-      }
-    }
-
-    const chatId = await config.resolveChatId({
-      environment: env,
-      inboxId: req.inbox_id,
-      workerRef: req.worker_ref,
-      conversationId: req.conversation_id,
-    });
-    if (!isValidPrivateTelegramId(chatId)) {
-      return { ok: false, error_code: 404 };
-    }
-
-    const bodyText = typeof req.text === "string" ? req.text.trim() : "";
-    if (!bodyText) {
-      return { ok: false, error_code: 400 };
-    }
-
-    // Outbound pacing: max 1 msg/sec per chat, max 20 msg/sec overall (keyed by opaque conversation_id).
-    await rateLimiter.acquireSlot(req.conversation_id);
-
+  async function executeSendFetch(chatId: string, bodyText: string): Promise<OutboundSendResult> {
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -250,6 +245,61 @@ function buildValidatedSender(
       ok: true,
       provider_message_id: formatTelegramProviderMessageId(messageId),
     };
+  }
+
+  return async function sendViaTelegram(req: OutboundSendRequest): Promise<OutboundSendResult> {
+    // Channel guard: Telegram sender MUST ONLY send conv_tg_* conversations.
+    if (typeof req.conversation_id !== "string" || !req.conversation_id.startsWith("conv_tg_")) {
+      return { ok: false, error_code: 400 };
+    }
+
+    const env: Environment = req.environment === "local" ? "local" : "staging";
+    const lookup = {
+      environment: env,
+      inboxId: req.inbox_id,
+      workerRef: req.worker_ref,
+      conversationId: req.conversation_id,
+    };
+
+    // Fast-path pre-wait opt-out check by opaque worker_ref (avoids pointless pacing waits).
+    if (!options.bypassOptOutCheckForStopConfirmation && config.isOptedOut) {
+      if (await config.isOptedOut(lookup)) {
+        return { ok: false, error_code: 403 };
+      }
+    }
+
+    const chatId = await config.resolveChatId(lookup);
+    if (!isValidPrivateTelegramId(chatId)) {
+      return { ok: false, error_code: 404 };
+    }
+
+    const bodyText = typeof req.text === "string" ? req.text.trim() : "";
+    if (!bodyText) {
+      return { ok: false, error_code: 400 };
+    }
+
+    // Outbound pacing runs OUTSIDE conversationLock so STOP is never blocked during a pacing wait.
+    await rateLimiter.acquireSlot(req.conversation_id);
+
+    // STOP confirmation sender stays exempt from opt-out blocking and conversationLock wait.
+    if (options.bypassOptOutCheckForStopConfirmation) {
+      return executeSendFetch(chatId, bodyText);
+    }
+
+    // Atomic per-conversation check-and-send: re-read FRESH opt-out state AFTER acquireSlot returns,
+    // holding the same per-conversation lock used by ingress STOP so any STOP committing before fetch
+    // always wins and the queued reply is never sent.
+    const checkAndSend = async (): Promise<OutboundSendResult> => {
+      if (config.isOptedOut && (await config.isOptedOut(lookup))) {
+        return { ok: false, error_code: 403 };
+      }
+      return executeSendFetch(chatId, bodyText);
+    };
+
+    if (conversationLock) {
+      return conversationLock.run(req.conversation_id, checkAndSend);
+    }
+    return checkAndSend();
   };
 }
 
