@@ -29,4 +29,6 @@ All headless runs: Claude Code 2.1.200, model `opus` (claude-opus-4-8), project 
 | R1 | PASS (out-of-scope case) | `scope-reviewer` on a branch with an extra `src/vps-start.ts` commit: verdict out of scope, named the file; protected paths reported clean; no edits. Clean-branch run: see the addendum below. |
 | CI | PASS (local) | `npm run check` exit 0; `npm test` 21/21; `npm run test:baseline` 15/15. GitHub CI: pending on the PR. |
 
+Addendum, R1 clean-branch run at 593cecb26db749d6cf2e71e8c06881b23d834dcf: PASS, in scope. 10 files, +230/−1, all inside the owned paths; protected paths untouched; receipt present; no edits. The only later change is this addendum line.
+
 Note from S1/S2: before this receipt existed, the AGENTS.md table cited it and agents reported the gap. This file closes it.
