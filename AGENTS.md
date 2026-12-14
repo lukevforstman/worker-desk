@@ -47,7 +47,7 @@ The repo is the truth for what is built. Notion is the truth for decisions and s
 
 | Path | Owner |
 | --- | --- |
-| root files, `contracts/`, `docs/adr/`, `docs/wiki/`, `docs/work-orders/`, `fixtures/`, CI | ENG-00 integrator |
+| root files, `.agents/`, `.claude/`, `contracts/`, `docs/adr/`, `docs/wiki/`, `docs/work-orders/`, `fixtures/`, CI | ENG-00 integrator |
 | `src/adapter/meta/`, its tests, `docs/runbooks/provider-*.md` | ENG-01 |
 | `src/core/`, `migrations/` | ENG-02 |
 | `desk/` | ENG-03 |
@@ -63,6 +63,35 @@ npm run test:baseline  # v0.3 reference tests
 ```
 
 Node version: see `.nvmrc`. Type stripping lets `node --test` run `.ts` files directly.
+
+## Agent tooling and guardrails
+
+This file is the only rulebook. Tool-specific files bridge to it and add nothing of their own: `CLAUDE.md` contains just `@AGENTS.md`.
+
+**Skills.** Canonical skills live in `.agents/skills/<name>/SKILL.md` and use only [Agent Skills spec](https://agentskills.io/specification) frontmatter (`name` matching the folder, `description`). Claude Code reads `.claude/skills/<name>/SKILL.md`, a bridge that adds Claude-only settings and points to the canonical file. Change a skill in `.agents/skills/` only.
+
+| Skill | Use it |
+| --- | --- |
+| `preflight` | Start of every assignment (the steps above). Read-only. |
+| `session-receipt` | End of every session; writes the receipt below to `ops/sessions/`. |
+| `scope-review` | Before opening a PR. Builder self-check; never replaces the ENG-04 review. Claude Code runs it as the `scope-reviewer` subagent. |
+
+**Protected paths.** Every agent leaves these alone unless its work order explicitly authorizes the change:
+
+- `.env`: never read or edit. `.env.example` (names only) stays editable.
+- `package-lock.json`: changes only through `npm ci` / `npm install`, never by hand.
+- `contracts/**`: frozen v1.0. A contract change is its own ENG-00 PR that also updates this list and `.claude/settings.json`.
+- Applied migrations `migrations/0001` to `0004` (`.up.sql` and `.down.sql`). New migrations stay writable. When a migration is deployed, add it here and to `.claude/settings.json`.
+
+**Enforcement per agent.** The list above is the rule for everyone. Only Claude Code enforces it from the repo today.
+
+| Agent | Rules | Skills | Protected-path enforcement | Status |
+| --- | --- | --- | --- | --- |
+| Claude Code | `CLAUDE.md` → `@AGENTS.md` | `.claude/skills/` bridges → `.agents/skills/` | Hard block: `permissions.deny` in `.claude/settings.json` | VERIFIED 2026-12-14, Claude Code 2.1.200 (`ops/sessions/2026-12-14-ENG-00-agent-guardrails.md`) |
+| Codex | `AGENTS.md` natively | `.agents/skills/` natively | Instruction only. Codex `deny` rules also block reading (it could no longer review `contracts/`), and repo `.codex/config.toml` loads only for trusted projects. Its default sandbox already keeps `.git`, `.agents` and `.codex` read-only. | REPORTED from Codex docs, not tested here |
+| Gemini CLI | `GEMINI.md` by default; set `context.fileName` to `AGENTS.md` in `.gemini/settings.json` | `.agents/skills/` (documented alias) | Instruction only. Workspace policies (`.gemini/policies/`) are disabled per Gemini docs; a block is possible only through user policies (`~/.gemini/policies/*.toml`) or administrator policies, both outside this repo. | REPORTED from Gemini docs, not tested. Antigravity: UNKNOWN |
+
+These blocks are guardrails, not a security boundary. Claude Code applies them to its file tools and to the shell file commands it recognizes; any other process started from the shell (a script, a build tool) can still read or write these files unless an OS-level sandbox prevents it. `.gitignore`, review and CI are repo safeguards: they keep secrets and unreviewed changes out of commits, but cannot protect a secret at runtime.
 
 ## Engineering standards
 
