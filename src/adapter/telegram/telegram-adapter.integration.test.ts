@@ -2086,3 +2086,253 @@ test("Race 2 probe: STOP committing mid-pacing-wait blocks queued staff reply (0
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
 });
+
+test("/start probe 1: first-contact /start (exact and /start + payload) creates 0 cases and delivers disclosure once", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 9500;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T22:00:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. Exact /start (EN) -> 0 cases, 1 EN disclosure
+    const res1 = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(95001, 1, "/start", { chatId: 99101, userId: 99101, languageCode: "en" })),
+    });
+    assert.equal(res1.status, 200);
+    const json1 = (await res1.json()) as { outcome: string; disclosure_sent: boolean };
+    assert.equal(json1.outcome, "start_disclosed");
+    assert.equal(json1.disclosure_sent, true);
+
+    // 2. /start + payload (NL) on a second fresh user -> 0 cases, 1 NL disclosure
+    const res2 = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(95002, 1, "/start ref_campaign_2026", { chatId: 99102, userId: 99102, languageCode: "nl" }),
+      ),
+    });
+    assert.equal(res2.status, 200);
+    const json2 = (await res2.json()) as { outcome: string; disclosure_sent: boolean };
+    assert.equal(json2.outcome, "start_disclosed");
+    assert.equal(json2.disclosure_sent, true);
+
+    // Verify ZERO cases, ZERO events/decisions/effects created
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.equal((await db.selectFrom("persistence_events").selectAll().execute()).length, 0);
+    assert.equal((await db.selectFrom("persistence_decisions").selectAll().execute()).length, 0);
+    assert.equal((await db.selectFrom("persistence_effects").selectAll().execute()).length, 0);
+
+    // Exactly 1 disclosure delivered per user with exact EN/NL wording
+    assert.equal(mockTg.requests.length, 2);
+    assert.equal(mockTg.requests[0]?.body.text, TELEGRAM_DISCLOSURE_TEXT.en);
+    assert.equal(mockTg.requests[1]?.body.text, TELEGRAM_DISCLOSURE_TEXT.nl);
+
+    const ref1 = deriveTelegramWorkerRef("99101", TEST_WORKER_SALT);
+    const conv1 = deriveTelegramConversationId("local", inbox.inbox_id, ref1);
+    const route1 = await getTelegramRouteState(db, { environment: "local", inboxId: inbox.inbox_id, workerRef: ref1 });
+    assert.ok(route1?.disclosedAt);
+    assert.ok(route1?.disclosureDeliveredAt);
+    assert.equal(route1?.disclosureState, "delivered");
+    const convRow1 = await db
+      .selectFrom("persistence_conversations")
+      .select(["first_contact_disclosed_at"])
+      .where("conversation_id", "=", conv1)
+      .executeTakeFirstOrThrow();
+    assert.ok(convRow1.first_contact_disclosed_at);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("/start probe 2: repeat /start (exact, uppercase, with payload, or after existing case) creates 0 cases and sends nothing", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 9600;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T22:05:00.000Z"),
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. First /start delivers disclosure once
+    const first = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(96001, 1, "/start", { chatId: 99201, userId: 99201, languageCode: "en" })),
+    });
+    assert.equal(first.status, 200);
+    assert.equal(((await first.json()) as { disclosure_sent: boolean }).disclosure_sent, true);
+    assert.equal(mockTg.requests.length, 1);
+
+    // 2. Repeat /start variants -> 0 cases, 0 additional sends
+    const repeats = ["/start", "/START", "/start@Techtalent4u_bot", "/start hello again"];
+    for (let i = 0; i < repeats.length; i++) {
+      const r = await fetch(`${hookUrl}/webhooks/telegram`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+        body: JSON.stringify(
+          makePrivateTextUpdate(96002 + i, 2 + i, repeats[i]!, { chatId: 99201, userId: 99201, languageCode: "en" }),
+        ),
+      });
+      assert.equal(r.status, 200);
+      const j = (await r.json()) as { outcome: string; disclosure_sent: boolean };
+      assert.equal(j.outcome, "start_ignored");
+      assert.equal(j.disclosure_sent, false);
+    }
+
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0, "Repeat /start must create 0 cases");
+    assert.equal(mockTg.requests.length, 1, "Repeat /start must send nothing again");
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("/start probe 3: /start then real message creates 1 case without re-sending disclosure; STOP behaviour unchanged", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let msgSeq = 9700;
+  const mockTg = await startMockTelegramApi(async () => {
+    msgSeq += 1;
+    return { status: 200, json: { ok: true, result: { message_id: msgSeq } } };
+  });
+
+  const { telegramServer, telegramSender } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => new Date("2026-12-14T22:10:00.000Z"),
+  });
+  const deskServer = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, outboundSender: telegramSender });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => deskServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+  const deskUrl = `http://127.0.0.1:${(deskServer.address() as AddressInfo).port}`;
+
+  try {
+    // 1. First /start -> 1 disclosure, 0 cases
+    const startRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(97001, 1, "/start", { chatId: 99301, userId: 99301, languageCode: "en" })),
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal(((await startRes.json()) as { outcome: string }).outcome, "start_disclosed");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.equal(mockTg.requests.length, 1);
+    assert.equal(mockTg.requests[0]?.body.text, TELEGRAM_DISCLOSURE_TEXT.en);
+
+    // 2. Real message after /start -> creates 1 case, does NOT re-send disclosure
+    const realRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(
+        makePrivateTextUpdate(97002, 2, "I have a question about my shift tomorrow", {
+          chatId: 99301,
+          userId: 99301,
+          languageCode: "en",
+        }),
+      ),
+    });
+    assert.equal(realRes.status, 200);
+    const realJson = (await realRes.json()) as { outcome: string; disclosure_sent: boolean; effect: { kind: string; id: string } };
+    assert.equal(realJson.outcome, "committed");
+    assert.equal(realJson.disclosure_sent, false, "Real message after /start must NOT re-send disclosure");
+    assert.equal(realJson.effect.kind, "case");
+
+    const cases = await db.selectFrom("persistence_cases").selectAll().execute();
+    assert.equal(cases.length, 1, "Real message after /start must create exactly 1 case");
+
+    const disclosureSends = mockTg.requests.filter((r) => r.body.text === TELEGRAM_DISCLOSURE_TEXT.en);
+    assert.equal(disclosureSends.length, 1, "Total disclosures delivered across /start + real message must be 1");
+
+    // Staff Desk shows Telegram channel + Disclosure sent on the created case
+    const login = await fetch(`${deskUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "joost", password: "joost" }),
+    });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const detail = (await (await fetch(`${deskUrl}/api/cases/${realJson.effect.id}`, { headers: { cookie } })).json()) as {
+      case: { channel: string };
+      conversation: { first_contact_disclosed_at: string | null };
+    };
+    assert.equal(detail.case.channel, "Telegram");
+    assert.ok(detail.conversation.first_contact_disclosed_at);
+
+    // 3. STOP opt-out unchanged; /start after STOP is ignored with 0 sends & 0 new cases
+    const stopRes = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(97003, 3, "STOP", { chatId: 99301, userId: 99301, languageCode: "en" })),
+    });
+    assert.equal(stopRes.status, 200);
+    assert.equal(((await stopRes.json()) as { outcome: string }).outcome, "opted_out");
+
+    const callsAfterStop = mockTg.requests.length;
+    const startAfterStop = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(makePrivateTextUpdate(97004, 4, "/start", { chatId: 99301, userId: 99301, languageCode: "en" })),
+    });
+    assert.equal(startAfterStop.status, 200);
+    assert.equal(((await startAfterStop.json()) as { outcome: string }).outcome, "ignored_opted_out");
+    assert.equal(mockTg.requests.length, callsAfterStop);
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 1);
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => deskServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});

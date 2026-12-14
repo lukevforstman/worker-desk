@@ -234,6 +234,65 @@ export async function markTelegramDisclosed(
 }
 
 /**
+ * Atomically records a first-contact /start command in ONE PostgreSQL transaction:
+ * upserts desk_telegram_routes, ensures persistence_conversations exists with
+ * first_contact_disclosed_at set, and sets disclosed_at / disclosure_notice_key /
+ * disclosure_state='pending' — creating ZERO cases, events, decisions, or effects.
+ */
+export async function recordTelegramStartContact(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    workerRef: string;
+    conversationId: string;
+    telegramChatId: string;
+    telegramUserId: string;
+    language: "en" | "nl";
+    noticeKey: string;
+    at: string;
+  },
+): Promise<void> {
+  const run = async (trx: Kysely<PersistenceDatabase>): Promise<void> => {
+    await saveTelegramRoute(trx, {
+      environment: input.environment,
+      inboxId: input.inboxId,
+      workerRef: input.workerRef,
+      conversationId: input.conversationId,
+      telegramChatId: input.telegramChatId,
+      telegramUserId: input.telegramUserId,
+    });
+
+    await trx
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: input.conversationId,
+        environment: input.environment,
+        inbox_id: input.inboxId,
+        worker_ref: input.workerRef,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+
+    await markTelegramDisclosed(trx, {
+      environment: input.environment,
+      inboxId: input.inboxId,
+      workerRef: input.workerRef,
+      conversationId: input.conversationId,
+      language: input.language,
+      noticeKey: input.noticeKey,
+      at: input.at,
+    });
+  };
+
+  if (db.isTransaction) {
+    await run(db);
+  } else {
+    await db.transaction().execute(run);
+  }
+}
+
+/**
  * Atomic durable once-only claim for sending a pending first-contact disclosure notice.
  * Exactly ONE caller transitions disclosure_state 'pending' -> 'sending' with a unique claimId.
  * All concurrent callers (replays, recovery runs) receive null and MUST NOT send or retry.

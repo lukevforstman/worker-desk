@@ -43,6 +43,8 @@ export interface TelegramIngressResponse {
   outcome:
     | "committed"
     | "replay"
+    | "start_disclosed"
+    | "start_ignored"
     | "opted_out"
     | "ignored_opted_out"
     | "rate_limited"
@@ -125,6 +127,18 @@ export interface TelegramIngressDeps {
     inboxId: string;
     workerRef: string;
   }) => Promise<TelegramRouteState | null>;
+  /** Atomically records route + disclosure marker on /start in one transaction with ZERO case/event writes. */
+  onRecordStartContact?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    workerRef: string;
+    conversationId: string;
+    telegramChatId: string;
+    telegramUserId: string;
+    language: TelegramLocale;
+    noticeKey: string;
+    at: string;
+  }) => void | Promise<void>;
   /** Fallback non-transactional disclosure marker (used only when atomicIntakeTransaction is false). */
   onMarkDisclosed?: (input: {
     environment: "local" | "staging";
@@ -249,6 +263,10 @@ function resolveTelegramLocale(languageCode: unknown): TelegramLocale {
 function isStopCommand(text: string): boolean {
   const normalized = text.trim().toLowerCase();
   return normalized === "stop" || normalized === "/stop";
+}
+
+export function isStartCommand(text: string): boolean {
+  return text.trim().toLowerCase().startsWith("/start");
 }
 
 export function verifyTelegramSecretHeader(headerValue: string | undefined, expectedSecret: string): boolean {
@@ -413,6 +431,7 @@ export function createTelegramIngress(
     type LockedOutcome =
       | { kind: "done"; response: TelegramIngressResponse }
       | { kind: "replay"; receipt: DurableReceipt; retryDisclosure: boolean; disclosureLocale: TelegramLocale; disclosureKey: string }
+      | { kind: "start"; disclosureLocale: TelegramLocale; disclosureKey: string }
       | { kind: "opted_out"; sendConfirmation: boolean }
       | {
           kind: "committed";
@@ -495,6 +514,63 @@ export function createTelegramIngress(
           console.warn(`[telegram] inbound rate limit exceeded worker_ref=${workerRef} cooldown_sec=300`);
         }
         return { kind: "done", response: { status: 200, outcome: "rate_limited" } };
+      }
+
+      // 6. /start (exact or /start + anything after it): NEVER creates a case — first contact or not.
+      //    First /start records disclosure durably and delivers it once; repeat /start sends nothing.
+      if (isStartCommand(text)) {
+        if (routeState?.disclosureDeliveredAt) {
+          return {
+            kind: "done",
+            response: { status: 200, outcome: "start_ignored", disclosure_sent: false },
+          };
+        }
+        try {
+          if (!routeState?.disclosedAt) {
+            if (deps.onRecordStartContact) {
+              await deps.onRecordStartContact({
+                environment: resolved.environment,
+                inboxId: resolved.inboxId,
+                workerRef,
+                conversationId,
+                telegramChatId: rawChatId,
+                telegramUserId: rawUserId,
+                language: locale,
+                noticeKey: disclosureKey,
+                at: receivedAt,
+              });
+            } else {
+              if (deps.onTelegramRoute) {
+                await deps.onTelegramRoute({
+                  environment: resolved.environment,
+                  inboxId: resolved.inboxId,
+                  workerRef,
+                  conversationId,
+                  telegramChatId: rawChatId,
+                  telegramUserId: rawUserId,
+                });
+              }
+              if (deps.onMarkDisclosed) {
+                await deps.onMarkDisclosed({
+                  environment: resolved.environment,
+                  inboxId: resolved.inboxId,
+                  workerRef,
+                  conversationId,
+                  language: locale,
+                  noticeKey: disclosureKey,
+                  at: receivedAt,
+                });
+              }
+            }
+          }
+          return {
+            kind: "start",
+            disclosureLocale: routeState?.disclosureLocale ?? locale,
+            disclosureKey: routeState?.disclosureNoticeKey ?? disclosureKey,
+          };
+        } catch {
+          return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+        }
       }
 
       const providerMessageId = deriveTelegramProviderMessageId(rawChatId, messageId, resolved.workerRefSalt);
@@ -628,6 +704,21 @@ export function createTelegramIngress(
         }
       }
       return { status: 200, outcome: locked.sendConfirmation ? "opted_out" : "ignored_opted_out" };
+    }
+
+    if (locked.kind === "start") {
+      const res = await claimAndDeliverDisclosure({
+        workerRef,
+        conversationId,
+        locale: locked.disclosureLocale,
+        noticeKey: locked.disclosureKey,
+        at: receivedAt,
+      });
+      return {
+        status: 200,
+        outcome: res.sent ? "start_disclosed" : "start_ignored",
+        disclosure_sent: res.sent,
+      };
     }
 
     if (locked.kind === "replay") {
