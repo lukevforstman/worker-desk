@@ -253,19 +253,27 @@
     render();
   }
 
+  function channelOf(item) {
+    if (item && (item.channel === "Telegram" || item.channel === "WhatsApp")) return item.channel;
+    return String(item?.conversation_id || "").startsWith("conv_tg_") ? "Telegram" : "WhatsApp";
+  }
+
   function renderRowHtml(c) {
     const isLate = c.due_at && Date.parse(c.due_at) < Date.now() && c.state !== "resolved";
     const dueText = c.due_at ? new Date(c.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const channel = channelOf(c);
     const winClass = c.window_status === "closed" ? "p-closed" : c.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
+    const winLabel = channel === "Telegram" ? "No 24h limit" : formatWindowBadge(c.window_status, c.window_remaining_minutes);
     return `
       <button type="button" role="listitem" class="dk-row" data-id="${esc(c.case_id)}" aria-current="${c.case_id === state.selectedId}">
         <span class="dk-r1">
           <span>
+            <span class="dk-pill p-ch-${channel.toLowerCase()}">${esc(channel)}</span>
             <span class="dk-pill p-${esc(c.priority)}">${esc(c.priority.toUpperCase())}</span>
             <span class="dk-pill">${esc(c.category)}</span>
             <b>${esc(c.worker_profile?.display_name || `Worker ${c.worker_ref.slice(0, 6)}`)}</b>
           </span>
-          <span class="dk-pill ${winClass}">${esc(formatWindowBadge(c.window_status, c.window_remaining_minutes))}</span>
+          <span class="dk-pill ${winClass}">${esc(winLabel)}</span>
         </span>
         <span class="dk-prev">${esc(c.summary || c.preview)}</span>
         ${c.next_action_text ? `<span class="dk-meta">Next (${esc(c.next_action_type)}): <b>${esc(c.next_action_text)}</b></span>` : ""}
@@ -502,7 +510,9 @@
     if (conv.automation_state === "human") actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
 
     const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
+    const channel = channelOf(k);
     const winCls = conv.window_status === "closed" ? "p-closed" : conv.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
+    const winLabel = channel === "Telegram" ? "No 24h limit" : formatWindowBadge(conv.window_status, conv.window_remaining_minutes);
 
     box.innerHTML = `
       <div class="dk-collision" id="dkCollision" ${activeViewers?.length ? "" : "hidden"}>
@@ -513,11 +523,14 @@
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <button type="button" class="btn dk-backbtn" data-act="back">← ${esc(L().back)}</button>
             <h2>${esc(wp.display_name)}</h2>
+            <span class="dk-pill p-ch-${channel.toLowerCase()}">${esc(channel)}</span>
             <span class="dk-pill p-${esc(triage.priority)}">${esc(triage.priority.toUpperCase())}</span>
             <span class="dk-pill">${esc(triage.category)} · ${esc(k.sup_id)}</span>
             <span class="dk-pill">${esc(k.queue)} · ${esc(k.state)} · v${k.version}</span>
             <span class="dk-pill p-${conv.automation_state}">${esc(conv.automation_state.toUpperCase())} v${conv.automation_version}</span>
-            <span class="dk-pill ${winCls}">${esc(formatWindowBadge(conv.window_status, conv.window_remaining_minutes))}</span>
+            <span class="dk-pill ${winCls}">${esc(winLabel)}</span>
+            ${conv.first_contact_disclosed_at ? `<span class="dk-pill p-open">Disclosure sent</span>` : ""}
+            ${wp.opt_in_status === "opted_out" ? `<span class="dk-pill p-urgent">OPTED OUT</span>` : ""}
             ${k.reopen_count ? `<span class="dk-pill">Reopened ${k.reopen_count}×</span>` : ""}
           </div>
           <div class="dk-cacts">${actions.join("")}</div>
@@ -597,6 +610,7 @@
               <dt>Pickup</dt><dd>${esc(wp.pickup_code || "—")}</dd>
               <dt>Housing</dt><dd>${esc(wp.housing_code || "—")}</dd>
               <dt>Opt-in</dt><dd>${esc(wp.opt_in_status)}</dd>
+              <dt>Disclosure</dt><dd>${conv.first_contact_disclosed_at ? "Disclosure sent" : "Pending"}</dd>
             </dl>
           </section>
 

@@ -186,7 +186,22 @@ export interface PersistenceDatabase {
     conversation_id: string;
     telegram_chat_id: string;
     telegram_user_id: string;
+    disclosed_at: Date | string | null;
+    opted_out_at: Date | string | null;
     updated_at: Date | string;
+  };
+  desk_telegram_updates: {
+    environment: Environment;
+    inbox_id: string;
+    update_id: number | string;
+    dedupe_key: string;
+    worker_ref: string;
+    conversation_id: string;
+    event_id: string;
+    action_id: string;
+    effect_kind: string;
+    effect_id: string;
+    received_at: Date | string;
   };
 }
 

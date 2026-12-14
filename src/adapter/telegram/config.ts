@@ -1,4 +1,5 @@
-// Telegram DEMO transport configuration (DEMO ONLY — NOT production).
+// Telegram LIVE (test period) channel configuration.
+// LIVE — test period: feeds the same Staff Desk alongside WhatsApp (open to anyone with the @handle).
 // Validated strictly at startup with zero silent defaults for required secrets.
 // Never logs or returns secret values in error messages.
 import type { Environment } from "../../core/persistence/database.ts";

@@ -1,7 +1,8 @@
-// Telegram DEMO transport minimal HTTP webhook server (DEMO ONLY — NOT production).
+// Telegram LIVE (test period) minimal HTTP webhook server.
 // Same shape as src/integration/http-webhook.ts:
-//   - GET /health -> 200 { ok: true, adapter: "telegram_demo_only" }
+//   - GET /health -> 200 { ok: true, adapter: "telegram_live_test_period" }
 //   - POST /webhooks/telegram -> constant-time X-Telegram-Bot-Api-Secret-Token check, 1 MiB body cap
+//   - Rejects repeated X-Telegram-Bot-Api-Secret-Token headers with HTTP 401.
 //   - Never logs bot tokens, webhook secrets, raw Telegram chat/user IDs, or message text.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { TelegramIngressResponse, TelegramWebhookRequest } from "./telegram-ingress.ts";
@@ -59,7 +60,7 @@ export function createTelegramWebhookHttpServer(options: TelegramWebhookHttpServ
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
       if (req.method === "GET" && url.pathname === "/health") {
-        sendJson(res, 200, { ok: true, adapter: "telegram_demo_only" });
+        sendJson(res, 200, { ok: true, adapter: "telegram_live_test_period" });
         return;
       }
 
@@ -82,6 +83,7 @@ export function createTelegramWebhookHttpServer(options: TelegramWebhookHttpServ
 
         sendJson(res, result.status, {
           outcome: result.outcome,
+          ...(result.disclosure_sent !== undefined ? { disclosure_sent: result.disclosure_sent } : {}),
           ...(result.receipt
             ? {
                 event_id: result.receipt.event_id,

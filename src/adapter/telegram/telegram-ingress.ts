@@ -1,15 +1,33 @@
-// Telegram DEMO transport webhook ingress adapter (DEMO ONLY — NOT production).
-// Verifies X-Telegram-Bot-Api-Secret-Token in constant time, accepts ONLY 1:1 private text messages
-// (ignoring groups, channels, bots, and non-text media/stickers/voice with zero DB writes),
-// derives irreversible keyed-HMAC opaque worker_ref / conversation_id / provider_message_id so raw
-// Telegram chat/user IDs NEVER enter core tables, normalizes to canonical InboundEvent, and waits
-// for a committed PostgreSQL DurableReceipt before returning HTTP 200. Replays return exact original IDs.
+// Telegram LIVE (test period) webhook ingress adapter.
+// Access model: open to any user who has the bot @handle — zero user gating in code.
+// Enforces:
+//   - Constant-time X-Telegram-Bot-Api-Secret-Token verification
+//   - Private 1:1 text messages only (groups, supergroups, channels, bots, non-text ignored with 0 writes)
+//   - Opaque keyed-HMAC worker_ref / conversation_id / provider_message_id (raw IDs stay ONLY in desk_telegram_routes)
+//   - Telegram update_id deduplication (same update_id twice -> one case, zero duplicates)
+//   - Per-user inbound rate limit: max 10 messages/minute; over limit -> ignore for 5 minutes (opaque-only log)
+//   - First-contact disclosure (exact canonical EN/NL constant) sent once on first message & recorded on worker_ref
+//   - STOP / /stop opt-out confirmation sent once, recorded on worker_ref, subsequent messages ignored
+//   - Waits for committed PostgreSQL DurableReceipt before returning HTTP 200.
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { InboundSinkInput } from "../meta/ingress.ts";
 import type { InboundEvent, Transcript } from "../meta/normalize.ts";
 import { isValidReceipt, type DurableReceipt } from "../meta/receipt.ts";
 import { validateTelegramConfig, type TelegramAdapterConfig } from "./config.ts";
-import type { TelegramRouteRecord } from "./telegram-store.ts";
+import type { TelegramRouteRecord, TelegramRouteState } from "./telegram-store.ts";
+
+// Single canonical disclosure & opt-out copy constants (do not duplicate across files).
+export const TELEGRAM_DISCLOSURE_TEXT = {
+  en: "Hello, this is Flextalent4U Worker Help — a test channel. Your messages go to our staff team, who will reply here. We only use your messages to help with your question. You can stop any time by sending STOP.",
+  nl: "Hallo, dit is Flextalent4U Worker Help — een testkanaal. Je berichten gaan naar ons team, dat hier antwoordt. We gebruiken je berichten alleen om je vraag te beantwoorden. Stoppen kan altijd met STOP.",
+} as const;
+
+export const TELEGRAM_OPTOUT_TEXT = {
+  en: "You will no longer receive messages. To rejoin, ask Flextalent4U for the bot again.",
+  nl: "Je ontvangt geen berichten meer. Om opnieuw mee te doen, vraag Flextalent4U opnieuw om de bot.",
+} as const;
+
+export type TelegramLocale = keyof typeof TELEGRAM_DISCLOSURE_TEXT;
 
 export interface TelegramWebhookRequest {
   rawBody: Buffer;
@@ -21,6 +39,9 @@ export interface TelegramIngressResponse {
   outcome:
     | "committed"
     | "replay"
+    | "opted_out"
+    | "ignored_opted_out"
+    | "rate_limited"
     | "ignored_update"
     | "ignored_non_private_chat"
     | "ignored_bot"
@@ -30,18 +51,100 @@ export interface TelegramIngressResponse {
     | "invalid_payload"
     | "persistence_failed";
   receipt?: DurableReceipt;
+  disclosure_sent?: boolean;
+}
+
+export class TelegramInboundRateLimiter {
+  private readonly maxPerMinute: number;
+  private readonly cooldownMs: number;
+  private readonly now: () => Date;
+  private readonly state = new Map<string, { timestamps: number[]; blockedUntilMs: number }>();
+
+  constructor(options: { maxPerMinute?: number; cooldownMs?: number; now?: () => Date } = {}) {
+    this.maxPerMinute = options.maxPerMinute ?? 10;
+    this.cooldownMs = options.cooldownMs ?? 5 * 60_000;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  checkAndRecord(workerRef: string): boolean {
+    const nowMs = this.now().getTime();
+    const entry = this.state.get(workerRef) ?? { timestamps: [], blockedUntilMs: 0 };
+    if (nowMs < entry.blockedUntilMs) {
+      return false;
+    }
+    const cutoff = nowMs - 60_000;
+    entry.timestamps = entry.timestamps.filter((ts) => ts > cutoff);
+    if (entry.timestamps.length >= this.maxPerMinute) {
+      entry.blockedUntilMs = nowMs + this.cooldownMs;
+      entry.timestamps = [];
+      this.state.set(workerRef, entry);
+      return false;
+    }
+    entry.timestamps.push(nowMs);
+    this.state.set(workerRef, entry);
+    return true;
+  }
 }
 
 export interface TelegramIngressDeps {
   inboundSink: (input: InboundSinkInput) => Promise<DurableReceipt | null>;
   /** Protected route callback storing raw telegram_chat_id / telegram_user_id ONLY in desk_telegram_routes. */
   onTelegramRoute?: (route: TelegramRouteRecord) => void | Promise<void>;
+  /** Protected state lookup for first-contact disclosure and opt-out flags against opaque worker_ref. */
+  getRouteState?: (lookup: {
+    environment: "local" | "staging";
+    inboxId: string;
+    workerRef: string;
+  }) => Promise<TelegramRouteState | null>;
+  /** Marks first-contact disclosure sent against opaque worker_ref & conversation. */
+  onMarkDisclosed?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    workerRef: string;
+    conversationId: string;
+    language: TelegramLocale;
+    at: string;
+  }) => void | Promise<void>;
+  /** Marks opt-out against opaque worker_ref (visible to staff on cases). */
+  onMarkOptedOut?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    workerRef: string;
+    language: TelegramLocale;
+    at: string;
+  }) => void | Promise<void>;
+  /** Sends a direct Telegram bot message (used ONLY for first-contact disclosure and STOP opt-out confirmation). */
+  sendBotNotice?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    workerRef: string;
+    conversationId: string;
+    text: string;
+    idempotencyKey: string;
+  }) => Promise<void>;
+  /** Persistent update_id dedup lookup. */
+  getUpdateReceipt?: (lookup: {
+    environment: "local" | "staging";
+    inboxId: string;
+    updateId: number;
+  }) => Promise<DurableReceipt | null>;
+  /** Persistent update_id dedup write. */
+  recordUpdateReceipt?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    updateId: number;
+    receipt: DurableReceipt;
+    at: string;
+  }) => Promise<void>;
   /** Optional callback to store protected transcript (text_ref) for Staff Desk viewing. */
   onTranscript?: (input: {
     event: InboundEvent;
     transcript: Transcript;
     receipt: DurableReceipt;
   }) => void | Promise<void>;
+  /** Optional opaque-only warning logger (never logs raw chat/user IDs, tokens, or message text). */
+  onRateLimited?: (info: { workerRef: string; cooldownSeconds: number }) => void;
+  rateLimiter?: TelegramInboundRateLimiter;
   newEventId?: () => string;
   now?: () => Date;
 }
@@ -75,6 +178,18 @@ function constantTimeEquals(a: string, b: string): boolean {
 
 function isPositiveSafeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function resolveTelegramLocale(languageCode: unknown): TelegramLocale {
+  if (typeof languageCode === "string" && languageCode.trim().toLowerCase().startsWith("nl")) {
+    return "nl";
+  }
+  return "en";
+}
+
+function isStopCommand(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  return normalized === "stop" || normalized === "/stop";
 }
 
 export function verifyTelegramSecretHeader(headerValue: string | undefined, expectedSecret: string): boolean {
@@ -112,23 +227,21 @@ export function createTelegramIngress(
   const resolved = validateTelegramConfig(config);
   const newEventId = deps.newEventId ?? randomUUID;
   const now = deps.now ?? (() => new Date());
+  const rateLimiter = deps.rateLimiter ?? new TelegramInboundRateLimiter({ now });
+  const inFlightUpdates = new Map<number, Promise<TelegramIngressResponse>>();
+  const seenMemoryUpdates = new Map<number, DurableReceipt>();
 
-  return async function handleTelegramWebhook(request: TelegramWebhookRequest): Promise<TelegramIngressResponse> {
-    if (!verifyTelegramSecretHeader(request.secretTokenHeader, resolved.webhookSecret)) {
-      return { status: 401, outcome: "invalid_secret" };
+  async function processParsedUpdate(parsed: Record<string, unknown>, updateId: number): Promise<TelegramIngressResponse> {
+    // 1. Inbound update_id dedup (both PostgreSQL-backed and in-process fallback).
+    const persistedDup = deps.getUpdateReceipt
+      ? await deps.getUpdateReceipt({ environment: resolved.environment, inboxId: resolved.inboxId, updateId })
+      : null;
+    const dupReceipt = persistedDup ?? seenMemoryUpdates.get(updateId) ?? null;
+    if (dupReceipt) {
+      return { status: 200, outcome: "replay", receipt: { ...dupReceipt, status: "replay" } };
     }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(request.rawBody.toString("utf8"));
-    } catch {
-      return { status: 400, outcome: "invalid_payload" };
-    }
-    if (!isPlainRecord(parsed) || !isPositiveSafeInt(parsed.update_id)) {
-      return { status: 400, outcome: "invalid_payload" };
-    }
-
-    // Ignore non-message updates (edited_message, channel_post, callback_query, my_chat_member, etc.) with 0 writes.
+    // Ignore non-message updates (edited_message, channel_post, callback_query, etc.) with 0 writes.
     if (!("message" in parsed) || parsed.message === undefined) {
       return { status: 200, outcome: "ignored_update" };
     }
@@ -172,10 +285,69 @@ export function createTelegramIngress(
     const rawUserId = String(msg.from.id);
     const workerRef = deriveTelegramWorkerRef(rawUserId, resolved.workerRefSalt);
     const conversationId = deriveTelegramConversationId(resolved.environment, resolved.inboxId, workerRef);
+    const locale = resolveTelegramLocale(msg.from.language_code);
+    const receivedAt = now().toISOString();
+
+    // 2. Check existing disclosure / opt-out state against opaque worker_ref (open access).
+    const routeState = deps.getRouteState
+      ? await deps.getRouteState({ environment: resolved.environment, inboxId: resolved.inboxId, workerRef })
+      : null;
+
+    if (routeState?.optedOutAt) {
+      return { status: 200, outcome: "ignored_opted_out" };
+    }
+
+    // 3. Per-user inbound rate limit: max 10 messages/min; over limit -> ignore for 5 minutes (opaque-only log).
+    if (!rateLimiter.checkAndRecord(workerRef)) {
+      if (deps.onRateLimited) {
+        deps.onRateLimited({ workerRef, cooldownSeconds: 300 });
+      } else {
+        console.warn(`[telegram] inbound rate limit exceeded worker_ref=${workerRef} cooldown_sec=300`);
+      }
+      return { status: 200, outcome: "rate_limited" };
+    }
+
+    // 4. STOP / /stop opt-out handling: reply once, record opt-out against opaque worker_ref, create NO case.
+    if (isStopCommand(text)) {
+      try {
+        if (deps.onTelegramRoute) {
+          await deps.onTelegramRoute({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            telegramChatId: rawChatId,
+            telegramUserId: rawUserId,
+          });
+        }
+        if (deps.onMarkOptedOut) {
+          await deps.onMarkOptedOut({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            language: locale,
+            at: receivedAt,
+          });
+        }
+        if (deps.sendBotNotice) {
+          await deps.sendBotNotice({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            text: TELEGRAM_OPTOUT_TEXT[locale],
+            idempotencyKey: `tg:optout:${resolved.environment}:${resolved.inboxId}:${workerRef}`,
+          });
+        }
+        return { status: 200, outcome: "opted_out" };
+      } catch {
+        return { status: 503, outcome: "persistence_failed" };
+      }
+    }
+
     const providerMessageId = deriveTelegramProviderMessageId(rawChatId, msg.message_id, resolved.workerRefSalt);
     const dedupeKey = `${resolved.environment}:${resolved.phoneNumberId}:${providerMessageId}`;
     const eventId = newEventId();
-    const receivedAt = now().toISOString();
     const occurredAt = isPositiveSafeInt(msg.date) ? new Date(msg.date * 1000).toISOString() : receivedAt;
     const textRef = `text_ref:${eventId}`;
 
@@ -194,7 +366,7 @@ export function createTelegramIngress(
       message_type: "text",
       attachment_present: false,
       text_ref: textRef,
-      locale_hint: null,
+      locale_hint: locale,
       provider_timestamp: occurredAt,
       received_at: receivedAt,
     };
@@ -224,17 +396,91 @@ export function createTelegramIngress(
           telegramUserId: rawUserId,
         });
       }
+
+      // 5. First-contact disclosure: send as bot's FIRST reply and record against opaque worker_ref.
+      let disclosureSent = false;
+      const isFirstContact = !routeState?.disclosedAt && receipt.status !== "replay";
+      if (isFirstContact) {
+        if (deps.sendBotNotice) {
+          await deps.sendBotNotice({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            text: TELEGRAM_DISCLOSURE_TEXT[locale],
+            idempotencyKey: `tg:disclosure:${resolved.environment}:${resolved.inboxId}:${workerRef}`,
+          });
+        }
+        if (deps.onMarkDisclosed) {
+          await deps.onMarkDisclosed({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            language: locale,
+            at: receivedAt,
+          });
+        }
+        disclosureSent = true;
+      }
+
       if (deps.onTranscript) {
         await deps.onTranscript({ event, transcript, receipt });
+      }
+
+      seenMemoryUpdates.set(updateId, receipt);
+      if (deps.recordUpdateReceipt) {
+        await deps.recordUpdateReceipt({
+          environment: resolved.environment,
+          inboxId: resolved.inboxId,
+          updateId,
+          receipt,
+          at: receivedAt,
+        });
       }
 
       return {
         status: 200,
         outcome: receipt.status === "replay" ? "replay" : "committed",
         receipt,
+        disclosure_sent: disclosureSent,
       };
     } catch {
       return { status: 503, outcome: "persistence_failed" };
+    }
+  }
+
+  return async function handleTelegramWebhook(request: TelegramWebhookRequest): Promise<TelegramIngressResponse> {
+    if (!verifyTelegramSecretHeader(request.secretTokenHeader, resolved.webhookSecret)) {
+      return { status: 401, outcome: "invalid_secret" };
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(request.rawBody.toString("utf8"));
+    } catch {
+      return { status: 400, outcome: "invalid_payload" };
+    }
+    if (!isPlainRecord(parsed) || !isPositiveSafeInt(parsed.update_id)) {
+      return { status: 400, outcome: "invalid_payload" };
+    }
+
+    const updateId = parsed.update_id;
+    const inflight = inFlightUpdates.get(updateId);
+    if (inflight) {
+      const firstResult = await inflight;
+      if (firstResult.receipt) {
+        return { status: 200, outcome: "replay", receipt: { ...firstResult.receipt, status: "replay" } };
+      }
+      return firstResult;
+    }
+
+    const work = processParsedUpdate(parsed, updateId);
+    inFlightUpdates.set(updateId, work);
+    try {
+      return await work;
+    } finally {
+      inFlightUpdates.delete(updateId);
     }
   };
 }

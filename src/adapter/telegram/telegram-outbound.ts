@@ -1,4 +1,4 @@
-// Telegram DEMO transport outbound sender (DEMO ONLY — NOT production).
+// Telegram LIVE (test period) outbound sender.
 // Implements OutboundSender (POST https://api.telegram.org/bot<token>/sendMessage { chat_id, text }).
 // Maps strictly to the frozen outbox lifecycle: pending -> sending -> accepted | failed | unknown.
 //   - Valid Telegram 2xx { ok: true, result: { message_id: <positive int> } } -> accepted (real message_id).
@@ -6,6 +6,7 @@
 //   - Full-body timeout (headers AND body read past timeoutMs), transport error, or malformed 2xx body
 //     (invalid JSON, null, array, missing ok/message_id) -> throws redacted Error so core marks 'unknown'
 //     with provider_message_id: null and performs zero auto-resend.
+//   - Outbound rate limiter: max 1 message/sec per chat, max 20 messages/sec overall (queues & backs off, never bursts).
 //   - Never fabricates a provider_message_id. Never leaks botToken or raw chat_id in errors or logs.
 import type { Environment } from "../../core/persistence/database.ts";
 import type {
@@ -14,6 +15,57 @@ import type {
   OutboundSender,
 } from "../../integration/outbound-dispatch.ts";
 import { isValidPrivateTelegramId } from "./telegram-store.ts";
+
+export class TelegramOutboundRateLimiter {
+  private readonly perChatMinIntervalMs: number;
+  private readonly globalMaxPerSec: number;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly lastChatSendMs = new Map<string, number>();
+  private globalSendTimes: number[] = [];
+  private tail: Promise<void> = Promise.resolve();
+
+  constructor(options: {
+    perChatMinIntervalMs?: number;
+    globalMaxPerSec?: number;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}) {
+    this.perChatMinIntervalMs = options.perChatMinIntervalMs ?? 1_000;
+    this.globalMaxPerSec = options.globalMaxPerSec ?? 20;
+    this.now = options.now ?? (() => Date.now());
+    this.sleep = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  /**
+   * Acquires a paced send slot (<= 1/sec per chat, <= 20/sec overall), backing off cleanly instead of bursting.
+   */
+  acquireSlot(chatKey: string): Promise<void> {
+    const run = this.tail.then(async () => {
+      for (;;) {
+        const nowMs = this.now();
+        this.globalSendTimes = this.globalSendTimes.filter((t) => nowMs - t < 1_000);
+        const lastChat = this.lastChatSendMs.get(chatKey);
+        const chatWait = lastChat !== undefined ? Math.max(0, this.perChatMinIntervalMs - (nowMs - lastChat)) : 0;
+        const globalWait =
+          this.globalSendTimes.length >= this.globalMaxPerSec
+            ? Math.max(1, 1_000 - (nowMs - this.globalSendTimes[0]!))
+            : 0;
+        const waitMs = Math.max(chatWait, globalWait);
+        if (waitMs > 0) {
+          await this.sleep(waitMs);
+          continue;
+        }
+        const stamp = this.now();
+        this.lastChatSendMs.set(chatKey, stamp);
+        this.globalSendTimes.push(stamp);
+        return;
+      }
+    });
+    this.tail = run.catch(() => {});
+    return run;
+  }
+}
 
 export interface TelegramOutboundConfig {
   botToken: string;
@@ -28,6 +80,7 @@ export interface TelegramOutboundConfig {
     workerRef: string;
     conversationId: string;
   }) => string | undefined | Promise<string | undefined>;
+  rateLimiter?: TelegramOutboundRateLimiter;
   fetchImpl?: typeof fetch;
 }
 
@@ -58,6 +111,7 @@ export function createTelegramOutboundSender(config: TelegramOutboundConfig): Ou
     throw new Error("Telegram timeoutMs must be a positive finite number");
   }
   const fetchFn = config.fetchImpl ?? fetch;
+  const rateLimiter = config.rateLimiter ?? new TelegramOutboundRateLimiter();
   const endpointUrl = `${apiBaseUrl}/bot${config.botToken}/sendMessage`;
 
   return async function sendViaTelegram(req: OutboundSendRequest): Promise<OutboundSendResult> {
@@ -76,6 +130,9 @@ export function createTelegramOutboundSender(config: TelegramOutboundConfig): Ou
     if (!bodyText) {
       return { ok: false, error_code: 400 };
     }
+
+    // Outbound pacing: max 1 msg/sec per chat, max 20 msg/sec overall (keyed by opaque conversation_id).
+    await rateLimiter.acquireSlot(req.conversation_id);
 
     const controller = new AbortController();
     let timedOut = false;

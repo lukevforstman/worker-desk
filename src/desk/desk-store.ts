@@ -66,6 +66,13 @@ import {
   type WorkerProfileRow,
 } from "./triage-store.ts";
 
+export type CaseChannel = "Telegram" | "WhatsApp";
+
+/** Derives channel label strictly from conversation_id prefix (NO schema change). */
+export function deriveCaseChannel(conversationId: string): CaseChannel {
+  return conversationId.startsWith("conv_tg_") ? "Telegram" : "WhatsApp";
+}
+
 export const FROZEN_OUTCOME_CODES: readonly OutcomeCode[] = [
   "answered",
   "action_completed",
@@ -360,7 +367,7 @@ export async function createStaffReply(
       }
     }
 
-    // D6 (A10): Enforce WhatsApp 24-hour reply window server-side (Telegram demo has NO 24h window).
+    // D6 (A10): Enforce WhatsApp 24-hour reply window server-side (Telegram live channel has NO 24h window).
     const checkNow = input.now ?? new Date(input.at);
     const isTelegramConv = kase.conversation_id.startsWith("conv_tg_");
     if (!isTelegramConv && !isWithin24hReplyWindow(conv.last_inbound_at, checkNow)) {
@@ -989,6 +996,7 @@ export async function loadScopedDeskState(
     return {
       case_id: c.case_id,
       conversation_id: c.conversation_id,
+      channel: deriveCaseChannel(c.conversation_id),
       worker_ref: c.worker_ref,
       sup_id: c.sup_id,
       queue: c.queue,
@@ -1307,6 +1315,7 @@ export async function loadScopedCaseDetail(
     case: {
       case_id: kase.case_id,
       conversation_id: kase.conversation_id,
+      channel: deriveCaseChannel(kase.conversation_id),
       worker_ref: kase.worker_ref,
       sup_id: kase.sup_id,
       queue: kase.queue,
@@ -1322,6 +1331,7 @@ export async function loadScopedCaseDetail(
     },
     conversation: {
       conversation_id: conv.conversation_id,
+      channel: deriveCaseChannel(conv.conversation_id),
       automation_state: conv.automation_state,
       automation_version: conv.automation_version,
       first_contact_disclosed_at: conv.first_contact_disclosed_at,

@@ -5,6 +5,7 @@
 //         Graph API text + approved utility template outbound senders).
 // - waha: Demo-only WAHA prototype bridge (preserved intact until Meta cutover).
 // Zero secrets, tokens, or raw phone numbers are ever logged.
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { resolve } from "node:path";
@@ -25,12 +26,20 @@ import {
 } from "./adapter/meta/meta-store.ts";
 import { verifySignature } from "./adapter/meta/signature.ts";
 import { loadTelegramConfigFromEnv, parseTelegramEnabled } from "./adapter/telegram/config.ts";
-import { createTelegramIngress } from "./adapter/telegram/telegram-ingress.ts";
-import { createTelegramOutboundSender } from "./adapter/telegram/telegram-outbound.ts";
+import { createTelegramIngress, type TelegramInboundRateLimiter } from "./adapter/telegram/telegram-ingress.ts";
+import {
+  createTelegramOutboundSender,
+  type TelegramOutboundRateLimiter,
+} from "./adapter/telegram/telegram-outbound.ts";
 import { createTelegramWebhookHttpServer } from "./adapter/telegram/telegram-server.ts";
 import {
   ensureTelegramRoutesTable,
   getTelegramChatId,
+  getTelegramRouteState,
+  getTelegramUpdateReceipt,
+  markTelegramDisclosed,
+  markTelegramOptedOut,
+  recordTelegramUpdateReceipt,
   saveTelegramRoute,
 } from "./adapter/telegram/telegram-store.ts";
 import { createWahaIngress } from "./adapter/waha/waha-ingress.ts";
@@ -93,11 +102,11 @@ export interface MetaRuntimeOptions {
   staticDir?: string;
   now?: () => Date;
   fetchImpl?: typeof fetch;
-  /** Optional Telegram DEMO outbound sender routed for conv_tg_* conversations when TELEGRAM_ENABLED=true. */
+  /** Optional Telegram LIVE (test period) outbound sender routed for conv_tg_* conversations when TELEGRAM_ENABLED=true. */
   telegramSender?: OutboundSender;
 }
 
-export interface TelegramDemoRuntimeOptions {
+export interface TelegramLiveRuntimeOptions {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
   environment: Environment;
@@ -112,12 +121,16 @@ export interface TelegramDemoRuntimeOptions {
   webhookPath?: string;
   now?: () => Date;
   fetchImpl?: typeof fetch;
+  inboundRateLimiter?: TelegramInboundRateLimiter;
+  outboundRateLimiter?: TelegramOutboundRateLimiter;
+  onRateLimited?: (info: { workerRef: string; cooldownSeconds: number }) => void;
 }
 
 /**
- * Builds the Telegram DEMO webhook server + OutboundSender (DEMO ONLY — swaps out for Meta Cloud API).
+ * Builds the Telegram LIVE (test period) webhook server + OutboundSender.
+ * Both Telegram and WhatsApp feed the same Staff Desk; zero allowlist in code.
  */
-export function buildTelegramDemoComponents(options: TelegramDemoRuntimeOptions): {
+export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions): {
   telegramServer: Server;
   telegramSender: OutboundSender;
 } {
@@ -126,6 +139,7 @@ export function buildTelegramDemoComponents(options: TelegramDemoRuntimeOptions)
     botToken: options.botToken,
     apiBaseUrl: options.apiBaseUrl,
     timeoutMs: options.timeoutMs,
+    rateLimiter: options.outboundRateLimiter,
     fetchImpl: options.fetchImpl,
     resolveChatId: (lookup) => getTelegramChatId(options.db, lookup),
   });
@@ -156,8 +170,27 @@ export function buildTelegramDemoComponents(options: TelegramDemoRuntimeOptions)
     {
       inboundSink,
       now,
+      rateLimiter: options.inboundRateLimiter,
+      onRateLimited: options.onRateLimited,
       onTelegramRoute: async (route) => {
         await saveTelegramRoute(options.db, route);
+      },
+      getRouteState: (lookup) => getTelegramRouteState(options.db, lookup),
+      onMarkDisclosed: (input) => markTelegramDisclosed(options.db, input),
+      onMarkOptedOut: (input) => markTelegramOptedOut(options.db, input),
+      getUpdateReceipt: (lookup) => getTelegramUpdateReceipt(options.db, lookup),
+      recordUpdateReceipt: (input) => recordTelegramUpdateReceipt(options.db, input),
+      sendBotNotice: async (notice) => {
+        await telegramSender({
+          reply_id: randomUUID(),
+          idempotency_key: notice.idempotencyKey,
+          conversation_id: notice.conversationId,
+          environment: notice.environment,
+          inbox_id: notice.inboxId,
+          worker_ref: notice.workerRef,
+          kind: "acknowledgment",
+          text: notice.text,
+        });
       },
       onTranscript: async ({ event, transcript }) => {
         if (event.text_ref) {
@@ -356,7 +389,7 @@ async function main(): Promise<void> {
       });
       telegramPort = tgCfg.webhookPort;
       telegramPath = tgCfg.webhookPath;
-      const tgBuilt = buildTelegramDemoComponents({
+      const tgBuilt = buildTelegramLiveComponents({
         db,
         cards,
         environment,
@@ -394,14 +427,14 @@ async function main(): Promise<void> {
     });
 
     deskServer.listen(deskPort, "0.0.0.0", () => {
-      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_demo=${telegramEnabled})`);
+      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_live=${telegramEnabled})`);
     });
     webhookServer.listen(webhookPort, "0.0.0.0", () => {
       console.log(`[vps] Meta Cloud webhook listening on 0.0.0.0:${webhookPort} (env=${environment})`);
     });
     if (telegramServer) {
       telegramServer.listen(telegramPort, "0.0.0.0", () => {
-        console.log(`[vps] Telegram DEMO webhook listening on 0.0.0.0:${telegramPort}${telegramPath} (demo only)`);
+        console.log(`[vps] Telegram LIVE (test period) webhook listening on 0.0.0.0:${telegramPort}${telegramPath}`);
       });
     }
     return;
@@ -493,7 +526,7 @@ async function main(): Promise<void> {
     });
     telegramPort = tgCfg.webhookPort;
     telegramPath = tgCfg.webhookPath;
-    const tgBuilt = buildTelegramDemoComponents({
+    const tgBuilt = buildTelegramLiveComponents({
       db,
       cards,
       environment,
@@ -521,14 +554,14 @@ async function main(): Promise<void> {
   const wahaServer = createWahaWebhookHttpServer({ ingress });
 
   deskServer.listen(deskPort, "0.0.0.0", () => {
-    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_demo=${telegramEnabled})`);
+    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_live=${telegramEnabled})`);
   });
   wahaServer.listen(webhookPort, "0.0.0.0", () => {
     console.log(`[vps] WAHA webhook bridge listening on 0.0.0.0:${webhookPort}/webhooks/waha (demo only)`);
   });
   if (telegramServer) {
     telegramServer.listen(telegramPort, "0.0.0.0", () => {
-      console.log(`[vps] Telegram DEMO webhook listening on 0.0.0.0:${telegramPort}${telegramPath} (demo only)`);
+      console.log(`[vps] Telegram LIVE (test period) webhook listening on 0.0.0.0:${telegramPort}${telegramPath}`);
     });
   }
 }

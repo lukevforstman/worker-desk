@@ -288,7 +288,7 @@ export async function dispatchPendingReplies(
             return null;
           }
           const lastInboundAt = convLock.rows[0]?.last_inbound_at ?? null;
-          // Telegram demo transport has NO 24-hour reply window (WhatsApp rule does not apply).
+          // Telegram LIVE channel (test period) has NO 24-hour reply window (WhatsApp rule does not apply).
           if (!candidate.conversation_id.startsWith("conv_tg_") && lastInboundAt && !isWithin24hReplyWindow(lastInboundAt, checkNow)) {
             return null;
           }
