@@ -119,17 +119,59 @@ const MIGRATION_TABLE_CHECKS: ReadonlyArray<{ id: string; tables: readonly strin
 ];
 
 const SHA_HEX_RE = /^[0-9a-f]{7,40}$/i;
-// Matches Telegram bot tokens both WITH and WITHOUT the "bot" prefix (e.g. bot123456:ABC... or 123456:ABC...).
-const TOKEN_REDACT_RE = /\b(?:bot)?\d{5,}:[A-Za-z0-9_-]{8,}\b/g;
+// Matches Telegram bot tokens WITH or WITHOUT the "bot" prefix and with literal ":" or
+// percent-encoded separator (%3a / %3A / double-encoded %253a / %253A).
+const TOKEN_REDACT_RE = /\b(?:bot)?\d{5,}(?::|%3a|%253a)(?:[A-Za-z0-9_-]|%[0-9a-f]{2}){8,}\b/gi;
 
 function replaceLiteralAll(input: string, needle: string, replacement: string): string {
   if (!needle) return input;
   return input.split(needle).join(replacement);
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Replace an encodeURIComponent-produced needle while matching %XX hex digits case-insensitively
+// (so %3a and %3A both match without weakening case sensitivity of non-escape characters).
+function replacePercentEncodedAll(input: string, encodedNeedle: string, replacement: string): string {
+  if (!encodedNeedle) return input;
+  const parts = encodedNeedle.split(/(%[0-9A-Fa-f]{2})/g);
+  const pattern = parts
+    .map((part) => {
+      if (/^%[0-9A-Fa-f]{2}$/.test(part)) {
+        const h1 = part[1]!;
+        const h2 = part[2]!;
+        const c1 = /[a-f]/i.test(h1) ? `[${h1.toLowerCase()}${h1.toUpperCase()}]` : h1;
+        const c2 = /[a-f]/i.test(h2) ? `[${h2.toLowerCase()}${h2.toUpperCase()}]` : h2;
+        return `%${c1}${c2}`;
+      }
+      return escapeRegExp(part);
+    })
+    .join("");
+  return input.replace(new RegExp(pattern, "g"), replacement);
+}
+
+function safeDecodePercentRepeatedly(input: string): string {
+  let cur = input;
+  for (let i = 0; i < 3; i += 1) {
+    const next = cur.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
 /**
- * Redacts every known secret token (exact literal, bot-prefixed, and URL-encoded forms)
- * plus any remaining token-shaped strings (with or without "bot" prefix).
+ * Redacts every known secret token (exact literal, bot-prefixed, single/double percent-encoded
+ * in any hex case such as %3a or %3A, and arbitrary percent-encoded variants) plus any remaining
+ * token-shaped strings (with or without "bot" prefix, literal or percent-encoded separator).
  */
 export function scrubSecretTokens(raw: unknown, secrets: readonly string[] = []): string | null {
   if (typeof raw !== "string") return null;
@@ -141,11 +183,29 @@ export function scrubSecretTokens(raw: unknown, secrets: readonly string[] = [])
     cleaned = replaceLiteralAll(cleaned, trimmed, "[redacted]");
     const encoded = encodeURIComponent(trimmed);
     if (encoded !== trimmed) {
-      cleaned = replaceLiteralAll(cleaned, `bot${encoded}`, "[redacted]");
-      cleaned = replaceLiteralAll(cleaned, encoded, "[redacted]");
+      cleaned = replacePercentEncodedAll(cleaned, `bot${encoded}`, "[redacted]");
+      cleaned = replacePercentEncodedAll(cleaned, encoded, "[redacted]");
+      const doubleEncoded = encodeURIComponent(encoded);
+      if (doubleEncoded !== encoded) {
+        cleaned = replacePercentEncodedAll(cleaned, `bot${doubleEncoded}`, "[redacted]");
+        cleaned = replacePercentEncodedAll(cleaned, doubleEncoded, "[redacted]");
+      }
     }
   }
   cleaned = cleaned.replace(TOKEN_REDACT_RE, "[redacted]").trim();
+  // Safety net: if any remaining arbitrary percent-encoding still decodes to a known secret, redact completely.
+  const decodedCheck = safeDecodePercentRepeatedly(cleaned);
+  for (const secret of secrets) {
+    const trimmed = secret.trim();
+    if (trimmed && decodedCheck.includes(trimmed)) {
+      return "[redacted]";
+    }
+  }
+  if (TOKEN_REDACT_RE.test(decodedCheck)) {
+    TOKEN_REDACT_RE.lastIndex = 0;
+    return "[redacted]";
+  }
+  TOKEN_REDACT_RE.lastIndex = 0;
   return cleaned ? cleaned.slice(0, 240) : null;
 }
 

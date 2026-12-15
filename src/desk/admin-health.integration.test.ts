@@ -415,8 +415,11 @@ test("Codex Blocker 1 & 2 probes: bot token redacted everywhere (with/without bo
   assert.equal(sanitizePublicUrl("javascript:alert(1)"), null);
 
   const syntheticToken = "555123456:AA_SYNTH_TOKEN_XYZ_98765";
+  const syntheticTokenLowerPct = syntheticToken.replace(":", "%3a");
+  const syntheticTokenUpperPct = syntheticToken.replace(":", "%3A");
   const otherUnprefixedToken = "999888777:BB_OTHER_UNPREFIXED_TOK";
-  let mode: "prefixed" | "unprefixed" = "prefixed";
+  const otherLowerPct = otherUnprefixedToken.replace(":", "%3a");
+  let mode: "prefixed" | "unprefixed" | "pct_lower_prefixed" | "pct_lower_unprefixed" = "prefixed";
 
   // Real local mock Telegram Bot API HTTP server exercising real defaultProbeTelegramWebhook
   const mockTgApi: Server = createServer((_req, res) => {
@@ -431,15 +434,35 @@ test("Codex Blocker 1 & 2 probes: bot token redacted everywhere (with/without bo
               last_error_message: `Webhook failed at /bot${syntheticToken} (raw ${syntheticToken})`,
             },
           }
-        : {
-            ok: true,
-            result: {
-              url: `https://desk.example.invalid/webhooks/${syntheticToken}/tg`,
-              pending_update_count: 1,
-              last_error_date: 1765760100,
-              last_error_message: `Unprefixed token ${syntheticToken} and ${otherUnprefixedToken}`,
-            },
-          };
+        : mode === "unprefixed"
+          ? {
+              ok: true,
+              result: {
+                url: `https://desk.example.invalid/webhooks/${syntheticToken}/tg`,
+                pending_update_count: 1,
+                last_error_date: 1765760100,
+                last_error_message: `Unprefixed token ${syntheticToken} and ${otherUnprefixedToken}`,
+              },
+            }
+          : mode === "pct_lower_prefixed"
+            ? {
+                ok: true,
+                result: {
+                  url: `https://desk.example.invalid/webhooks/bot${syntheticTokenLowerPct}/tg`,
+                  pending_update_count: 1,
+                  last_error_date: 1765760200,
+                  last_error_message: `Lowercase pct error /bot${syntheticTokenLowerPct} and /bot${syntheticTokenUpperPct}`,
+                },
+              }
+            : {
+                ok: true,
+                result: {
+                  url: `https://desk.example.invalid/webhooks/${syntheticTokenLowerPct}/tg`,
+                  pending_update_count: 1,
+                  last_error_date: 1765760300,
+                  last_error_message: `Unprefixed lowercase pct ${syntheticTokenLowerPct} and ${otherLowerPct}`,
+                },
+              };
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
@@ -499,6 +522,36 @@ test("Codex Blocker 1 & 2 probes: bot token redacted everywhere (with/without bo
     };
     assert.equal(jsonB.telegram_webhook_info.url_path, "[redacted]");
     assert.ok(jsonB.telegram_webhook_info.last_error_message?.includes("[redacted]"));
+
+    // Case C (Round 2 blocker): lowercase %3a WITH bot prefix in webhook URL + error text
+    mode = "pct_lower_prefixed";
+    const resC = await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } });
+    assert.equal(resC.status, 200);
+    const rawC = await resC.text();
+    assert.equal(rawC.includes(syntheticToken), false, "Literal token must not appear");
+    assert.equal(rawC.includes(syntheticTokenLowerPct), false, "Lowercase %3a token with bot prefix must NEVER appear in JSON response");
+    assert.equal(rawC.includes(syntheticTokenUpperPct), false, "Uppercase %3A token must NEVER appear in JSON response");
+    assert.equal(rawC.includes("AA_SYNTH_TOKEN_XYZ_98765"), false, "Token secret tail must NEVER appear in JSON response");
+    const jsonC = JSON.parse(rawC) as {
+      telegram_webhook_info: { url_path: string | null; last_error_message: string | null };
+    };
+    assert.equal(jsonC.telegram_webhook_info.url_path, "[redacted]");
+    assert.ok(jsonC.telegram_webhook_info.last_error_message?.includes("[redacted]"));
+
+    // Case D (Round 2 blocker): lowercase %3a WITHOUT bot prefix in webhook URL + error text
+    mode = "pct_lower_unprefixed";
+    const resD = await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } });
+    assert.equal(resD.status, 200);
+    const rawD = await resD.text();
+    assert.equal(rawD.includes(syntheticTokenLowerPct), false, "Unprefixed lowercase %3a token must NEVER appear in JSON response");
+    assert.equal(rawD.includes(otherLowerPct), false, "Other unprefixed lowercase %3a token-shaped string must NEVER appear in JSON response");
+    assert.equal(rawD.includes("AA_SYNTH_TOKEN_XYZ_98765"), false, "Token secret tail must NEVER appear in JSON response");
+    assert.equal(rawD.includes("BB_OTHER_UNPREFIXED_TOK"), false, "Other token secret tail must NEVER appear in JSON response");
+    const jsonD = JSON.parse(rawD) as {
+      telegram_webhook_info: { url_path: string | null; last_error_message: string | null };
+    };
+    assert.equal(jsonD.telegram_webhook_info.url_path, "[redacted]");
+    assert.ok(jsonD.telegram_webhook_info.last_error_message?.includes("[redacted]"));
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
     await new Promise<void>((r) => mockTgApi.close(() => r()));
