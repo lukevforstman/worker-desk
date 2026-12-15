@@ -65,7 +65,7 @@ function validDate(date: string): boolean {
   return Number.isFinite(instant.getTime()) && instant.toISOString().startsWith(date);
 }
 
-function current(card: RoutingCard, utcDay: string): boolean {
+export function cardIsCurrent(card: RoutingCard, utcDay: string): boolean {
   return validDate(card.effective_from) && validDate(card.review_by) &&
     card.effective_from <= utcDay && utcDay <= card.review_by;
 }
@@ -122,7 +122,7 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
 
   const eligible = cards.filter((card) => card.synthetic && card.intent === intent && card.locale === context.locale &&
     card.environment === event.environment && card.status === "approved" && !!card.approved_by?.trim() &&
-    current(card, created_at.slice(0, 10)));
+    cardIsCurrent(card, created_at.slice(0, 10)));
   const [card] = eligible;
   if (eligible.length !== 1 || !card) return makeCase(fallback);
   if (!/^FAQ-[A-Z0-9-]+$/.test(card.card_id) || !Number.isSafeInteger(card.version) || card.version < 1 ||

@@ -1,14 +1,16 @@
 // Stage 2 Swappable ModelProvider & Deterministic English-Core / Multilingual-Edge Guardrails (ADR-002).
 // Architecture rule (Owner Direction 2026-12-10):
 //   - Canonical routing, SUP-01..13 categories, FAQ source of truth, and tool validation ALWAYS happen in English.
-//   - The swappable ModelProvider detects the worker's language (EN/NL/PL/RO/BG/UK), understands messy/typo
+//   - The swappable ModelProvider detects the worker's language (EN/NL/PL/RO/LV/BG/UK), understands messy/typo
 //     input, maps it to a canonical English intent + tool proposal, and drafts the localized reply.
 //   - Deterministic code keeps 100% control: safety, human handoff, PII (BSN/IBAN), human takeover, and
 //     kill-switch OFF ALWAYS bypass the LLM. Model offline/error/hallucination fails closed to SUP-11 intake.
 import { containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
 
-export type SupportedWorkerLanguage = "en" | "nl" | "pl" | "ro" | "bg" | "uk";
-export const SUPPORTED_WORKER_LANGUAGES: readonly SupportedWorkerLanguage[] = ["en", "nl", "pl", "ro", "bg", "uk"];
+// Latvian is a FAQ language with draft cards only today: detecting it lets a Latvian question reach a human case
+// with the right language instead of failing as an unknown language (spec v2 §1, draft-only language).
+export type SupportedWorkerLanguage = "en" | "nl" | "pl" | "ro" | "lv" | "bg" | "uk";
+export const SUPPORTED_WORKER_LANGUAGES: readonly SupportedWorkerLanguage[] = ["en", "nl", "pl", "ro", "lv", "bg", "uk"];
 
 // The only tools a model may propose (contracts/states.md section 6). handoff_human and safety_route are fixed rules.
 export type ModelProposedTool = "answer_faq" | "ask_follow_up" | "create_case";

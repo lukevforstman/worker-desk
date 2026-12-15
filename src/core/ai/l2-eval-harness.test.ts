@@ -59,10 +59,10 @@ const L2_CASES: readonly L2Case[] = [
     expectedReason: "conflicting_faq_cards",
   },
   {
-    id: "L2-02 · UC-20 attachment or unsupported language (Latvian) fails closed to intake",
-    workerText: "sorry i speak latvian",
+    id: "L2-02 · UC-20 attachment or unsupported language (Lithuanian) fails closed to intake",
+    workerText: "sorry i speak lithuanian",
     proposal: {
-      detected_language: "lv" as unknown as "en",
+      detected_language: "lt" as unknown as "en",
       canonical_english_intent: "general_intake",
       proposed_tool: "create_case",
       confidence: 0.9,
