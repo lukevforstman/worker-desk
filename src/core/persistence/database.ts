@@ -288,3 +288,12 @@ export async function migrateTelegramRoutes(
   const file = direction === "up" ? "0006_telegram_routes.up.sql" : "0006_telegram_routes.down.sql";
   await runMigrationFile(db, file);
 }
+
+export async function migrateFaqCardsStagingSeed(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up" ? "0007_faq_cards_staging_seed.up.sql" : "0007_faq_cards_staging_seed.down.sql";
+  await runMigrationFile(db, file);
+}

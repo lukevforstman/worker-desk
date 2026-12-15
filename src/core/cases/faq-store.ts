@@ -493,6 +493,18 @@ export async function listServableApprovedFaqs(
   return cards.filter((c) => c.status === "approved" && !c.conflict);
 }
 
+/**
+ * Loads current FAQ cards strictly scoped to the requested environment from PostgreSQL
+ * for inbound routing (never returns cards from another environment).
+ */
+export async function listRoutingFaqCards(
+  db: Kysely<PersistenceDatabase>,
+  environment: Environment,
+): Promise<FaqCardRecord[]> {
+  const { cards } = await listFaqCards(db, environment);
+  return cards;
+}
+
 export interface UpdateFaqCardInput {
   environment: Environment;
   card_id: string;

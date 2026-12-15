@@ -2,14 +2,16 @@
 // Connects to PostgreSQL via DATABASE_URL, ensures migrations 0001 + 0002 + desk + waha tables,
 // receives WAHA webhooks at POST /webhooks/waha (commit before HTTP 200), and dispatches pending
 // replies back via WAHA POST /api/sendText. Never logs tokens, secrets, or raw phone numbers.
-import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { sql } from "kysely";
+import { ensureFaqCardsTable, listRoutingFaqCards } from "../../core/cases/faq-store.ts";
 import {
+  migrateFaqCardsStagingSeed,
   migrateSlice1,
   migrateStage1Lifecycle,
   openPersistenceDatabase,
   type Environment,
 } from "../../core/persistence/database.ts";
-import type { RoutingCard } from "../../core/routing/route.ts";
 import { ensureDeskTables, storeProtectedTranscript } from "../../desk/desk-store.ts";
 import { dispatchPendingReplies } from "../../integration/outbound-dispatch.ts";
 import { createStage1InboundSink } from "../../integration/stage1-pipeline.ts";
@@ -22,10 +24,6 @@ import {
   saveWahaChatRoute,
   saveWahaProviderMessageId,
 } from "./waha-store.ts";
-
-const cards = JSON.parse(
-  readFileSync(new URL("../../../fixtures/faq-cards.json", import.meta.url), "utf8"),
-) as RoutingCard[];
 
 function requiredEnv(name: string): string {
   const val = process.env[name]?.trim();
@@ -51,10 +49,25 @@ async function main(): Promise<void> {
 
   const db = openPersistenceDatabase({ connectionString: databaseUrl });
 
-  await migrateSlice1(db, "up");
-  await migrateStage1Lifecycle(db, "up");
+  const slice1Check = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.persistence_inboxes') IS NOT NULL AS exists
+  `.execute(db);
+  if (!slice1Check.rows[0]?.exists) {
+    await migrateSlice1(db, "up");
+  }
+  const s2Check = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.persistence_cases') IS NOT NULL AS exists
+  `.execute(db);
+  if (!s2Check.rows[0]?.exists) {
+    await migrateStage1Lifecycle(db, "up");
+  }
   await ensureDeskTables(db);
+  await ensureFaqCardsTable(db);
+  await migrateFaqCardsStagingSeed(db, "up");
   await ensureWahaRoutesTable(db);
+
+  const loadCards = (env: Environment) => listRoutingFaqCards(db, env);
+  const cards = await loadCards(environment);
 
   await db
     .insertInto("persistence_inboxes")
@@ -79,6 +92,7 @@ async function main(): Promise<void> {
   const inboundSink = createStage1InboundSink({
     db,
     cards,
+    loadCards,
     resolveContext: () => ({
       locale: "en",
       automation: "auto",
@@ -121,4 +135,9 @@ async function main(): Promise<void> {
   });
 }
 
-void main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void main().catch((err) => {
+    console.error("[waha-bridge] fatal startup error:", err instanceof Error ? err.message : "unknown");
+    process.exit(1);
+  });
+}
