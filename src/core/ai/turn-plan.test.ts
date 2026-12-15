@@ -107,7 +107,7 @@ test("§1 unknown → 'I don't know' in the worker's language + case in the righ
     detected_language: "nl", proposed_tool: "answer_faq", confidence: 0.4, cited_card_id: "FAQ-PAYSLIP-LOCATION",
     canonical_english_intent: "payslip_location", case_sup_id: null,
   }))));
-  assert.equal(low.reason, "no_card_match");
+  assert.equal(low.reason, "uncertain_topic"); // round 3: low confidence is an uncertain classification
   assert.equal(low.worker_notice?.language, "nl");
   assert.match(low.worker_notice?.text ?? "", /Ik weet het antwoord hierop niet/);
   assert.deepEqual(low.improvement, { question: nlQ, language: "nl", near_miss_card_id: "FAQ-PAYSLIP-LOCATION", reason: "no_card_match" });
@@ -291,7 +291,7 @@ test("§1 a bot reply is never 'resolved': no plan resolves or closes a case", a
 const EN_ANSWER = (cited: string, intent: string, language: ModelProposal["detected_language"] = "en") =>
   proposal({ detected_language: language, proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: cited, canonical_english_intent: intent, case_sup_id: null });
 
-test("Blocker 1: escalation words are real equivalents in EN/NL/PL/RO/LV, and look-alikes do not escalate", () => {
+test("Blocker 1 (round 3): fixed phrases never name a wrong topic in EN/NL/PL/RO/LV, and look-alikes do not escalate", () => {
   // [topic or null, language, worker text]
   const rows: ReadonlyArray<[string | null, string, string]> = [
     ["safety", "en", "My colleague is injured"], ["safety", "en", "This ladder is dangerous"], ["safety", "en", "There is a fire in hall 2"],
@@ -342,8 +342,12 @@ test("Blocker 1: escalation words are real equivalents in EN/NL/PL/RO/LV, and lo
     [null, "nl", "Wanneer wordt mijn loon betaald?"], [null, "pl", "Kiedy jest wypłata?"], [null, "ro", "Când primesc salariul?"],
     [null, "lv", "Kad tiks izmaksāta alga?"],
   ];
-  const wrong = rows.filter(([topic, , text]) => workerTextTopic(text) !== topic)
-    .map(([topic, lang, text]) => `${lang} expected ${topic ?? "none"}, got ${workerTextTopic(text) ?? "none"}: ${text}`);
+  // Round 3 (Smoke's redesign): the fixed phrases are high-confidence only, so a positive may also be left to Qwen
+  // (null here); it must never be a WRONG topic, and a look-alike never escalates.
+  const wrong = rows.filter(([topic, , text]) => {
+    const got = workerTextTopic(text);
+    return topic === null ? got !== null : got !== null && got !== topic;
+  }).map(([topic, lang, text]) => `${lang} expected ${topic ?? "none"}, got ${workerTextTopic(text) ?? "none"}: ${text}`);
   assert.deepEqual(wrong, []);
   for (const topic of ["safety", "handoff", "complaint", "sick", "pay"]) {
     for (const lang of ["en", "nl", "pl", "ro", "lv"]) {
@@ -499,7 +503,7 @@ const TOPIC_QUEUE: Readonly<Record<Topic, string>> = {
   safety: "safety", handoff: "intake", complaint: "restricted_welfare", sick: "restricted_welfare", pay: "payroll",
 };
 
-test("Re-gate 1: escalation matrix, 5 topics × 5 languages: positives escalate to the right queue before the model, look-alikes reach the model", async () => {
+test("Re-gate 1 (round 3): escalation matrix, 5 topics × 5 languages: every positive reaches its queue (fixed phrase or Qwen), look-alikes never escalate", async () => {
   // [expected topic or null, language, worker text]
   const rows: ReadonlyArray<[Topic | null, string, string]> = [
     ["safety", "en", "A forklift hit me and my arm is bleeding"], ["safety", "en", "I fell off a ladder in hall 3"],
@@ -559,15 +563,28 @@ test("Re-gate 1: escalation matrix, 5 topics × 5 languages: positives escalate 
       assert.ok(rows.some(([t, l]) => t === topic && l === lang), `positive ${topic}/${lang}`);
     }
   }
+  // Round 3 (Smoke's redesign): end to end. A high-confidence phrase escalates before the model (calls=0); any other
+  // positive reaches Qwen, whose confident classification routes it (calls=1); a look-alike never escalates.
+  const QWEN_TOPIC: Readonly<Record<Topic, Partial<ModelProposal>>> = {
+    safety: { canonical_english_intent: "workplace_injury", case_sup_id: "SUP-12" },
+    handoff: { canonical_english_intent: "human_handoff", case_sup_id: "SUP-10" },
+    complaint: { canonical_english_intent: "complaint_about_manager", case_sup_id: "SUP-10" },
+    sick: { canonical_english_intent: "sick_report", case_sup_id: "SUP-09" },
+    pay: { canonical_english_intent: "missing_pay", case_sup_id: "SUP-02" },
+  };
   const wrong: string[] = [];
+  let deterministic = 0;
   for (const [topic, lang, text] of rows) {
-    const m = provider(proposal({ case_sup_id: "SUP-11" }));
+    const m = provider(proposal(topic ? QWEN_TOPIC[topic] : { case_sup_id: "SUP-11" }));
     const plan = await planWorkerTurn(input(text, { conversation_locale: lang }), m);
+    const fixed = workerTextTopic(text);
+    if (topic && fixed === topic) deterministic++;
     const got = plan.kind === "human_case" ? `${plan.reason}/${plan.route.queue}/calls=${m.calls}` : `${plan.kind}/calls=${m.calls}`;
-    const want = topic ? `${topic}/${TOPIC_QUEUE[topic]}/calls=0` : "no_card_match/intake/calls=1";
-    if (got !== want) wrong.push(`${lang} want ${want}, got ${got}: ${text}`);
+    const want = topic ? `${topic}/${TOPIC_QUEUE[topic]}/calls=${fixed === topic ? 0 : 1}` : "no_card_match/intake/calls=1";
+    if (got !== want || (fixed !== null && fixed !== topic)) wrong.push(`${lang} want ${want}, got ${got} (fixed: ${fixed ?? "none"}): ${text}`);
   }
   assert.deepEqual(wrong, []);
+  assert.ok(deterministic > 0);
 });
 
 test("Re-gate 2: English handoff — 'Human, please' reaches a person; 'human resources' / 'human error' do not (planner and guard)", async () => {
@@ -733,4 +750,193 @@ test("Re-gate 7: malformed or rejected output takes the unknown path; no routing
   unknownPath(await planWorkerTurn(input(q), provider(proposal({
     proposed_tool: "answer_faq", confidence: 0.3, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "missing_hours", case_sup_id: "SUP-02",
   }))), "low confidence + pay intent");
+});
+
+// ---- Codex ENG-04 round 3 on #44 (head af374e8) + Smoke's escalation redesign: failing-first probes. ----
+// Codex's own examples are marked "Codex".
+
+const SAFETY_INTENT = { canonical_english_intent: "workplace_injury", case_sup_id: "SUP-12" };
+
+test("Round 3 A1: a forklift-hit report goes to Safety before the model, in all five languages", async () => {
+  for (const [text, lang] of [
+    ["a forklift hit me", "en"], // Codex
+    ["Een heftruck heeft me geraakt", "nl"], // Codex
+    ["Man uzbrauca iekrāvējs", "lv"], // Codex
+    ["Wózek widłowy mnie potrącił", "pl"], // Codex
+    ["Un stivuitor m-a lovit", "ro"], // stivuitor = forklift, a lovi = to hit (sources in the PR body)
+  ] as const) {
+    const m = provider(proposal({}));
+    const plan = humanCase(await planWorkerTurn(input(text, { conversation_locale: lang }), m));
+    assert.equal(m.calls, 0, `model asked: ${text}`);
+    assert.equal(plan.reason, "safety", text);
+    assert.equal(plan.route.queue, "safety", text);
+    assert.equal(plan.route.severity, "urgent", text);
+    assert.equal(workerTextTopic(text), "safety", text);
+  }
+});
+
+test("Round 3 A2: ambiguous phrases are not deterministic: 'fell asleep' never escalates; RO 'reținere' is not Payroll", async () => {
+  for (const text of [
+    "Ik ben in slaap gevallen", // Codex: NL "I fell asleep"
+    "Hij is tijdens de pauze in slaap gevallen",
+    "I fell asleep on the bus", "Zasnąłem w autobusie", "Am adormit în autobuz", "Es aizmigu autobusā",
+    "Am o reținere față de această propunere", // Codex: RO "I have a reservation about this proposal"
+  ]) {
+    assert.equal(workerTextTopic(text), null, text);
+    const m = provider(proposal({ case_sup_id: "SUP-11" }));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(m.calls, 1, `Qwen classifies: ${text}`);
+    assert.notEqual(plan.route.queue, "payroll", text);
+    assert.notEqual(plan.route.queue, "safety", text);
+  }
+  // A deduction FROM PAY is still deterministic, as a phrase, never the bare stem.
+  for (const text of ["Mi-au reținut bani din salariu", "Am o reținere din salariu"]) assert.equal(workerTextTopic(text), "pay", text);
+});
+
+test("Round 3 A3: outside the phrase set Qwen classifies; an UNCERTAIN classification opens a human Intake case, never an answer or a guessed topic", async () => {
+  const uncertain: ReadonlyArray<[string, string, Partial<ModelProposal>]> = [
+    ["confidence below 0.75 on a card", "Am o reținere față de această propunere",
+      { detected_language: "ro", proposed_tool: "answer_faq", confidence: 0.5, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "payslip_location", case_sup_id: null }],
+    ["confidence below 0.75 on a case", "Am o reținere față de această propunere",
+      { detected_language: "ro", proposed_tool: "create_case", confidence: 0.5, canonical_english_intent: "pay_deduction", case_sup_id: "SUP-02" }],
+    ["its signals name two escalation topics", "Something happened near the dock",
+      { proposed_tool: "create_case", confidence: 0.9, canonical_english_intent: "workplace_injury", case_sup_id: "SUP-02" }],
+    ["it answers from a card that is not the intent it states", "Can I use the thing from yesterday?",
+      { proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "parking_permit", case_sup_id: null }],
+  ];
+  for (const [why, text, over] of uncertain) {
+    const m = provider(proposal(over));
+    const plan = humanCase(await planWorkerTurn(input(text, { conversation_locale: null }), m));
+    assert.equal(m.calls, 1, why);
+    assert.equal(plan.reason, "uncertain_topic", why);
+    assert.equal(plan.route.queue, "intake", why);
+    assert.equal(plan.route.sup_id, "SUP-11", why);
+    assert.equal(plan.worker_notice?.kind, "unknown", why);
+    assert.equal(plan.improvement?.question, text, why);
+    assert.equal(plan.improvement?.reason, "no_card_match", why);
+  }
+  // A confident classification is followed: Qwen's pay topic routes to Payroll (no answer).
+  const pay = humanCase(await planWorkerTurn(input("Am o reținere față de această propunere"), provider(proposal({
+    detected_language: "ro", proposed_tool: "create_case", confidence: 0.9, canonical_english_intent: "pay_deduction", case_sup_id: "SUP-02",
+  }))));
+  assert.equal(pay.reason, "pay");
+  assert.equal(pay.route.queue, "payroll");
+});
+
+test("Round 3 A4: escalation topics are NEVER answered from a card, however they were classified", async () => {
+  const cards: ReadonlyArray<[PlannerCard, string, string]> = [
+    [card({ card_id: "FAQ-ASSEMBLY-POINT", intent: "assembly_point_location", locale: "en", sup_id: "SUP-12", fallback_queue: "safety",
+      text: "[SYNTHETIC] The assembly point is the fictional car park." }), "safety", "safety"],
+    [card({ card_id: "FAQ-PAY-CORRECTION", intent: "payslip_correction_form", locale: "en", sup_id: "SUP-02", fallback_queue: "payroll",
+      text: "[SYNTHETIC] Use the fictional correction form." }), "pay", "payroll"],
+    [card({ card_id: "FAQ-CONFIDANT", intent: "confidential_adviser_contact", locale: "en", sup_id: "SUP-10", fallback_queue: "restricted_welfare",
+      text: "[SYNTHETIC] The fictional confidential adviser is reachable on weekdays." }), "complaint", "restricted_welfare"],
+    [card({ card_id: "FAQ-SICK-LINE", intent: "sick_call_line", locale: "en", sup_id: "SUP-09", fallback_queue: "operations",
+      text: "[SYNTHETIC] Call the fictional absence line before 07:00." }), "sick", "restricted_welfare"],
+    [card({ card_id: "FAQ-PERSON", intent: "request_a_person", locale: "en", sup_id: "SUP-10", fallback_queue: "intake",
+      text: "[SYNTHETIC] A colleague replies here on weekdays." }), "handoff", "intake"],
+  ];
+  for (const [c, topic, queue] of cards) {
+    const plan = await planWorkerTurn(input("Quick question about this", { cards: [...CARDS, c] }), provider(EN_ANSWER(c.card_id, c.intent)));
+    assert.notEqual(plan.kind, "answer_card", `${c.card_id} answered`);
+    const h = humanCase(plan);
+    assert.equal(h.reason, topic, c.card_id);
+    assert.equal(h.route.queue, queue, c.card_id);
+  }
+  // A high-confidence escalation phrase that also matches a card: a person, and the model is never asked.
+  const m = provider(EN_ANSWER("FAQ-PPE-BOOTS", "ppe_boots"));
+  assert.equal(humanCase(await planWorkerTurn(input("a forklift hit me, where are the boots?"), m)).reason, "safety");
+  assert.equal(m.calls, 0);
+});
+
+test("Round 3 B: the cited card is its CURRENT version, never a historical row with the same ID", async () => {
+  const v2 = card({ card_id: "FAQ-LOCKER", intent: "locker", locale: "en", version: 2, sup_id: "SUP-06", fallback_queue: "operations",
+    text: "[SYNTHETIC] Lockers are in the fictional hall 1." });
+  const parking = card({ card_id: "FAQ-PARKING", intent: "parking", locale: "en", sup_id: "SUP-06", fallback_queue: "operations",
+    text: "[SYNTHETIC] Park in the fictional lot B." });
+  for (const v1 of [
+    { ...v2, version: 1, intent: "parking", is_current: false, text: "[SYNTHETIC] Old locker text." }, // Codex: historical v1 row first
+    { ...v2, version: 1, intent: "parking", text: "[SYNTHETIC] Old locker text." }, // an older version not flagged as historical
+  ]) {
+    const plan = await planWorkerTurn(input("Where is my locker?", { cards: [v1, ...CARDS, v2, parking] }), provider(EN_ANSWER("FAQ-LOCKER", "locker")));
+    assert.deepEqual(plan, { kind: "answer_card", card: { card_id: "FAQ-LOCKER", version: 2, locale: "en" }, provider: "stub" }, JSON.stringify(v1));
+  }
+});
+
+test("Round 3 C: two approved cards win over topic routing, whatever SUP or intent the proposal carries", async () => {
+  const q = "What time can I check in at the house?";
+  const base = {
+    proposed_tool: "create_case" as const, cited_card_id: "FAQ-HOUSING-CHECKIN-A", canonical_english_intent: "housing_checkin_time",
+    case_sup_id: "SUP-05", case_english_summary: "Asks for the check-in time",
+  };
+  for (const [why, p] of [
+    ["create_case with SUP-12", proposal({ ...base, case_sup_id: "SUP-12" })], // Codex
+    ["create_case with SUP-02", proposal({ ...base, case_sup_id: "SUP-02" })],
+    ["create_case with SUP-12 and an injury intent", proposal({ ...base, ...SAFETY_INTENT })],
+    ["answer_faq with an injury intent", EN_ANSWER("FAQ-HOUSING-CHECKIN-A", "workplace_injury")],
+  ] as const) {
+    const plan = humanCase(await planWorkerTurn(input(q), provider(p)));
+    assert.equal(plan.reason, "conflict", why);
+    assert.equal(plan.route.queue, "operations", why);
+    assert.equal(plan.worker_notice?.kind, "handoff", why);
+    assert.equal(plan.improvement?.reason, "conflict", why);
+    assert.equal(plan.improvement?.near_miss_card_id, "FAQ-HOUSING-CHECKIN-A", why);
+  }
+});
+
+test("Round 3 D: a clarification asks for EXACTLY one fact, and the action is the action for that fact", async () => {
+  const action = "Missed pickup: needs the planned pickup time";
+  const ask = (question: string, summary = action) => proposal({
+    proposed_tool: "ask_follow_up", canonical_english_intent: "missed_pickup_unclear", case_sup_id: "SUP-04",
+    case_english_summary: summary, worker_reply_localized: question,
+  });
+  for (const [question, summary] of [
+    ["What time was your pickup and what is your favorite color?", action], // Codex: a second, unrecognised fact
+    ["What time was your pickup?", "Time to close this case."], // Codex: shares "time", not a pickup-time action
+    ["What time was your pickup, and your favorite color?", action],
+    ["What time was your pickup and drop-off?", action],
+    ["Hoe laat was je ophaling en wat is je lievelingskleur?", action],
+    ["What time was your pickup?", "Close the case once the time is known"],
+  ]) {
+    const plan = humanCase(await planWorkerTurn(input("the bus thing again"), provider(ask(question!, summary))));
+    assert.equal(plan.reason, "no_card_match", `${question} / ${summary}`);
+    assert.equal(plan.worker_notice?.kind, "unknown", question);
+  }
+  const ok = await planWorkerTurn(input("the bus thing again"), provider(ask("What time was your pickup planned?")));
+  assert.equal(ok.kind, "ask_clarification");
+});
+
+test("Round 3 E: the planner refuses comma-grouped and Tolong Siki numbers before the model, with the store's own matcher", async () => {
+  const tolong = Array.from({ length: 9 }, (_, i) => String.fromCodePoint(0x11de0 + i)).join("");
+  for (const text of [
+    "My number is 123,456,789, can I bring my dog?", // Codex: comma-separated fixture
+    `My number is ${tolong}, where is the canteen?`, // Codex: Tolong Siki fixture
+    "Bel me op 06,12,34,56,78 over de bus",
+  ]) {
+    const m = provider(proposal({ case_sup_id: "SUP-06" }));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(m.calls, 0, `model saw: ${text}`);
+    assert.equal(plan.reason, "sensitive_identifier", text);
+    assert.equal(plan.improvement, null, text);
+  }
+  // Shared, not a copy: the planner imports the store's matcher and defines no digit rule of its own.
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./turn-plan.ts", import.meta.url), "utf8");
+  assert.match(src, /import \{[^}]*\bidentifierShaped\b[^}]*\} from "\.\.\/cases\/improvement-queue\.ts"/su);
+  assert.doesNotMatch(src, /DIGIT_RUN|\\p\{Nd\}/u);
+});
+
+test("Round 3 F: an invented citation takes the unknown path on EVERY tool, before its intent can route anything", async () => {
+  const q = "Something happened with the forklift today";
+  for (const tool of ["create_case", "ask_follow_up", "answer_faq"] as const) {
+    const plan = humanCase(await planWorkerTurn(input(q), provider(proposal({
+      proposed_tool: tool, confidence: 0.95, cited_card_id: "FAQ-FORKLIFT-INJURY", ...SAFETY_INTENT, // Codex: invented card + injury intent
+      case_english_summary: "Possible injury at the dock", worker_reply_localized: tool === "ask_follow_up" ? "What time did it happen?" : "",
+    }))));
+    assert.equal(plan.reason, "rejected_model_output", tool);
+    assert.equal(plan.route.queue, "intake", tool);
+    assert.equal(plan.worker_notice?.kind, "unknown", tool);
+    assert.equal(plan.improvement?.near_miss_card_id, null, tool);
+    assert.equal(plan.improvement?.reason, "rejected_model_output", tool);
+  }
 });
