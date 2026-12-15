@@ -228,10 +228,11 @@ test("Blocker 5a: identifier-shaped values are refused BEFORE any write, in ever
   }
   assert.equal(await count(), start);
 
-  // Ordinary questions and system IDs still pass: dates, times, week numbers, hashed conversation IDs, UUIDs.
+  // Ordinary questions and system IDs still pass: dates, times, week numbers, hashed conversation IDs with no 9+ digit
+  // run (round 3 refuses digests that hold one), UUIDs.
   const fine = await recordImprovement(db, {
     ...ok,
-    conversation_id: "conv-0123456789abcdef0123456789abcdef",
+    conversation_id: "conv-0123abcd4567ef890123abcd4567ef89",
     source_event_id: randomUUID(),
     draft: draft({ question: "Week 48: shift 14:00-22:00 on 15-12-2026, are 3 hours missing on card A4?" }),
   });
@@ -333,13 +334,15 @@ test("#45 re-gate 3 (system IDs): only genuine UUIDs and hex digests are set asi
   }
   assert.equal(await count(), start);
 
-  // Genuine shapes from the adapters still pass: UUID event IDs, conv-<32 hex>, conv_waha_<24 hex>, conv_tg_<24 hex>.
+  // Genuine shapes from the adapters pass (UUID event IDs, conv-<32 hex>, conv_waha_<24 hex>, conv_tg_<24 hex>) unless
+  // the digest itself holds a 9+ digit run: round 3 refuses those too (see round 3 · 3 for the measured rate).
   const { createHash } = await import("node:crypto");
   for (let i = 0; i < 60; i++) {
     const hex = createHash("sha256").update(`fictional-${i}`).digest("hex");
     for (const conversation_id of [`conv-${hex.slice(0, 32)}`, `conv_waha_${hex.slice(0, 24)}`, `conv_tg_${hex.slice(0, 24)}`]) {
-      const r = await recordImprovement(db, { ...ok, conversation_id, source_event_id: randomUUID(), draft: draft() });
-      assert.equal(r.status, "recorded", conversation_id);
+      const entry = { ...ok, conversation_id, source_event_id: randomUUID(), draft: draft() };
+      if (/[0-9]{9}/u.test(conversation_id)) await assert.rejects(recordImprovement(db, entry), ImprovementQueueRejected, conversation_id);
+      else assert.equal((await recordImprovement(db, entry)).status, "recorded", conversation_id);
     }
   }
 });
@@ -377,4 +380,152 @@ test("#45 re-gate 4 (keep): case FK, NOT NULL, replay, cascade, rollback scope a
     .map((f) => f.replaceAll("\\", "/"));
   const callers = files.filter((f) => /migrateFaqImprovementQueue|0009_faq_improvement_queue/u.test(readFileSync(join(root.pathname.replace(/^\/(\w:)/u, "$1"), f), "utf8")));
   assert.deepEqual(callers, ["core/persistence/database.ts"]);
+});
+
+// ---- Codex ENG-04 round 3 on #45 (head 84374ff). Each probe names its blocker; Codex's examples are marked "Codex".
+
+const storeRejects = async (question: string, caseId: string) => {
+  assert.ok(db);
+  await assert.rejects(
+    recordImprovement(db, { environment: "staging", conversation_id: "conv-synthetic-1", source_event_id: randomUUID(), case_id: caseId, draft: draft({ question }) }),
+    ImprovementQueueRejected,
+    `store accepted ${JSON.stringify(question)}`,
+  );
+};
+
+test("#45 round 3 · 1 (separators): commas and every other grouping separator are refused, by the store and the database", async () => {
+  assert.ok(db);
+  const caseId = await newCase();
+  const start = await count();
+  const shapes = [
+    "123,456,789", // Codex: accepted by the store and SQL on 84374ff
+    "123, 456, 789",
+    "123'456'789", // Swiss thousands
+    "123’456’789",
+    "123_456_789",
+    "123;456;789",
+    "123:456:789",
+    "123|456|789",
+    "123*456*789",
+    "123#456#789",
+    "123~456~789",
+    "١٢٣٬٤٥٦٬٧٨٩", // Arabic thousands separator U+066C
+    "123،456،789", // Arabic comma U+060C
+    "123，456，789", // full-width comma
+    "123\n456\n789",
+    "1️⃣2️⃣3️⃣4️⃣5️⃣6️⃣7️⃣8️⃣9️⃣", // keycap digits
+    "my number is 1 2 3 4 5 6 7 8 9",
+  ];
+  for (const question of shapes) {
+    await storeRejects(question, caseId);
+    await assert.rejects(rawInsert(question, caseId), /check constraint/u, `database accepted ${JSON.stringify(question)}`);
+  }
+  assert.equal(await count(), start);
+  // Ordinary questions with numbers still pass both: words break a run.
+  for (const question of ["Week 48: shift 14:00-22:00 on 15-12-2026, is that right?", "Hall 3, gate 12, row 7: where are the boots?",
+    "Is €1.234,56 right for 38 hours?"]) {
+    const r = await recordImprovement(db, { environment: "staging", conversation_id: "conv-synthetic-1", source_event_id: randomUUID(), case_id: caseId, draft: draft({ question }) });
+    assert.equal(r.status, "recorded", question);
+    await rawInsert(question, caseId);
+  }
+});
+
+test("#45 round 3 · 2 (Unicode digits): every decimal digit set, Unicode 17 Tolong Siki included, without a written-down range list", async () => {
+  assert.ok(db);
+  const caseId = await newCase();
+  const start = await count();
+  const tolong = Array.from({ length: 9 }, (_, i) => String.fromCodePoint(0x11de0 + i)).join(""); // TOLONG SIKI DIGIT ZERO..EIGHT (UCD 17.0)
+  for (const question of [tolong, `bsn ${tolong}`, Array.from(tolong).join(" "), `${Array.from(tolong).slice(0, 6).join("")}-٤٥٦`]) {
+    await storeRejects(question, caseId);
+    await assert.rejects(rawInsert(question, caseId), /check constraint/u, `database accepted ${JSON.stringify(question)}`);
+  }
+  assert.equal(await count(), start);
+
+  // Codex named U+1E5D0..U+1E5D9 as Tolong Siki. In the Unicode data both runtimes use they are OL ONAL LETTER O..AH
+  // (category Lo, Unicode 16): letters, not digits, so nine of them are a word and are accepted by both.
+  const olOnal = Array.from({ length: 9 }, (_, i) => String.fromCodePoint(0x1e5d0 + i)).join("");
+  assert.ok(/^\p{Lo}+$/u.test(olOnal));
+  assert.equal((await recordImprovement(db, { environment: "staging", conversation_id: "conv-synthetic-1", source_event_id: randomUUID(), case_id: caseId, draft: draft({ question: olOnal }) })).status, "recorded");
+
+  // No Unicode version's ranges are written down: the CHECK uses the database's own Unicode classes.
+  const { readFileSync } = await import("node:fs");
+  const up = readFileSync(new URL("../../../migrations/0009_faq_improvement_queue.up.sql", import.meta.url), "utf8");
+  assert.doesNotMatch(up, /\\u0660|\\U000|0-9\\u/u, "migration 0009 hard-codes digit ranges");
+
+  // Every code point, against the live CHECK expression: nine copies of it (is it a digit?) and 1..9 separated by it
+  // (does it separate?). Whatever the database refuses, the store refuses too, so a write the store lets through is
+  // never stopped by the database (the store is the stricter of the two).
+  const def = (await sql<{ d: string }>`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint
+    WHERE conrelid = 'faq_improvement_queue'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%!~%'`.execute(db)).rows;
+  assert.equal(def.length, 1);
+  const expr = def[0]!.d.replace(/^CHECK /u, "");
+  const ranges = (await sql<{ kind: string; lo: number; hi: number }>`
+    WITH cp AS (SELECT g FROM generate_series(1, 1114111) g WHERE g NOT BETWEEN 55296 AND 57343),
+    q AS (
+      SELECT g, 'd' AS kind, repeat(chr(g), 9) AS question FROM cp
+      UNION ALL
+      SELECT g, 's', '1' || chr(g) || '2' || chr(g) || '3' || chr(g) || '4' || chr(g) || '5' || chr(g) || '6' || chr(g) || '7' || chr(g) || '8' || chr(g) || '9' FROM cp
+    ),
+    refused AS (SELECT kind, g, g - row_number() OVER (PARTITION BY kind ORDER BY g) AS grp FROM q WHERE NOT (${sql.raw(expr)}))
+    SELECT kind, min(g)::int AS lo, max(g)::int AS hi FROM refused GROUP BY kind, grp ORDER BY kind, lo`.execute(db)).rows;
+  const { identifierShaped } = await import("./improvement-queue.ts");
+  const looser: string[] = [];
+  let digitsRefusedBySql = 0;
+  for (const { kind, lo, hi } of ranges) {
+    for (let g = lo; g <= hi; g++) {
+      const c = String.fromCodePoint(g);
+      const s = kind === "d" ? c.repeat(9) : `1${c}2${c}3${c}4${c}5${c}6${c}7${c}8${c}9`;
+      if (kind === "d") digitsRefusedBySql++;
+      if (!identifierShaped(s) && looser.length < 20) looser.push(`${kind} U+${g.toString(16).toUpperCase()}`);
+    }
+  }
+  assert.deepEqual(looser, [], "the database refuses what the store accepts");
+  assert.ok(ranges.some(({ kind, lo, hi }) => kind === "d" && lo <= 0x11de0 && hi >= 0x11de9), "Tolong Siki digits refused by SQL");
+  console.log(`Unicode sweep: SQL treats ${digitsRefusedBySql} code points as digits (decimal digits + not yet assigned); store refuses all of them.`);
+});
+
+test("#45 round 3 · 3 (system IDs): a 9+ digit run anywhere in a token is refused; the case stays open; refusal rate measured", async () => {
+  assert.ok(db);
+  const caseId = await newCase();
+  const start = await count();
+  const codex = "abcdef123456789a12345678"; // Codex: recorded in source_event_id and conversation_id on 84374ff
+  for (const entry of [
+    { conversation_id: "conv-synthetic-1", source_event_id: codex },
+    { conversation_id: codex, source_event_id: randomUUID() },
+    { conversation_id: `conv_waha_${codex}`, source_event_id: randomUUID() },
+    { conversation_id: "conv-0123456789abcdef0123456789abcdef", source_event_id: randomUUID() },
+  ]) {
+    await assert.rejects(recordImprovement(db, { environment: "staging", case_id: caseId, ...entry, draft: draft() }), ImprovementQueueRejected, JSON.stringify(entry));
+  }
+  assert.equal(await count(), start);
+
+  // The entry is skipped, the case is not: in one transaction the refusal happens before any write, the transaction
+  // stays usable, and the case commits open with no entry.
+  const kept = `case-synthetic-${randomUUID()}`;
+  await seedCase(kept);
+  await db.transaction().execute(async (trx) => {
+    await assert.rejects(recordImprovement(trx, { environment: "staging", conversation_id: codex, source_event_id: randomUUID(), case_id: kept, draft: draft() }), ImprovementQueueRejected);
+    await sql`UPDATE persistence_cases SET updated_at = NOW() WHERE case_id = ${kept}`.execute(trx);
+  });
+  const row = (await sql<{ state: string; n: string }>`SELECT c.state, (SELECT count(*) FROM faq_improvement_queue q WHERE q.case_id = c.case_id)::text AS n
+    FROM persistence_cases c WHERE c.case_id = ${kept}`.execute(db)).rows[0];
+  assert.deepEqual(row, { state: "open", n: "0" });
+
+  // Measured on a deterministic sample: 200,000 synthetic 24-character SHA-256 digests.
+  const { createHash } = await import("node:crypto");
+  const mod = (await import("./improvement-queue.ts")) as Record<string, unknown>;
+  assert.equal(typeof mod.isSystemId, "function", "improvement-queue.ts exports isSystemId(id)");
+  const isSystemId = mod.isSystemId as (id: string) => boolean;
+  let refused = 0;
+  let withRun = 0;
+  for (let i = 0; i < 200_000; i++) {
+    const hex = createHash("sha256").update(`synthetic-digest-${i}`).digest("hex").slice(0, 24);
+    const run = /[0-9]{9}/u.test(hex);
+    if (run) withRun++;
+    const ok = isSystemId(hex);
+    if (!ok) refused++;
+    assert.equal(ok, !run, hex);
+  }
+  assert.equal(refused, withRun);
+  console.log(`System-ID refusal, 200,000 synthetic 24-char SHA-256 digests: ${refused} refused = 1 in ${(200_000 / refused).toFixed(1)} (${(refused / 2000).toFixed(2)}%).`);
 });
