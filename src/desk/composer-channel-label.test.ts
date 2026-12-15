@@ -1,9 +1,9 @@
 // Probe test for Worker Desk composer channel-aware labels (desk/desk.js).
 // Executes the real desk/desk.js bundle in a minimal DOM sandbox and asserts
-// the rendered composer tab label and reply textarea placeholder for both
+// the composer's frame label ("Worker sees this · <channel>") and reply placeholder for both
 // Telegram and WhatsApp cases in EN and NL, verifying channel comes from
-// case.channel itself (never guessed from conversation_id) and that the
-// "Internal note (staff only)" tab is unchanged.
+// case.channel itself (never guessed from conversation_id), and that the
+// internal note mode says only staff see it.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -300,6 +300,12 @@ async function renderComposerForCase(opts: {
   vm.runInNewContext(deskJs, sandbox, { filename: "desk/desk.js" });
   await flushMicrotasks();
 
+  // No case opens by itself: open this one from the board, like a moderator would.
+  getOrCreate("#dkList").onclick?.({
+    target: { closest: (sel: string) => (sel === "[data-id]" ? { dataset: { id: opts.caseId } } : null) },
+  });
+  await flushMicrotasks();
+
   const caseBox = getOrCreate("#dkCase");
   return {
     getCaseHtml: () => caseBox.innerHTML,
@@ -317,18 +323,35 @@ async function renderComposerForCase(opts: {
   };
 }
 
-function extractComposer(html: string): { replyTab: string; noteTab: string; placeholder: string } {
+function extractComposer(html: string): { replyTab: string; noteTab: string; frame: string; placeholder: string } {
   const replyMatch = html.match(/<button[^>]*data-cmode="reply"[^>]*>([^<]+)<\/button>/);
   const noteMatch = html.match(/<button[^>]*data-cmode="note"[^>]*>([^<]+)<\/button>/);
+  const frameMatch = html.match(/<label class="dk-frame-lbl"[^>]*>(?:<i[^>]*><\/i>)?([^<]+)<\/label>/);
   const placeholderMatch = html.match(/<textarea[^>]*id="dkDraft"[^>]*placeholder="([^"]+)"/);
   assert.ok(replyMatch, "Expected reply composer tab button in rendered HTML");
   assert.ok(noteMatch, "Expected internal note tab button in rendered HTML");
+  assert.ok(frameMatch, "Expected composer frame label in rendered HTML");
   assert.ok(placeholderMatch, "Expected #dkDraft textarea with placeholder in rendered HTML");
   return {
     replyTab: replyMatch[1]!,
     noteTab: noteMatch[1]!,
+    frame: frameMatch[1]!,
     placeholder: placeholderMatch[1]!,
   };
+}
+
+function expectReply(c: ReturnType<typeof extractComposer>, lang: "en" | "nl", channel: Channel): void {
+  if (lang === "en") {
+    assert.equal(c.replyTab, "Reply to worker");
+    assert.equal(c.noteTab, "Internal note");
+    assert.equal(c.frame, `Worker sees this · ${channel}`);
+    assert.equal(c.placeholder, `Write to the worker on ${channel}…`);
+  } else {
+    assert.equal(c.replyTab, "Antwoord aan medewerker");
+    assert.equal(c.noteTab, "Interne notitie");
+    assert.equal(c.frame, `Medewerker ziet dit · ${channel}`);
+    assert.equal(c.placeholder, `Schrijf de medewerker via ${channel}…`);
+  }
 }
 
 test("Composer channel label probe: Telegram case renders Telegram tab & placeholder in EN and NL (from case.channel, not conversation_id)", async () => {
@@ -341,27 +364,21 @@ test("Composer channel label probe: Telegram case renders Telegram tab & placeho
 
   // EN
   const enHtml = rendered.getCaseHtml();
-  const en = extractComposer(enHtml);
-  assert.equal(en.replyTab, "Reply on Telegram");
-  assert.equal(en.placeholder, "Reply on Telegram");
-  assert.equal(en.noteTab, "Internal note (staff only)");
-  assert.equal(enHtml.includes("Reply on WhatsApp"), false, "Telegram case must not show 'Reply on WhatsApp' in EN");
+  expectReply(extractComposer(enHtml), "en", "Telegram");
+  assert.equal(enHtml.includes("WhatsApp"), false, "Telegram case must not mention WhatsApp in EN");
 
   // NL
   rendered.setLang("nl");
   const nlHtml = rendered.getCaseHtml();
-  const nl = extractComposer(nlHtml);
-  assert.equal(nl.replyTab, "Antwoord via Telegram");
-  assert.equal(nl.placeholder, "Antwoord via Telegram");
-  assert.equal(nl.noteTab, "Interne notitie (alleen team)");
-  assert.equal(nlHtml.includes("Antwoord via WhatsApp"), false, "Telegram case must not show 'Antwoord via WhatsApp' in NL");
+  expectReply(extractComposer(nlHtml), "nl", "Telegram");
+  assert.equal(nlHtml.includes("WhatsApp"), false, "Telegram case must not mention WhatsApp in NL");
 
-  // Internal note mode keeps noteTab unchanged
+  // Internal note mode says only the team sees it
   rendered.setComposerMode("note");
   const nlNote = extractComposer(rendered.getCaseHtml());
-  assert.equal(nlNote.replyTab, "Antwoord via Telegram");
-  assert.equal(nlNote.noteTab, "Interne notitie (alleen team)");
-  assert.equal(nlNote.placeholder, "Interne notitie (alleen team)");
+  assert.equal(nlNote.noteTab, "Interne notitie");
+  assert.equal(nlNote.frame, "Alleen het team ziet dit");
+  assert.equal(nlNote.placeholder, "Schrijf een notitie voor het team…");
 });
 
 test("Composer channel label probe: WhatsApp case renders WhatsApp tab & placeholder in EN and NL (from case.channel, not conversation_id)", async () => {
@@ -374,28 +391,22 @@ test("Composer channel label probe: WhatsApp case renders WhatsApp tab & placeho
 
   // EN
   const enHtml = rendered.getCaseHtml();
-  const en = extractComposer(enHtml);
-  assert.equal(en.replyTab, "Reply on WhatsApp");
-  assert.equal(en.placeholder, "Reply on WhatsApp");
-  assert.equal(en.noteTab, "Internal note (staff only)");
-  assert.equal(enHtml.includes("Reply on Telegram"), false, "WhatsApp case must not show 'Reply on Telegram' in EN");
+  expectReply(extractComposer(enHtml), "en", "WhatsApp");
+  assert.equal(enHtml.includes("Telegram"), false, "WhatsApp case must not mention Telegram in EN");
 
   // NL
   rendered.setLang("nl");
   const nlHtml = rendered.getCaseHtml();
-  const nl = extractComposer(nlHtml);
-  assert.equal(nl.replyTab, "Antwoord via WhatsApp");
-  assert.equal(nl.placeholder, "Antwoord via WhatsApp");
-  assert.equal(nl.noteTab, "Interne notitie (alleen team)");
-  assert.equal(nlHtml.includes("Antwoord via Telegram"), false, "WhatsApp case must not show 'Antwoord via Telegram' in NL");
+  expectReply(extractComposer(nlHtml), "nl", "WhatsApp");
+  assert.equal(nlHtml.includes("Telegram"), false, "WhatsApp case must not mention Telegram in NL");
 
-  // Internal note mode keeps noteTab unchanged
+  // Internal note mode says only staff see it
   rendered.setLang("en");
   rendered.setComposerMode("note");
   const enNote = extractComposer(rendered.getCaseHtml());
-  assert.equal(enNote.replyTab, "Reply on WhatsApp");
-  assert.equal(enNote.noteTab, "Internal note (staff only)");
-  assert.equal(enNote.placeholder, "Internal note (staff only)");
+  assert.equal(enNote.noteTab, "Internal note");
+  assert.equal(enNote.frame, "Only staff see this");
+  assert.equal(enNote.placeholder, "Write a note for the team…");
 });
 
 test("Codex Blocker 1(a) probe: case with NO channel + conv_tg_ conversation_id keeps WhatsApp composer label in EN and NL (no prefix inference)", async () => {
@@ -407,20 +418,14 @@ test("Codex Blocker 1(a) probe: case with NO channel + conv_tg_ conversation_id 
 
   // EN
   const enHtml = rendered.getCaseHtml();
-  const en = extractComposer(enHtml);
-  assert.equal(en.replyTab, "Reply on WhatsApp");
-  assert.equal(en.placeholder, "Reply on WhatsApp");
-  assert.equal(en.noteTab, "Internal note (staff only)");
-  assert.equal(enHtml.includes("Reply on Telegram"), false);
+  expectReply(extractComposer(enHtml), "en", "WhatsApp");
+  assert.equal(/Worker sees this · Telegram|on Telegram…/.test(enHtml), false, "Composer must not guess Telegram from the id prefix");
 
   // NL
   rendered.setLang("nl");
   const nlHtml = rendered.getCaseHtml();
-  const nl = extractComposer(nlHtml);
-  assert.equal(nl.replyTab, "Antwoord via WhatsApp");
-  assert.equal(nl.placeholder, "Antwoord via WhatsApp");
-  assert.equal(nl.noteTab, "Interne notitie (alleen team)");
-  assert.equal(nlHtml.includes("Antwoord via Telegram"), false);
+  expectReply(extractComposer(nlHtml), "nl", "WhatsApp");
+  assert.equal(/Medewerker ziet dit · Telegram|via Telegram…/.test(nlHtml), false);
 });
 
 test("Codex Blocker 2 probe: claimed Telegram case with closed-window flags preserves exact base gating (template panel shown, free-text hidden)", async () => {
@@ -445,7 +450,8 @@ test("Codex Blocker 2 probe: claimed Telegram case with closed-window flags pres
   const enHtml = rendered.getCaseHtml();
   const enReplyMatch = enHtml.match(/<button[^>]*data-cmode="reply"[^>]*>([^<]+)<\/button>/);
   assert.ok(enReplyMatch);
-  assert.equal(enReplyMatch[1], "Reply on Telegram");
+  assert.equal(enReplyMatch[1], "Reply to worker");
+  assert.equal(enHtml.includes('class="dk-pill p-ch-telegram">Telegram<'), true, "Header must name the Telegram channel");
   assert.equal(enHtml.includes('class="dk-tpl-box"'), true, "Closed-window Telegram case must show template panel exactly like base main");
   assert.equal(enHtml.includes('id="dkDraft"'), false, "Closed-window case must not render free-text #dkDraft textarea");
 
@@ -454,7 +460,7 @@ test("Codex Blocker 2 probe: claimed Telegram case with closed-window flags pres
   const nlHtml = rendered.getCaseHtml();
   const nlReplyMatch = nlHtml.match(/<button[^>]*data-cmode="reply"[^>]*>([^<]+)<\/button>/);
   assert.ok(nlReplyMatch);
-  assert.equal(nlReplyMatch[1], "Antwoord via Telegram");
+  assert.equal(nlReplyMatch[1], "Antwoord aan medewerker");
   assert.equal(nlHtml.includes('class="dk-tpl-box"'), true, "Closed-window Telegram case must show template panel in NL too");
   assert.equal(nlHtml.includes('id="dkDraft"'), false, "Closed-window case must not render free-text #dkDraft textarea in NL");
 });

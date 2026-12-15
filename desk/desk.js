@@ -1,4 +1,5 @@
 // ENG-03 Staff Desk Frontend — Moderator Board (UI-only, existing /api/cases & /api/faqs endpoints).
+// Layout: full-width board; with a case open: board list | case | details (tabs below 1360px, one pane on phone).
 (() => {
   const COPY = {
     en: {
@@ -6,61 +7,133 @@
       username: "Username", password: "Password", loginBtn: "Log in",
       loginNotice: "Sign in with your team account.",
       searchCmd: "Search or run a command", logout: "Log out", dutyOn: "On duty", dutyOff: "Off duty",
-      autoOn: "Auto replies ON", autoPaused: "Auto replies PAUSED",
-      modeBoard: "Board", modeFaqs: "FAQs",
-      colUnassigned: "Unassigned", colMine: "Mine", colClaimedByOthers: "Claimed by others", colWaiting: "Waiting", colResolved: "Resolved",
-      faqTitle: "Approved FAQ Editor", faqSearchPlaceholder: "Search card_id, intent, locale, status, text...",
-      faqImportBtn: "Import JSON", faqSaveBtn: "Save FAQ", faqHistory: "Version history (old versions preserved)",
-      faqNoCard: "Select an FAQ card from the list to inspect or edit.",
+      autoOn: "Bot: On", autoPaused: "Bot: Paused", autoTitle: "Automatic answers from the bot, for all workers",
+      menu: "Menu",
+      modeBoard: "Board", modeFaqs: "FAQ answers",
+      colUnassigned: "New", colMine: "Mine", colClaimedByOthers: "Others have it", colWaiting: "Waiting", colResolved: "Done",
+      showAll: "All", takenBy: "With {name}",
+      faqTitle: "FAQ answers", faqSearchPlaceholder: "Search answer text or topic…",
+      faqImportBtn: "Import from file", faqSaveBtn: "Save answer", faqHistory: "Earlier versions",
+      faqNoCard: "Pick an answer from the list to read or edit it.",
+      faqLive: "{n} of {t} live",
+      faqStatus: { approved: "Live", draft: "Draft", retired: "Retired" },
+      faqClash: "Clash", faqTest: "Test data",
+      faqClashBanner: "Two answers give different info for “{topic}” ({lang}). The bot sends neither until you retire one.",
+      faqClashDetail: "This answer clashes with {others}. The bot sends neither. Retire one of them before you make this one live.",
+      faqTeam: "Team", faqOwner: "Owner", faqApprovedBy: "Approved by", faqCheckBy: "Check again before", faqUpdatedBy: "Changed by",
+      faqAnswerLabel: "Answer text (max 1024 characters). No BSN, IBAN, date of birth, address, diagnosis, payslip or ID copy.",
+      faqStatusLabel: "Status", faqFallbackLabel: "If no answer fits, send to",
+      faqOwnerLabel: "Owner (needed to make it live)", faqApproverLabel: "Approved by (needed to make it live)",
+      faqCheckByLabel: "Check again before", faqSourceLabel: "Source",
+      faqEditTitle: "Edit answer", faqServeNote: "Only live answers without a clash are sent to workers.",
+      faqBumpNote: "Saving a live answer makes version {next} and keeps version {cur} under Earlier versions.",
+      faqVersions: "{n} version(s)", faqCurrent: "Current", faqVersion: "Version {v}",
+      faqTech: "Technical info", faqTechId: "Answer ID", faqTechCode: "Topic code", faqTechEnv: "Environment",
+      faqTechSup: "Support code", faqTechTest: "Test data", yes: "Yes", no: "No",
+      faqImportTitle: "Import answers from file",
+      faqImportHelp: "Choose or paste a JSON file exported from Notion. If one answer fails the checks, nothing is imported. Imported answers always arrive as Draft.",
+      faqImportOffline: "Works offline: nothing is fetched from Notion.", faqImportGo: "Check and import as Draft", close: "Close",
+      faqSaved: "Saved {id} ({lang}).", faqImported: "Imported {n} answer(s) as Draft.",
+      faqSaveFailed: "Could not save the answer.", faqImportFailed: "Import refused.",
+      queues: { intake: "Intake", operations: "Operations", payroll: "Payroll", safety: "Safety", restricted_welfare: "Welfare (restricted)" },
       backToBoard: "Back to board",
-      searchPlaceholder: "Search by worker name, message, or category...", empty: "Nothing waiting here.",
-      noCase: "No conversation open. Pick a card from the board.",
-      claim: "Claim case", claimShort: "Claim", release: "Release", wait: "Set waiting",
-      resume: "Resume", resolve: "Resolve", reopen: "Reopen", handback: "Return to automatic replies",
-      replyTab: "Reply on WhatsApp", replyTabTelegram: "Reply on Telegram",
-      noteTab: "Internal note (staff only)", sendReply: "Send reply", sending: "Sending...", saveNote: "Save note",
-      claimToReply: "Claim this case to reply. A case has one owner at a time.",
-      windowExpired: "24-hour window closed. Pick an approved template below, or switch to an internal note.",
-      windowClosedNoTemplates: "Window closed. Ask the moderator to approve a template, or send an internal note.",
+      searchPlaceholder: "Search name, message or topic…", empty: "Nothing here.",
+      claim: "Take case", claimShort: "Take case", release: "Let go", wait: "Set to waiting",
+      resume: "Resume", resolve: "Close case", reopen: "Reopen", handback: "Back to bot",
+      caseBack: "Board", tabChat: "Chat", tabDetails: "Details",
+      composerLabel: "Message type",
+      replyTab: "Reply to worker", noteTab: "Internal note",
+      replyFrame: "Worker sees this · {channel}", noteFrame: "Only staff see this",
+      replyPlaceholder: "Write to the worker on {channel}…", notePlaceholder: "Write a note for the team…",
+      sendReply: "Send to worker", sending: "Sending…", saveNote: "Save note",
+      claimToReply: "Take this case to reply. Only one person answers a case.",
+      windowExpired: "Reply window closed. You can only send an approved template, or add an internal note.",
+      windowClosedNoTemplates: "Reply window closed. There is no approved template yet, so you can only add an internal note.",
       sendTemplate: "Send template",
       retrySend: "Retry sending",
+      privacyNotice: "Never type a BSN, IBAN, ID number or payslip here.",
+      piiIban: "This looks like an IBAN (bank account). Remove it before you send.",
+      piiBsn: "This looks like a BSN. Remove it before you send.",
+      piiOverride: "It is not a BSN, send anyway",
+      sendHint: "Ctrl + Enter sends",
+      win: { none: "No time limit", closed: "Reply window closed", open: "Reply window open", left: "{h} h {m} m left", soon: "Closes soon: {h} h {m} m" },
+      alsoViewing: "Also open by: {names}",
       details: "Details",
-      history: "History", outcome: "Outcome", notResolved: "Not resolved yet", back: "Back",
-      workerCard: "Worker profile", triageCard: "Case details", intakeCard: "Category details", tasksCard: "Follow-ups",
-      workerFallback: "Worker", autoActor: "Auto",
+      history: "History", outcome: "Outcome", notResolved: "Not closed yet", back: "Back",
+      workerCard: "Worker", triageCard: "Case", intakeCard: "About this topic", tasksCard: "To do",
+      workerFallback: "Worker", autoActor: "Bot",
       duePrefix: "Due",
-      stateLabels: { open: "Open", claimed: "Claimed", waiting: "Waiting", resolved: "Resolved" },
+      stateLabels: { open: "New", claimed: "Taken", waiting: "Waiting", resolved: "Closed" },
       priorityLabels: { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" },
-      waitingReasons: { worker: "Waiting on worker", internal: "Waiting on team" },
+      waitingReasons: { worker: "Waiting on worker", internal: "Waiting on team" }, waitingNone: "Nobody",
       replyStateLabels: {
         pending: "Sending", sending: "Sending", accepted: "Sent", sent: "Sent",
         delivered: "Delivered", read: "Read", failed: "Not sent", suppressed: "Cancelled", unknown: "Unconfirmed",
       },
-      autoModeLabels: { human: "Team replying", auto: "Automatic replies" },
-      disclosureSent: "Disclosure sent", disclosurePending: "Disclosure pending",
-      optedOut: "OPTED OUT",
+      autoModeLabels: { human: "Staff answering", auto: "Bot answering" },
+      disclosureSent: "Intro sent", disclosurePending: "Intro not sent yet",
+      optedOut: "Doesn't want messages", optedIn: "Allowed",
       reopenedPrefix: "Reopened",
-      assigneeLabel: "Assigned to", unassignedOpt: "Unassigned",
+      assigneeLabel: "Assigned to", unassignedOpt: "Nobody",
       suggestedLabel: "Suggested", applyBtn: "Assign",
-      resolveNeedFields: "Fill in the required fields under Details before resolving:",
-      noDiagnosisNotice: "Operational sick-call details only — never record diagnosis or medical info.",
-      privacyNotice: "Never enter BSN, IBAN, ID numbers, or payslip uploads here.",
-      noFollowUps: "No follow-ups scheduled.",
-      addBtn: "Add",
+      kv: { name: "Name", phone: "Phone", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
+      fields: {
+        category: "Topic", priority: "Priority", due: "Due", language: "Language", nextAction: "Next action",
+        waitingOn: "Waiting on", nextStep: "Next step", summary: "Summary",
+        nextStepPh: "What happens next…", summaryPh: "Short summary of the case…", waitingSince: "Waiting since {t}", labels: "Labels",
+      },
+      categories: { pay: "Pay", sick: "Sick call", transport: "Transport", housing: "Housing", contract: "Contract", safety: "Safety", intake: "General question" },
+      nextActions: {
+        review: "Review", call: "Call the worker", reply: "Reply", escalate: "Pass to a lead",
+        follow_up: "Follow up", verify_docs: "Check documents", cover_shift: "Find shift cover",
+      },
+      languages: { en: "English", nl: "Dutch", pl: "Polish", ro: "Romanian", other: "Other" },
+      intake: {
+        period: "Period", hours_disputed: "Hours in question", docs_status: "Documents",
+        docs: { none: "None", requested: "Asked for", received_verified: "Received and checked" },
+        reported_at: "Reported at", first_sick_date: "First sick day", expected_duration: "Expected duration",
+        shifts_to_cover: "Shifts to cover", arbodienst_notified: "Occupational health service told",
+        date: "Date", shift: "Shift", pickup_point: "Pickup point", confirmed: "Pickup confirmed",
+        location_code: "Location code", issue: "Problem", safety_flag: "Safety risk",
+        doc_type: "Document type", deadline: "Deadline", summary_note: "Note", callback_requested: "Wants a call back",
+        ph: {
+          period: "e.g. week 48", hours: "e.g. 6", duration: "e.g. 2 days", shifts: "e.g. Thu early", shift: "e.g. early 06:00",
+          pickup: "e.g. PICKUP-ZUID-04", location: "e.g. HSG-ROT-12", issue: "e.g. no hot water", docType: "e.g. contract extension",
+          site: "Site code", note: "What is going on",
+        },
+      },
+      tags: {
+        urgent_callback: "Call back soon", missing_hours: "Missing hours", sick_cover: "Sick cover", pickup_late: "Pickup late",
+        housing_repair: "Housing repair", safety_check: "Safety check", contract_renewal: "Contract renewal",
+        needs_translator: "Needs translator", docs_pending: "Documents pending", window_closing: "Reply window closing",
+        supervisor_escalated: "Passed to a lead", repeat_issue: "Same problem again",
+      },
+      events: {
+        assigned: "Assigned", reassigned: "Reassigned", task_created: "To-do added", task_snoozed: "To-do moved",
+        task_completed: "To-do done", triage_updated: "Details changed", resolve_gate_blocked: "Close blocked: fields missing",
+        template_reply_queued: "Template queued",
+      },
+      resolveNeedFields: "Fill in the required fields under Details before closing:",
+      noDiagnosisNotice: "Sick calls: work details only. Never write down a diagnosis or medical information.",
+      noFollowUps: "Nothing to do yet.",
+      addBtn: "Add", taskPh: "What needs doing…", snooze: "+1 day", done: "Done",
+      snoozeTitle: "Move one day later", doneTitle: "Mark as done",
+      saving: "Saving…", saved: "Saved",
+      palLang: "Switch language (EN / NL)", palTheme: "Switch light / dark",
       reconcileTitle: "Unconfirmed messages",
       reconcileSub: "Check whether each message arrived before sending again.",
       markSent: "Mark as sent", markFailed: "Mark as not sent (allow retry)",
       unconfirmedAlert: "Unconfirmed messages to check",
       errConflict: "This case was just updated by someone else. Refresh the board and try again.",
-      errWindowClosed: "Window closed. Ask the moderator to approve a template, or send an internal note.",
-      errResolveGate: "Fill in the required fields under Details, then try resolving again.",
+      errWindowClosed: "Reply window closed. Send an approved template or add an internal note.",
+      errResolveGate: "Fill in the required fields under Details, then try closing again.",
       errForbidden: "You do not have permission for this action. Ask a supervisor if you need access.",
       errNotFound: "This case could not be found. Pick another card from the board.",
       errGeneric: "Something went wrong. Please try again.",
       errSend: "Could not send message. Check your connection and try again.",
       errSave: "Could not save changes. Please review the fields and try again.",
       promptReassign: "Why are you reassigning this case?",
-      promptRelease: "Why are you releasing this case?",
+      promptRelease: "Why are you letting go of this case?",
       promptReopen: "Why are you reopening this case?",
       outcomes: [
         ["answered", "Answered the question"],
@@ -75,54 +148,126 @@
       username: "Gebruikersnaam", password: "Wachtwoord", loginBtn: "Inloggen",
       loginNotice: "Log in met je teamaccount.",
       searchCmd: "Zoek of voer een opdracht uit", logout: "Uitloggen", dutyOn: "Dienst aan", dutyOff: "Dienst uit",
-      autoOn: "Auto-antwoorden AAN", autoPaused: "Auto-antwoorden GEPAUZEERD",
-      modeBoard: "Bord", modeFaqs: "FAQs",
-      colUnassigned: "Niet toegewezen", colMine: "Mijn", colClaimedByOthers: "Opgepakt door anderen", colWaiting: "Wachtend", colResolved: "Afgerond",
-      faqTitle: "Goedgekeurde FAQ-editor", faqSearchPlaceholder: "Zoek op card_id, intent, taal, status, tekst...",
-      faqImportBtn: "JSON importeren", faqSaveBtn: "FAQ opslaan", faqHistory: "Versiegeschiedenis (oude versies bewaard)",
-      faqNoCard: "Kies een FAQ-kaart uit de lijst om te bekijken of te bewerken.",
+      autoOn: "Bot: aan", autoPaused: "Bot: gepauzeerd", autoTitle: "Automatische antwoorden van de bot, voor alle medewerkers",
+      menu: "Menu",
+      modeBoard: "Bord", modeFaqs: "FAQ-antwoorden",
+      colUnassigned: "Nieuw", colMine: "Van mij", colClaimedByOthers: "Bij collega", colWaiting: "Wacht", colResolved: "Klaar",
+      showAll: "Alles", takenBy: "Bij {name}",
+      faqTitle: "FAQ-antwoorden", faqSearchPlaceholder: "Zoek op antwoord of onderwerp…",
+      faqImportBtn: "Importeren uit bestand", faqSaveBtn: "Antwoord opslaan", faqHistory: "Eerdere versies",
+      faqNoCard: "Kies een antwoord uit de lijst om het te lezen of te wijzigen.",
+      faqLive: "{n} van {t} live",
+      faqStatus: { approved: "Live", draft: "Concept", retired: "Uit gebruik" },
+      faqClash: "Botsing", faqTest: "Testdata",
+      faqClashBanner: "Twee antwoorden zeggen iets anders over “{topic}” ({lang}). De bot stuurt geen van beide tot je er één uit gebruik neemt.",
+      faqClashDetail: "Dit antwoord botst met {others}. De bot stuurt geen van beide. Neem er één uit gebruik voordat je dit antwoord live zet.",
+      faqTeam: "Team", faqOwner: "Eigenaar", faqApprovedBy: "Goedgekeurd door", faqCheckBy: "Opnieuw controleren vóór", faqUpdatedBy: "Gewijzigd door",
+      faqAnswerLabel: "Antwoordtekst (max. 1024 tekens). Geen BSN, IBAN, geboortedatum, adres, diagnose, loonstrook of kopie van een ID.",
+      faqStatusLabel: "Status", faqFallbackLabel: "Geen passend antwoord? Stuur naar",
+      faqOwnerLabel: "Eigenaar (nodig om live te zetten)", faqApproverLabel: "Goedgekeurd door (nodig om live te zetten)",
+      faqCheckByLabel: "Opnieuw controleren vóór", faqSourceLabel: "Bron",
+      faqEditTitle: "Antwoord wijzigen", faqServeNote: "Alleen live antwoorden zonder botsing worden naar medewerkers gestuurd.",
+      faqBumpNote: "Opslaan van een live antwoord maakt versie {next} en bewaart versie {cur} bij Eerdere versies.",
+      faqVersions: "{n} versie(s)", faqCurrent: "Huidig", faqVersion: "Versie {v}",
+      faqTech: "Technische info", faqTechId: "Antwoord-ID", faqTechCode: "Onderwerpcode", faqTechEnv: "Omgeving",
+      faqTechSup: "Supportcode", faqTechTest: "Testdata", yes: "Ja", no: "Nee",
+      faqImportTitle: "Antwoorden importeren uit bestand",
+      faqImportHelp: "Kies of plak een JSON-bestand dat uit Notion is geëxporteerd. Als één antwoord de controle niet doorstaat, wordt niets geïmporteerd. Geïmporteerde antwoorden komen altijd binnen als Concept.",
+      faqImportOffline: "Werkt offline: er wordt niets uit Notion opgehaald.", faqImportGo: "Controleren en importeren als Concept", close: "Sluiten",
+      faqSaved: "{id} ({lang}) opgeslagen.", faqImported: "{n} antwoord(en) geïmporteerd als Concept.",
+      faqSaveFailed: "Antwoord opslaan is niet gelukt.", faqImportFailed: "Import geweigerd.",
+      queues: { intake: "Intake", operations: "Operatie", payroll: "Salarisadministratie", safety: "Veiligheid", restricted_welfare: "Welzijn (beperkt)" },
       backToBoard: "Terug naar bord",
-      searchPlaceholder: "Zoek op naam, bericht of categorie...", empty: "Niets te doen hier.",
-      noCase: "Geen gesprek open. Kies een kaart van het bord.",
+      searchPlaceholder: "Zoek op naam, bericht of onderwerp…", empty: "Niets hier.",
       claim: "Oppakken", claimShort: "Oppakken", release: "Vrijgeven", wait: "Op wachten zetten",
-      resume: "Hervatten", resolve: "Afronden", reopen: "Heropenen", handback: "Terug naar automatisch",
-      replyTab: "Antwoord via WhatsApp", replyTabTelegram: "Antwoord via Telegram",
-      noteTab: "Interne notitie (alleen team)", sendReply: "Versturen", sending: "Versturen...", saveNote: "Notitie opslaan",
-      claimToReply: "Pak deze melding op om te antwoorden. Een melding heeft altijd één eigenaar.",
-      windowExpired: "24-uursvenster gesloten. Kies hieronder een goedgekeurd sjabloon, of plaats een interne notitie.",
-      windowClosedNoTemplates: "Venster gesloten. Vraag de moderator een sjabloon goed te keuren, of plaats een interne notitie.",
+      resume: "Hervatten", resolve: "Afsluiten", reopen: "Heropenen", handback: "Terug naar bot",
+      caseBack: "Bord", tabChat: "Gesprek", tabDetails: "Gegevens",
+      composerLabel: "Soort bericht",
+      replyTab: "Antwoord aan medewerker", noteTab: "Interne notitie",
+      replyFrame: "Medewerker ziet dit · {channel}", noteFrame: "Alleen het team ziet dit",
+      replyPlaceholder: "Schrijf de medewerker via {channel}…", notePlaceholder: "Schrijf een notitie voor het team…",
+      sendReply: "Stuur naar medewerker", sending: "Versturen…", saveNote: "Notitie opslaan",
+      claimToReply: "Pak deze melding op om te antwoorden. Eén persoon per melding.",
+      windowExpired: "Antwoordtijd voorbij. Je kunt alleen een goedgekeurd sjabloon sturen of een interne notitie plaatsen.",
+      windowClosedNoTemplates: "Antwoordtijd voorbij. Er is nog geen goedgekeurd sjabloon, dus je kunt alleen een interne notitie plaatsen.",
       sendTemplate: "Sjabloon versturen",
       retrySend: "Opnieuw versturen",
-      details: "Details",
-      history: "Geschiedenis", outcome: "Uitkomst", notResolved: "Nog niet afgerond", back: "Terug",
-      workerCard: "Medewerkerprofiel", triageCard: "Meldingdetails", intakeCard: "Categoriedetails", tasksCard: "Opvolging",
-      workerFallback: "Medewerker", autoActor: "Automatisch",
+      privacyNotice: "Typ hier nooit een BSN, IBAN, ID-nummer of loonstrook.",
+      piiIban: "Dit lijkt op een IBAN (bankrekening). Haal het weg voordat je verstuurt.",
+      piiBsn: "Dit lijkt op een BSN. Haal het weg voordat je verstuurt.",
+      piiOverride: "Het is geen BSN, toch versturen",
+      sendHint: "Ctrl + Enter verstuurt",
+      win: { none: "Geen tijdslimiet", closed: "Antwoordtijd voorbij", open: "Antwoordtijd loopt", left: "Nog {h} u {m} m", soon: "Bijna voorbij: {h} u {m} m" },
+      alsoViewing: "Ook open bij: {names}",
+      details: "Gegevens",
+      history: "Geschiedenis", outcome: "Uitkomst", notResolved: "Nog niet afgesloten", back: "Terug",
+      workerCard: "Medewerker", triageCard: "Melding", intakeCard: "Over dit onderwerp", tasksCard: "Te doen",
+      workerFallback: "Medewerker", autoActor: "Bot",
       duePrefix: "Deadline",
-      stateLabels: { open: "Open", claimed: "Opgepakt", waiting: "Wachtend", resolved: "Afgerond" },
+      stateLabels: { open: "Nieuw", claimed: "Opgepakt", waiting: "Wacht", resolved: "Afgesloten" },
       priorityLabels: { urgent: "Urgent", high: "Hoog", normal: "Normaal", low: "Laag" },
-      waitingReasons: { worker: "Wacht op medewerker", internal: "Wacht op team" },
+      waitingReasons: { worker: "Wacht op medewerker", internal: "Wacht op team" }, waitingNone: "Niemand",
       replyStateLabels: {
         pending: "Versturen", sending: "Versturen", accepted: "Verstuurd", sent: "Verstuurd",
         delivered: "Afgeleverd", read: "Gelezen", failed: "Niet verstuurd", suppressed: "Geannuleerd", unknown: "Onbevestigd",
       },
-      autoModeLabels: { human: "Team antwoordt", auto: "Automatische antwoorden" },
-      disclosureSent: "Intro verstuurd", disclosurePending: "Intro wacht",
-      optedOut: "Afgemeld",
+      autoModeLabels: { human: "Team antwoordt", auto: "Bot antwoordt" },
+      disclosureSent: "Intro verstuurd", disclosurePending: "Intro nog niet verstuurd",
+      optedOut: "Wil geen berichten", optedIn: "Toegestaan",
       reopenedPrefix: "Heropend",
-      assigneeLabel: "Toegewezen aan", unassignedOpt: "Niet toegewezen",
+      assigneeLabel: "Toegewezen aan", unassignedOpt: "Niemand",
       suggestedLabel: "Suggestie", applyBtn: "Toewijzen",
-      resolveNeedFields: "Vul eerst de verplichte velden bij Details in voordat je afrondt:",
-      noDiagnosisNotice: "Alleen operationele ziekmelding — nooit diagnose of medische info invoeren.",
-      privacyNotice: "Voer hier nooit BSN, IBAN, ID-nummer of loonstrook in.",
-      noFollowUps: "Geen opvolging gepland.",
-      addBtn: "Toevoegen",
+      kv: { name: "Naam", phone: "Telefoon", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
+      fields: {
+        category: "Onderwerp", priority: "Prioriteit", due: "Deadline", language: "Taal", nextAction: "Volgende actie",
+        waitingOn: "Wacht op", nextStep: "Volgende stap", summary: "Samenvatting",
+        nextStepPh: "Wat gebeurt er nu…", summaryPh: "Korte samenvatting van de melding…", waitingSince: "Wacht sinds {t}", labels: "Labels",
+      },
+      categories: { pay: "Loon", sick: "Ziekmelding", transport: "Vervoer", housing: "Huisvesting", contract: "Contract", safety: "Veiligheid", intake: "Algemene vraag" },
+      nextActions: {
+        review: "Nakijken", call: "Medewerker bellen", reply: "Antwoorden", escalate: "Naar leidinggevende",
+        follow_up: "Opvolgen", verify_docs: "Documenten controleren", cover_shift: "Vervanging zoeken",
+      },
+      languages: { en: "Engels", nl: "Nederlands", pl: "Pools", ro: "Roemeens", other: "Anders" },
+      intake: {
+        period: "Periode", hours_disputed: "Uren in kwestie", docs_status: "Documenten",
+        docs: { none: "Geen", requested: "Opgevraagd", received_verified: "Ontvangen en gecontroleerd" },
+        reported_at: "Gemeld op", first_sick_date: "Eerste ziektedag", expected_duration: "Verwachte duur",
+        shifts_to_cover: "Over te nemen diensten", arbodienst_notified: "Arbodienst ingelicht",
+        date: "Datum", shift: "Dienst", pickup_point: "Ophaalpunt", confirmed: "Ophalen bevestigd",
+        location_code: "Locatiecode", issue: "Probleem", safety_flag: "Veiligheidsrisico",
+        doc_type: "Soort document", deadline: "Deadline", summary_note: "Notitie", callback_requested: "Wil teruggebeld worden",
+        ph: {
+          period: "bijv. week 48", hours: "bijv. 6", duration: "bijv. 2 dagen", shifts: "bijv. do vroeg", shift: "bijv. vroeg 06:00",
+          pickup: "bijv. PICKUP-ZUID-04", location: "bijv. HSG-ROT-12", issue: "bijv. geen warm water", docType: "bijv. contractverlenging",
+          site: "Locatiecode", note: "Wat speelt er",
+        },
+      },
+      tags: {
+        urgent_callback: "Snel terugbellen", missing_hours: "Uren missen", sick_cover: "Ziektevervanging", pickup_late: "Ophalen te laat",
+        housing_repair: "Reparatie woning", safety_check: "Veiligheidscheck", contract_renewal: "Contractverlenging",
+        needs_translator: "Tolk nodig", docs_pending: "Documenten verwacht", window_closing: "Antwoordtijd bijna voorbij",
+        supervisor_escalated: "Naar leidinggevende", repeat_issue: "Zelfde probleem opnieuw",
+      },
+      events: {
+        assigned: "Toegewezen", reassigned: "Opnieuw toegewezen", task_created: "Taak toegevoegd", task_snoozed: "Taak verschoven",
+        task_completed: "Taak klaar", triage_updated: "Gegevens gewijzigd", resolve_gate_blocked: "Afsluiten geblokkeerd: velden ontbreken",
+        template_reply_queued: "Sjabloon klaargezet",
+      },
+      resolveNeedFields: "Vul eerst de verplichte velden bij Gegevens in voordat je afsluit:",
+      noDiagnosisNotice: "Ziekmelding: alleen werkgegevens. Schrijf nooit een diagnose of medische informatie op.",
+      noFollowUps: "Nog niets te doen.",
+      addBtn: "Toevoegen", taskPh: "Wat moet er gebeuren…", snooze: "+1 dag", done: "Klaar",
+      snoozeTitle: "Eén dag later", doneTitle: "Markeer als klaar",
+      saving: "Opslaan…", saved: "Opgeslagen",
+      palLang: "Taal wisselen (EN / NL)", palTheme: "Licht / donker wisselen",
       reconcileTitle: "Onbevestigde berichten",
       reconcileSub: "Controleer eerst of elk bericht is aangekomen voordat je opnieuw verstuurt.",
       markSent: "Markeer als verstuurd", markFailed: "Markeer als niet verstuurd (opnieuw proberen)",
       unconfirmedAlert: "Onbevestigde berichten controleren",
       errConflict: "Deze melding is net door iemand anders bijgewerkt. Vernieuw het bord en probeer opnieuw.",
-      errWindowClosed: "Venster gesloten. Vraag de moderator een sjabloon goed te keuren, of plaats een interne notitie.",
-      errResolveGate: "Vul eerst de verplichte velden bij Details in en rond daarna af.",
+      errWindowClosed: "Antwoordtijd voorbij. Stuur een goedgekeurd sjabloon of plaats een interne notitie.",
+      errResolveGate: "Vul eerst de verplichte velden bij Gegevens in en sluit daarna af.",
       errForbidden: "Je hebt geen rechten voor deze actie. Vraag een leidinggevende om toegang.",
       errNotFound: "Deze melding is niet gevonden. Kies een andere kaart op het bord.",
       errGeneric: "Er ging iets mis. Probeer het opnieuw.",
@@ -142,6 +287,11 @@
   };
 
   const BOARD_COLUMNS = ["unassigned", "mine", "claimed_by_others", "waiting", "resolved"];
+  const CATEGORY_CODES = ["pay", "sick", "transport", "housing", "contract", "safety", "intake"];
+  const PRIORITY_CODES = ["urgent", "high", "normal", "low"];
+  const LANGUAGE_CODES = ["en", "nl", "pl", "ro", "other"];
+  const NEXT_ACTION_CODES = ["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"];
+  const QUEUE_CODES = ["intake", "operations", "payroll", "safety", "restricted_welfare"];
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
   const DEFAULT_REF_NAME_RE = /^Worker\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,})/i;
 
@@ -154,8 +304,10 @@
     detail: null,
     mode: window.location.pathname === "/faqs" || window.location.hash === "#faqs" ? "faqs" : "board", // "board" | "faqs"
     search: "",
+    boardFilter: "all",
     selectedId: null,
-    detailsOpen: false,
+    caseTab: "chat", // "chat" | "details" (used below 1360px and on phone)
+    menuOpen: false,
     faqData: null,
     faqSearch: "",
     selectedFaqKey: null,
@@ -163,10 +315,9 @@
     faqError: "",
     showFaqImport: false,
     faqImportText: "",
-    composerMode: "reply",
-    draft: "",
-    sendingReply: false,
-    pendingReplyIdemKey: null,
+    // Composer drafts live in memory only (never localStorage), one entry per case.
+    // Each entry keeps the reply and the internal note apart, so text can never move from one to the other.
+    drafts: new Map(),
     showResolve: false,
     showReconcile: false,
     autosaveMsg: "",
@@ -175,16 +326,79 @@
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const L = () => COPY[state.lang] || COPY.en;
+  const fmt = (s, vars = {}) => String(s ?? "").replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
+  const humanize = (code) => {
+    const s = String(code ?? "").replace(/_/g, " ").trim();
+    return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+  };
+  const labelOf = (map, code) => (map && map[code]) || humanize(code);
+  const clip = (s, n) => {
+    const t = String(s ?? "");
+    return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+  };
+  const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const dayTimeOf = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   let presenceTimer = null;
 
   function applyTheme() {
     document.documentElement.dataset.theme = state.theme;
   }
 
+  // ---------- Composer drafts and personal-data check ----------
+
+  function draftEntry(caseId) {
+    let entry = state.drafts.get(caseId);
+    if (!entry) {
+      entry = { mode: "reply", reply: "", note: "", idem: null, pii: null, bsnOkFor: null, sending: false };
+      state.drafts.set(caseId, entry);
+    }
+    return entry;
+  }
+
+  const IBAN_RE = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b/gi;
+  const BSN_RE = /(?<![\d.])(\d{3})[ .-]?(\d{3})[ .-]?(\d{3})(?!\d)/g;
+
+  function looksLikeIban(text) {
+    for (const m of String(text).matchAll(IBAN_RE)) {
+      if ((m[0].match(/\d/g) || []).length >= 10) return true;
+    }
+    return false;
+  }
+
+  // Dutch BSN "11-proef": 9*d1 + 8*d2 + ... + 2*d8 - 1*d9 must be divisible by 11.
+  function looksLikeBsn(text) {
+    for (const m of String(text).matchAll(BSN_RE)) {
+      const d = `${m[1]}${m[2]}${m[3]}`.split("").map(Number);
+      if (d.every((x) => x === 0)) continue;
+      let sum = 0;
+      for (let i = 0; i < 8; i += 1) sum += d[i] * (9 - i);
+      sum -= d[8];
+      if (sum % 11 === 0) return true;
+    }
+    return false;
+  }
+
+  function piiKind(text) {
+    if (looksLikeIban(text)) return "iban";
+    if (looksLikeBsn(text)) return "bsn";
+    return null;
+  }
+
+  // ---------- Display helpers ----------
+
   function workerDisplayName(item) {
     const raw = String(item?.worker_profile?.display_name ?? item?.display_name ?? "").trim();
     if (!raw || RAW_ID_RE.test(raw) || DEFAULT_REF_NAME_RE.test(raw)) return L().workerFallback;
     return raw;
+  }
+
+  // When no real name is known, add the last 4 characters of the masked phone so cards can be told apart.
+  function workerLabel(item) {
+    const name = workerDisplayName(item);
+    if (name !== L().workerFallback) return name;
+    const phone = String(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "");
+    const tail = phone.replace(/[^0-9a-z]/gi, "").slice(-4);
+    return tail ? `${name} ··${tail}` : name;
   }
 
   function actorDisplayName(actor, staffDir, workerName) {
@@ -235,13 +449,19 @@
     return json;
   }
 
-  function formatWindowBadge(status, remainingMin) {
-    if (status === "closed") return "24h: Closed";
-    if (remainingMin == null) return "24h: Active";
-    const hrs = Math.floor(remainingMin / 60);
-    const mins = remainingMin % 60;
-    if (status === "closing_soon") return `24h: <4h (${hrs}h ${mins}m)`;
-    return `24h: ${hrs}h ${mins}m`;
+  function windowLabel(channel, status, remainingMin) {
+    const w = L().win;
+    if (channel === "Telegram") return w.none;
+    if (status === "closed") return w.closed;
+    if (remainingMin == null) return w.open;
+    const h = Math.floor(remainingMin / 60);
+    const m = remainingMin % 60;
+    return fmt(status === "closing_soon" ? w.soon : w.left, { h, m });
+  }
+
+  function windowClass(channel, status) {
+    if (channel === "Telegram") return "";
+    return status === "closed" ? "p-closed" : status === "closing_soon" ? "p-closing_soon" : "p-open";
   }
 
   function toDatetimeLocal(iso) {
@@ -291,6 +511,7 @@
       workerDisplayName(c),
       channelOf(c),
       c.category || "",
+      labelOf(L().categories, c.category),
       c.priority || "",
       c.state || "",
       c.summary || "",
@@ -326,6 +547,10 @@
     }, 25000);
   }
 
+  function collisionText(viewers) {
+    return fmt(L().alsoViewing, { names: viewers.map((v) => v.display_name).join(", ") });
+  }
+
   function renderCollisionBar() {
     const bar = $("#dkCollision");
     if (!bar || !state.detail) return;
@@ -335,7 +560,7 @@
       return;
     }
     bar.hidden = false;
-    bar.textContent = `⚠ Also viewing: ${viewers.map((v) => v.display_name).join(", ")}`;
+    bar.textContent = collisionText(viewers);
   }
 
   function faqKeyOf(c) {
@@ -362,18 +587,16 @@
     render();
   }
 
+  // No case is opened automatically: the board starts full width, and a case opens when a moderator picks one.
   async function refreshAll(selectId) {
     const prevId = state.selectedId;
     state.data = await api("/api/cases");
     if (selectId !== undefined) state.selectedId = selectId;
-    const rows = filteredCases();
     if (state.selectedId && !state.data.cases.some((c) => c.case_id === state.selectedId)) {
-      state.selectedId = rows[0]?.case_id ?? null;
-    } else if (!state.selectedId && rows[0]) {
-      state.selectedId = rows[0].case_id;
+      state.selectedId = null;
     }
     if (state.selectedId !== prevId) {
-      state.detailsOpen = false;
+      state.caseTab = "chat";
     }
     state.detail = state.selectedId ? await api(`/api/cases/${encodeURIComponent(state.selectedId)}`) : null;
     if (state.mode === "faqs" || !state.faqData) {
@@ -383,35 +606,42 @@
     render();
   }
 
+  function closeCase() {
+    state.selectedId = null;
+    state.detail = null;
+    state.showResolve = false;
+    state.showReconcile = false;
+    render();
+  }
+
   function renderBoardCardHtml(c, col) {
     const isLate = c.due_at && Date.parse(c.due_at) < Date.now() && c.state !== "resolved";
-    const dueText = c.due_at ? new Date(c.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const dueText = c.due_at ? dayTimeOf(c.due_at) : "";
     const channel = channelOf(c);
-    const winClass = c.window_status === "closed" ? "p-closed" : c.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
-    const winLabel = channel === "Telegram" ? "No 24h limit" : formatWindowBadge(c.window_status, c.window_remaining_minutes);
-    const name = workerDisplayName(c);
-    const stateLbl = L().stateLabels[c.state] || c.state;
+    const name = workerLabel(c);
     const prioLbl = L().priorityLabels[c.priority] || c.priority;
-    const waitReason = c.waiting_on && c.waiting_on !== "none" ? (L().waitingReasons[c.waiting_on] || c.waiting_on) : "";
+    const waitReason = c.waiting_on && c.waiting_on !== "none" ? (L().waitingReasons[c.waiting_on] || humanize(c.waiting_on)) : "";
     const isUnassigned = col === "unassigned" && c.state === "open" && !c.assignee;
+    const owner = col === "claimed_by_others" && c.assignee ? fmt(L().takenBy, { name: actorDisplayName(c.assignee, [], "") }) : "";
     const previewText = cardPreviewText(c);
+    const winCls = windowClass(channel, c.window_status);
 
     return `
       <div role="listitem" class="dk-board-card" data-id="${esc(c.case_id)}" aria-current="${c.case_id === state.selectedId}" tabindex="0">
-        <div class="dk-r1">
-          <span style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+        <div class="dk-card-top">
+          <span class="dk-pills">
             <span class="dk-pill p-ch-${channel.toLowerCase()}">${esc(channel)}</span>
             <span class="dk-pill p-${esc(c.priority)}">${esc(prioLbl)}</span>
           </span>
-          <span class="dk-pill ${winClass}">${esc(winLabel)}</span>
+          <span class="dk-pill ${winCls}">${esc(windowLabel(channel, c.window_status, c.window_remaining_minutes))}</span>
         </div>
-        <b>${esc(name)}</b>
+        <b class="dk-card-name">${esc(name)}</b>
         ${previewText ? `<span class="dk-prev">${esc(previewText)}</span>` : ""}
         <div class="dk-card-foot">
           <span class="dk-meta">
-            <span>${esc(stateLbl)}</span>
+            ${owner ? `<span>${esc(owner)}</span>` : ""}
             ${waitReason ? `<span class="dk-pill p-human">${esc(waitReason)}</span>` : ""}
-            ${dueText ? `<span class="dk-pill dk-due ${isLate ? "late" : ""}">${esc(L().duePrefix)} ${esc(dueText)}</span>` : ""}
+            ${dueText ? `<span class="dk-due ${isLate ? "late" : ""}">${esc(L().duePrefix)} ${esc(dueText)}</span>` : ""}
           </span>
           ${isUnassigned ? `<button type="button" class="btn btn-p dk-card-claim" data-card-claim="${esc(c.case_id)}" data-version="${c.version}">${esc(L().claimShort)}</button>` : ""}
         </div>
@@ -426,14 +656,23 @@
     });
     document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === state.lang)));
 
+    const app = $("#dkApp");
     $("#dkLogin").hidden = Boolean(state.staff);
-    $("#dkApp").hidden = !state.staff;
-    $("#dkApp").dataset.mode = state.mode;
+    app.hidden = !state.staff;
+    app.dataset.mode = state.mode;
+    app.classList.toggle("has-case", state.mode === "board" && Boolean(state.detail));
+    app.classList.toggle("menu-open", state.menuOpen);
+    const menuBtn = $("#dkMenuBtn");
+    if (menuBtn) {
+      menuBtn.setAttribute("aria-expanded", String(state.menuOpen));
+      menuBtn.setAttribute("aria-label", L().menu);
+    }
     if (!state.staff || !state.data) return;
 
     const ctrl = state.data.automation_control;
     const ksBtn = $("#dkKillSwitch");
     ksBtn.textContent = ctrl.automation_enabled ? L().autoOn : L().autoPaused;
+    ksBtn.title = L().autoTitle;
     ksBtn.className = "dk-ks" + (ctrl.automation_enabled ? "" : " off");
     ksBtn.disabled = !state.staff.canManageKillSwitch;
 
@@ -441,8 +680,7 @@
     $("#dkDutyLbl").textContent = state.duty ? L().dutyOn : L().dutyOff;
     $("#dkMe").innerHTML = `<b>${esc(state.staff.displayName)}</b><small>${esc(state.lang === "nl" ? state.staff.roleNl : state.staff.roleEn)}</small>`;
 
-    // Top bar: no duplicated counts (board headers carry column counts).
-    // Only show an alert bar if unconfirmed sends require manual review.
+    // Only show an alert bar if unconfirmed sends require manual review (no duplicated counts).
     const unknownCount = state.data.unknown_replies?.length || state.data.counts?.unknown_outbox || 0;
     const todayBar = $("#dkToday");
     if (state.mode === "board" && unknownCount > 0) {
@@ -456,9 +694,9 @@
       todayBar.hidden = true;
     }
 
-    // Left rail: ONLY Board / FAQs mode switch (no 11 Triage views, no 6 queues).
+    // Mode bar: ONLY Board / FAQ answers (no Triage views, no queues).
     $("#dkSide").innerHTML =
-      `<div class="dk-mode-seg" role="group" aria-label="Desk mode">
+      `<div class="dk-mode-seg" role="group" aria-label="${esc(L().menu)}">
         <button type="button" data-mode="board" aria-pressed="${state.mode === "board"}">${esc(L().modeBoard)}</button>
         <button type="button" data-mode="faqs" aria-pressed="${state.mode === "faqs"}">${esc(L().modeFaqs)}</button>
       </div>`;
@@ -469,13 +707,11 @@
       return;
     }
 
-    // Moderator Board: 5 columns — Unassigned / Mine / Claimed by others / Waiting / Resolved.
-    // Empty columns are hidden.
+    // Board: New / Mine / Others have it / Waiting / Done. Empty columns are hidden.
     const rows = filteredCases();
     const grouped = { unassigned: [], mine: [], claimed_by_others: [], waiting: [], resolved: [] };
     for (const c of rows) {
-      const col = boardColumnOf(c, state.staff.actor);
-      grouped[col].push(c);
+      grouped[boardColumnOf(c, state.staff.actor)].push(c);
     }
 
     const colTitles = {
@@ -486,13 +722,22 @@
       resolved: L().colResolved,
     };
 
-    const visibleCols = BOARD_COLUMNS.filter((col) => grouped[col].length > 0);
+    const nonEmpty = BOARD_COLUMNS.filter((col) => grouped[col].length > 0);
+    if (state.boardFilter !== "all" && !nonEmpty.includes(state.boardFilter)) state.boardFilter = "all";
+    const visibleCols = state.boardFilter === "all" ? nonEmpty : [state.boardFilter];
+    // Phone: segment chips instead of sideways-scrolling columns.
+    const chips = nonEmpty.length > 1
+      ? `<div class="dk-chips" role="group" aria-label="${esc(L().modeBoard)}">
+          <button type="button" class="dk-chip" data-filter="all" aria-pressed="${state.boardFilter === "all"}">${esc(L().showAll)} <b>${rows.length}</b></button>
+          ${nonEmpty.map((col) => `<button type="button" class="dk-chip" data-filter="${col}" aria-pressed="${state.boardFilter === col}">${esc(colTitles[col])} <b>${grouped[col].length}</b></button>`).join("")}
+        </div>`
+      : "";
     const boardBody = visibleCols.length
-      ? `<div class="dk-board" id="dkBoard">${visibleCols.map((col) => `
+      ? `${chips}<div class="dk-board" id="dkBoard">${visibleCols.map((col) => `
           <section class="dk-col" data-col="${col}" aria-label="${esc(colTitles[col])}">
             <header class="dk-col-hdr">
               <span>${esc(colTitles[col])}</span>
-              <span class="dk-pill" data-col-count="${col}">${grouped[col].length}</span>
+              <span class="dk-count" data-col-count="${col}">${grouped[col].length}</span>
             </header>
             <div class="dk-col-cards" role="list">
               ${grouped[col].map((c) => renderBoardCardHtml(c, col)).join("")}
@@ -541,21 +786,25 @@
     renderCase();
   }
 
+  function intakeLabel(key, required) {
+    return `${esc(L().intake[key])}${required ? " *" : ""}`;
+  }
+
   function renderIntakeFormFields(category, form) {
     const f = form || {};
+    const ph = L().intake.ph;
     if (category === "pay") {
+      const docs = L().intake.docs;
       return `
         <div class="dk-form-grid">
-          <label>Period *<input data-intake="period" value="${esc(f.period || "")}" placeholder="e.g. Week 48" /></label>
-          <label>Hours disputed *<input type="number" step="0.5" data-intake="hours_disputed" value="${esc(f.hours_disputed ?? "")}" placeholder="e.g. 6" /></label>
+          <label>${intakeLabel("period", true)}<input data-intake="period" value="${esc(f.period || "")}" placeholder="${esc(ph.period)}" /></label>
+          <label>${intakeLabel("hours_disputed", true)}<input type="number" step="0.5" data-intake="hours_disputed" value="${esc(f.hours_disputed ?? "")}" placeholder="${esc(ph.hours)}" /></label>
         </div>
         <div class="dk-form-col">
-          <label>Docs status
+          <label>${intakeLabel("docs_status")}
             <select data-intake="docs_status">
               <option value="" ${!f.docs_status ? "selected" : ""}>—</option>
-              <option value="none" ${f.docs_status === "none" ? "selected" : ""}>None</option>
-              <option value="requested" ${f.docs_status === "requested" ? "selected" : ""}>Requested</option>
-              <option value="received_verified" ${f.docs_status === "received_verified" ? "selected" : ""}>Received & verified</option>
+              ${["none", "requested", "received_verified"].map((v) => `<option value="${v}" ${f.docs_status === v ? "selected" : ""}>${esc(docs[v])}</option>`).join("")}
             </select>
           </label>
         </div>`;
@@ -565,60 +814,67 @@
       return `
         <p class="dk-privacy-note">${esc(L().noDiagnosisNotice)}</p>
         <div class="dk-form-grid">
-          <label>Reported at *<input type="datetime-local" data-intake="reported_at" value="${esc(toDatetimeLocal(f.reported_at))}" /></label>
-          <label>First sick date *<input type="date" data-intake="first_sick_date" value="${esc(f.first_sick_date || "")}" /></label>
-          <label>Expected duration *<input data-intake="expected_duration" value="${esc(f.expected_duration || "")}" placeholder="e.g. 2 days" /></label>
-          <label>Shifts to cover<input data-intake="shifts_to_cover" value="${esc(f.shifts_to_cover || "")}" placeholder="e.g. Thu early" /></label>
+          <label>${intakeLabel("reported_at", true)}<input type="datetime-local" data-intake="reported_at" value="${esc(toDatetimeLocal(f.reported_at))}" /></label>
+          <label>${intakeLabel("first_sick_date", true)}<input type="date" data-intake="first_sick_date" value="${esc(f.first_sick_date || "")}" /></label>
+          <label>${intakeLabel("expected_duration", true)}<input data-intake="expected_duration" value="${esc(f.expected_duration || "")}" placeholder="${esc(ph.duration)}" /></label>
+          <label>${intakeLabel("shifts_to_cover")}<input data-intake="shifts_to_cover" value="${esc(f.shifts_to_cover || "")}" placeholder="${esc(ph.shifts)}" /></label>
         </div>
-        <label class="dk-chk"><input type="checkbox" data-intake="arbodienst_notified" ${f.arbodienst_notified ? "checked" : ""} /> Arbodienst notified</label>`;
+        <label class="dk-chk"><input type="checkbox" data-intake="arbodienst_notified" ${f.arbodienst_notified ? "checked" : ""} /> ${intakeLabel("arbodienst_notified")}</label>`;
     }
     if (category === "transport") {
       return `
         <div class="dk-form-grid">
-          <label>Date<input type="date" data-intake="date" value="${esc(f.date || "")}" /></label>
-          <label>Shift<input data-intake="shift" value="${esc(f.shift || "")}" placeholder="e.g. Early 06:00" /></label>
+          <label>${intakeLabel("date")}<input type="date" data-intake="date" value="${esc(f.date || "")}" /></label>
+          <label>${intakeLabel("shift")}<input data-intake="shift" value="${esc(f.shift || "")}" placeholder="${esc(ph.shift)}" /></label>
         </div>
         <div class="dk-form-col">
-          <label>Pickup point<input data-intake="pickup_point" value="${esc(f.pickup_point || "")}" placeholder="e.g. PICKUP-ZUID-04" /></label>
-          <label class="dk-chk"><input type="checkbox" data-intake="confirmed" ${f.confirmed ? "checked" : ""} /> Pickup confirmed</label>
+          <label>${intakeLabel("pickup_point")}<input data-intake="pickup_point" value="${esc(f.pickup_point || "")}" placeholder="${esc(ph.pickup)}" /></label>
+          <label class="dk-chk"><input type="checkbox" data-intake="confirmed" ${f.confirmed ? "checked" : ""} /> ${intakeLabel("confirmed")}</label>
         </div>`;
     }
     if (category === "housing") {
       return `
         <div class="dk-form-col">
-          <label>Location code<input data-intake="location_code" value="${esc(f.location_code || "")}" placeholder="e.g. HSG-ROT-12" /></label>
-          <label>Issue<input data-intake="issue" value="${esc(f.issue || "")}" placeholder="e.g. Boiler no hot water" /></label>
-          <label class="dk-chk"><input type="checkbox" data-intake="safety_flag" ${f.safety_flag ? "checked" : ""} /> Safety flag</label>
+          <label>${intakeLabel("location_code")}<input data-intake="location_code" value="${esc(f.location_code || "")}" placeholder="${esc(ph.location)}" /></label>
+          <label>${intakeLabel("issue")}<input data-intake="issue" value="${esc(f.issue || "")}" placeholder="${esc(ph.issue)}" /></label>
+          <label class="dk-chk"><input type="checkbox" data-intake="safety_flag" ${f.safety_flag ? "checked" : ""} /> ${intakeLabel("safety_flag")}</label>
         </div>`;
     }
     if (category === "contract") {
       return `
         <div class="dk-form-grid">
-          <label>Doc type<input data-intake="doc_type" value="${esc(f.doc_type || "")}" placeholder="e.g. Phase A extension" /></label>
-          <label>Deadline<input type="date" data-intake="deadline" value="${esc(f.deadline || "")}" /></label>
+          <label>${intakeLabel("doc_type")}<input data-intake="doc_type" value="${esc(f.doc_type || "")}" placeholder="${esc(ph.docType)}" /></label>
+          <label>${intakeLabel("deadline")}<input type="date" data-intake="deadline" value="${esc(f.deadline || "")}" /></label>
         </div>`;
     }
     return `
       <div class="dk-form-col">
-        <label>Location code<input data-intake="location_code" value="${esc(f.location_code || "")}" placeholder="Site code" /></label>
-        <label>Summary note<input data-intake="summary_note" value="${esc(f.summary_note || "")}" placeholder="Operational context" /></label>
-        <label class="dk-chk"><input type="checkbox" data-intake="callback_requested" ${f.callback_requested ? "checked" : ""} /> Callback requested</label>
+        <label>${intakeLabel("location_code")}<input data-intake="location_code" value="${esc(f.location_code || "")}" placeholder="${esc(ph.site)}" /></label>
+        <label>${intakeLabel("summary_note")}<input data-intake="summary_note" value="${esc(f.summary_note || "")}" placeholder="${esc(ph.note)}" /></label>
+        <label class="dk-chk"><input type="checkbox" data-intake="callback_requested" ${f.callback_requested ? "checked" : ""} /> ${intakeLabel("callback_requested")}</label>
       </div>`;
   }
 
   function missingResolveFields(triage) {
     const f = triage.intake_form || {};
+    const t = L().intake;
     const miss = [];
     if (triage.category === "pay") {
-      if (!String(f.period ?? "").trim()) miss.push("Period");
-      if (f.hours_disputed === undefined || f.hours_disputed === null || String(f.hours_disputed).trim() === "") miss.push("Hours disputed");
+      if (!String(f.period ?? "").trim()) miss.push(t.period);
+      if (f.hours_disputed === undefined || f.hours_disputed === null || String(f.hours_disputed).trim() === "") miss.push(t.hours_disputed);
     }
     if (triage.category === "sick") {
-      if (!String(f.reported_at ?? "").trim()) miss.push("Reported at");
-      if (!String(f.first_sick_date ?? "").trim()) miss.push("First sick date");
-      if (!String(f.expected_duration ?? "").trim()) miss.push("Expected duration");
+      if (!String(f.reported_at ?? "").trim()) miss.push(t.reported_at);
+      if (!String(f.first_sick_date ?? "").trim()) miss.push(t.first_sick_date);
+      if (!String(f.expected_duration ?? "").trim()) miss.push(t.expected_duration);
     }
     return miss;
+  }
+
+  // ---------- FAQ answers ----------
+
+  function faqStatusLabel(status) {
+    return labelOf(L().faqStatus, status);
   }
 
   function renderFaqListAndEditor() {
@@ -626,27 +882,26 @@
     const q = state.faqSearch.trim().toLowerCase();
     const list = fd.cards.filter((c) => {
       if (!q) return true;
-      return [c.card_id, c.intent, c.locale, c.status, c.text, c.policy_owner || "", c.approved_by || "", c.fallback_queue]
+      return [c.card_id, c.intent, humanize(c.intent), c.locale, c.status, faqStatusLabel(c.status), c.text, c.policy_owner || "", c.approved_by || "", c.fallback_queue]
         .join(" ").toLowerCase().includes(q);
     });
 
     const conflictBanner = fd.conflicts.length
       ? `<div class="dk-faq-conflict-bar" role="alert" id="dkFaqConflictBanner">
-          <span>⚠ FAQ CONFLICT DETECTED (${fd.conflicts.length}): neither conflicting card is auto-served.</span>
-          ${fd.conflicts.map((cf) => `<span>• <b>${esc(cf.intent)} (${esc(cf.locale)})</b>: ${esc(cf.card_ids.join(" vs "))} — retire one to resolve.</span>`).join("")}
+          ${fd.conflicts.map((cf) => `<span>${esc(fmt(L().faqClashBanner, { topic: humanize(cf.intent), lang: String(cf.locale || "").toUpperCase() }))}</span>`).join("")}
         </div>`
       : "";
 
     $("#dkList").innerHTML =
       `<div class="dk-lhead">
         <div class="dk-lhead-top">
-          <div style="display:flex;gap:8px;align-items:center">
-            <button type="button" class="btn" data-act="back-to-board" style="min-height:28px;padding:0 8px;font-size:12px">← ${esc(L().backToBoard)}</button>
+          <div class="dk-lhead-title">
+            <button type="button" class="btn btn-sm" data-act="back-to-board">← ${esc(L().backToBoard)}</button>
             <h2>${esc(L().faqTitle)}</h2>
           </div>
-          <div style="display:flex;gap:6px;align-items:center">
-            <span class="dk-pill">${fd.servable_count}/${fd.total_count} servable</span>
-            <button type="button" class="btn" id="dkFaqImportToggle" style="min-height:28px;padding:0 8px;font-size:12px">${esc(L().faqImportBtn)}</button>
+          <div class="dk-lhead-tools">
+            <span class="dk-pill">${esc(fmt(L().faqLive, { n: fd.servable_count, t: fd.total_count }))}</span>
+            <button type="button" class="btn btn-sm" id="dkFaqImportToggle">${esc(L().faqImportBtn)}</button>
           </div>
         </div>
         <input type="search" id="dkFaqSearch" value="${esc(state.faqSearch)}" placeholder="${esc(L().faqSearchPlaceholder)}" />
@@ -659,21 +914,18 @@
               return `
                 <button type="button" role="listitem" class="dk-row" data-faq-key="${esc(key)}" aria-current="${key === state.selectedFaqKey}">
                   <span class="dk-r1">
-                    <span>
-                      <b>${esc(c.card_id)}</b>
-                      <span class="dk-pill p-${esc(c.status)}">${esc(c.status.toUpperCase())}</span>
-                      ${c.conflict ? `<span class="dk-pill p-conflict">CONFLICT</span>` : ""}
-                      ${c.synthetic ? `<span class="dk-pill">SYNTHETIC</span>` : ""}
+                    <b>${esc(humanize(c.intent))} · ${esc(String(c.locale || "").toUpperCase())}</b>
+                    <span class="dk-pills">
+                      <span class="dk-pill p-${esc(c.status)}">${esc(faqStatusLabel(c.status))}</span>
+                      ${c.conflict ? `<span class="dk-pill p-conflict">${esc(L().faqClash)}</span>` : ""}
+                      ${c.synthetic ? `<span class="dk-pill">${esc(L().faqTest)}</span>` : ""}
                     </span>
-                    <span class="dk-pill">${esc(c.locale.toUpperCase())} · v${c.version}</span>
                   </span>
                   <span class="dk-prev">${esc(c.text)}</span>
                   <span class="dk-meta">
-                    <span>intent: <b>${esc(c.intent)}</b></span>
-                    <span>queue: ${esc(c.fallback_queue)}</span>
-                    <span>owner: ${esc(c.policy_owner || "—")}</span>
-                    <span>approved_by: ${esc(c.approved_by || "—")}</span>
-                    <span>review_by: ${esc(c.review_by)}</span>
+                    <span>${esc(L().faqTeam)}: ${esc(labelOf(L().queues, c.fallback_queue))}</span>
+                    <span>${esc(L().faqOwner)}: ${esc(c.policy_owner || "—")}</span>
+                    <span>${esc(L().faqCheckBy)}: ${esc(c.review_by || "—")}</span>
                   </span>
                 </button>`;
             }).join("")
@@ -692,14 +944,14 @@
 
     const importCard = state.showFaqImport
       ? `<section class="dk-card">
-          <h3><span>Manual Notion Sync v1 — Import JSON (Draft only)</span><button type="button" class="btn" id="dkFaqImportClose" style="min-height:24px;padding:0 8px;font-size:11px">Close</button></h3>
-          <p class="dk-note">Upload or paste a JSON array matching frozen <code>contracts/faq-card.schema.json</code>. Whole file is rejected if any card fails schema or GDPR checks. All imported cards land as <b>draft</b> only (never auto-approved).</p>
+          <h3><span>${esc(L().faqImportTitle)}</span><button type="button" class="btn btn-sm" id="dkFaqImportClose">${esc(L().close)}</button></h3>
+          <p class="dk-note">${esc(L().faqImportHelp)}</p>
           <form id="dkFaqImportForm" class="dk-faq-form dk-form-col">
             <input type="file" id="dkFaqFile" accept=".json,application/json" />
             <textarea id="dkFaqImportJson" placeholder='[{"card_id":"FAQ-EXAMPLE", ...}]'>${esc(state.faqImportText)}</textarea>
             <div class="dk-comp-row">
-              <span class="dk-note">Offline file import only — no live Notion API call.</span>
-              <button type="submit" class="btn btn-p">Validate &amp; Import as Draft</button>
+              <span class="dk-note">${esc(L().faqImportOffline)}</span>
+              <button type="submit" class="btn btn-p">${esc(L().faqImportGo)}</button>
             </div>
           </form>
         </section>`
@@ -711,75 +963,86 @@
       return;
     }
 
+    const topic = humanize(sel.intent);
+    const lang = String(sel.locale || "").toUpperCase();
+    const others = (sel.conflicting_card_ids || []).map((id) => {
+      const other = fd.cards.find((c) => c.card_id === id && c.locale === sel.locale);
+      return other ? `“${clip(other.text, 60)}”` : id;
+    }).join(", ");
+
     box.innerHTML = `
       <div class="dk-chead">
         <div class="dk-chead-row">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <div class="dk-chead-title">
             <button type="button" class="btn dk-backbtn" data-act="back">← ${esc(L().back)}</button>
-            <h2>${esc(sel.card_id)}</h2>
-            <span class="dk-pill p-${esc(sel.status)}">${esc(sel.status.toUpperCase())}</span>
-            <span class="dk-pill">${esc(sel.intent)} · ${esc(sel.locale.toUpperCase())} · v${sel.version}</span>
-            <span class="dk-pill">${esc(sel.sup_id)} · ${esc(sel.fallback_queue)}</span>
-            <span class="dk-pill">synthetic: ${sel.synthetic ? "true" : "false"}</span>
-            ${sel.conflict ? `<span class="dk-pill p-conflict">CONFLICT with ${esc(sel.conflicting_card_ids.join(", "))}</span>` : ""}
+            <h2>${esc(topic)} · ${esc(lang)}</h2>
+            <span class="dk-pill p-${esc(sel.status)}">${esc(faqStatusLabel(sel.status))}</span>
+            ${sel.conflict ? `<span class="dk-pill p-conflict">${esc(L().faqClash)}</span>` : ""}
           </div>
-          <span class="dk-note">Only status=approved (non-conflicting) cards can be served.</span>
         </div>
+        <span class="dk-note">${esc(L().faqServeNote)}</span>
       </div>
       <div class="dk-faq-wrap">
         ${importCard}
-        ${sel.conflict ? `<div class="dk-err" role="alert">Conflict: multiple approved cards exist for <b>${esc(sel.intent)} (${esc(sel.locale)})</b> (${esc([sel.card_id, ...sel.conflicting_card_ids].sort().join(" vs "))}). Neither is auto-served. Retire one card before saving changes as approved.</div>` : ""}
+        ${sel.conflict ? `<div class="dk-err" role="alert">${esc(fmt(L().faqClashDetail, { others }))}</div>` : ""}
         ${state.faqError ? `<div class="dk-err" role="alert" id="dkFaqErr">${esc(state.faqError)}</div>` : ""}
         <section class="dk-card">
-          <h3><span>Edit FAQ Card</span><span>v${sel.version} · ${esc(sel.environment)}</span></h3>
+          <h3><span>${esc(L().faqEditTitle)}</span><span>${esc(fmt(L().faqVersion, { v: sel.version }))}</span></h3>
           <form id="dkFaqEditForm" class="dk-faq-form dk-form-col">
-            <label>Answer text (max 1024 chars · GDPR-checked: no BSN, IBAN, DOB, address, diagnosis, payslip doc, or ID copy)
+            <label>${esc(L().faqAnswerLabel)}
               <textarea id="dkFaqText" maxlength="1024" required>${esc(sel.text)}</textarea>
             </label>
             <div class="dk-form-grid">
-              <label>Status
+              <label>${esc(L().faqStatusLabel)}
                 <select id="dkFaqStatus">
-                  <option value="draft" ${sel.status === "draft" ? "selected" : ""}>draft</option>
-                  <option value="approved" ${sel.status === "approved" ? "selected" : ""}>approved</option>
-                  <option value="retired" ${sel.status === "retired" ? "selected" : ""}>retired</option>
+                  ${["draft", "approved", "retired"].map((s) => `<option value="${s}" ${sel.status === s ? "selected" : ""}>${esc(faqStatusLabel(s))}</option>`).join("")}
                 </select>
               </label>
-              <label>Fallback queue
+              <label>${esc(L().faqFallbackLabel)}
                 <select id="dkFaqQueue">
-                  ${["intake", "operations", "payroll", "safety", "restricted_welfare"].map((q) => `<option value="${q}" ${sel.fallback_queue === q ? "selected" : ""}>${q}</option>`).join("")}
+                  ${QUEUE_CODES.map((q) => `<option value="${q}" ${sel.fallback_queue === q ? "selected" : ""}>${esc(labelOf(L().queues, q))}</option>`).join("")}
                 </select>
               </label>
-              <label>Policy owner (required to approve)
-                <input id="dkFaqOwner" value="${esc(sel.policy_owner || "")}" placeholder="e.g. SYNTH-OWNER-PAYROLL" />
+              <label>${esc(L().faqOwnerLabel)}
+                <input id="dkFaqOwner" value="${esc(sel.policy_owner || "")}" placeholder="SYNTH-OWNER-PAYROLL" />
               </label>
-              <label>Approved by (required to approve)
-                <input id="dkFaqApprover" value="${esc(sel.approved_by || "")}" placeholder="e.g. SYNTH-OWNER-PAYROLL" />
+              <label>${esc(L().faqApproverLabel)}
+                <input id="dkFaqApprover" value="${esc(sel.approved_by || "")}" placeholder="SYNTH-OWNER-PAYROLL" />
               </label>
-              <label>Review by (YYYY-MM-DD)
+              <label>${esc(L().faqCheckByLabel)}
                 <input id="dkFaqReviewBy" type="date" value="${esc(sel.review_by)}" required />
-              </label>
-              <label>Source ref (read-only)
-                <input value="${esc(sel.source_ref)}" disabled />
               </label>
             </div>
             <div class="dk-comp-row">
-              <span class="dk-note">Editing an approved card bumps version to v${sel.version + 1} and preserves v${sel.version} in history.</span>
+              <span class="dk-note">${esc(fmt(L().faqBumpNote, { next: sel.version + 1, cur: sel.version }))}</span>
               <button type="submit" class="btn btn-p" id="dkFaqSaveBtn">${esc(L().faqSaveBtn)}</button>
             </div>
           </form>
         </section>
 
         <section class="dk-card">
-          <h3><span>${esc(L().faqHistory)}</span><span>${state.faqHistory.length} version(s)</span></h3>
+          <h3><span>${esc(L().faqHistory)}</span><span>${esc(fmt(L().faqVersions, { n: state.faqHistory.length }))}</span></h3>
           ${state.faqHistory.map((h) => `
             <div class="dk-faq-hist-row">
               <div class="dk-r1">
-                <span><b>v${h.version}</b> <span class="dk-pill p-${esc(h.status)}">${esc(h.status.toUpperCase())}</span> ${h.is_current ? `<span class="dk-pill p-open">CURRENT</span>` : ""}</span>
-                <span class="dk-note">by ${esc(h.updated_by)} · owner: ${esc(h.policy_owner || "—")} · approved_by: ${esc(h.approved_by || "—")}</span>
+                <span><b>${esc(fmt(L().faqVersion, { v: h.version }))}</b> <span class="dk-pill p-${esc(h.status)}">${esc(faqStatusLabel(h.status))}</span> ${h.is_current ? `<span class="dk-pill p-open">${esc(L().faqCurrent)}</span>` : ""}</span>
+                <span class="dk-note">${esc(L().faqUpdatedBy)}: ${esc(h.updated_by)} · ${esc(L().faqOwner)}: ${esc(h.policy_owner || "—")} · ${esc(L().faqApprovedBy)}: ${esc(h.approved_by || "—")}</span>
               </div>
               <div>${esc(h.text)}</div>
             </div>`).join("")}
         </section>
+
+        <details class="dk-tech">
+          <summary>${esc(L().faqTech)}</summary>
+          <dl class="dk-kv">
+            <dt>${esc(L().faqTechId)}</dt><dd>${esc(sel.card_id)}</dd>
+            <dt>${esc(L().faqTechCode)}</dt><dd>${esc(sel.intent)}</dd>
+            <dt>${esc(L().faqTechSup)}</dt><dd>${esc(sel.sup_id || "—")}</dd>
+            <dt>${esc(L().faqTechEnv)}</dt><dd>${esc(sel.environment || "—")}</dd>
+            <dt>${esc(L().faqTechTest)}</dt><dd>${esc(sel.synthetic ? L().yes : L().no)}</dd>
+            <dt>${esc(L().faqSourceLabel)}</dt><dd>${esc(sel.source_ref || "—")}</dd>
+          </dl>
+        </details>
       </div>`;
     wireFaqPaneEvents();
   }
@@ -799,24 +1062,193 @@
     }
   }
 
+  // ---------- Case: header, chat + composer, details pane ----------
+
+  function renderComposer(k, channel, isMine, isWindowClosed, canFreeReply, approvedTemplates) {
+    const entry = draftEntry(k.case_id);
+    const isNote = entry.mode === "note";
+    const replyLocked = !isNote && !canFreeReply;
+    const frameLabel = isNote ? L().noteFrame : fmt(L().replyFrame, { channel });
+    const placeholder = isNote ? L().notePlaceholder : fmt(L().replyPlaceholder, { channel });
+    const piiMsg = entry.pii === "iban" ? L().piiIban : entry.pii === "bsn" ? L().piiBsn : "";
+
+    const closedSection = approvedTemplates.length > 0
+      ? `<div class="dk-tpl-box">
+          <strong>${esc(L().windowExpired)}</strong>
+          ${approvedTemplates.map((t) => `
+            <div class="dk-tpl-item">
+              <div>
+                <b>${esc(t.template_name)}</b> <span class="dk-pill">${esc(t.language.toUpperCase())}</span>
+                <div class="dk-tpl-prev">${esc(t.body_preview)}</div>
+              </div>
+              <button type="button" class="btn btn-p" data-tpl-send="${esc(t.template_id)}" ${isMine ? "" : "disabled"}>${esc(L().sendTemplate)}</button>
+            </div>`).join("")}
+        </div>`
+      : `<p class="dk-window-closed-msg" id="dkWindowClosedMsg">${esc(L().windowClosedNoTemplates)}</p>`;
+
+    return `
+      <form class="dk-comp ${isNote ? "is-note" : "is-reply"}" id="dkComp">
+        <div class="dk-comp-row">
+          <div class="dk-cmodes" role="group" aria-label="${esc(L().composerLabel)}">
+            <button type="button" class="dk-cmode" data-cmode="reply" aria-pressed="${!isNote}">${esc(L().replyTab)}</button>
+            <button type="button" class="dk-cmode" data-cmode="note" aria-pressed="${isNote}">${esc(L().noteTab)}</button>
+          </div>
+          ${!isNote && !isMine && k.state !== "resolved" ? `<small class="dk-hint">${esc(L().claimToReply)}</small>` : ""}
+        </div>
+        ${!isNote && isWindowClosed
+          ? closedSection
+          : `<div class="dk-frame" data-frame="${isNote ? "note" : "reply"}">
+              <label class="dk-frame-lbl" for="dkDraft"><i aria-hidden="true"></i>${esc(frameLabel)}</label>
+              <textarea id="dkDraft" ${replyLocked ? "disabled" : ""} placeholder="${esc(placeholder)}">${esc(isNote ? entry.note : entry.reply)}</textarea>
+            </div>
+            <div class="dk-pii" id="dkPiiWarn" role="alert" ${piiMsg ? "" : "hidden"}>
+              <span>${esc(piiMsg)}</span>
+              ${entry.pii === "bsn" ? `<button type="button" class="btn btn-sm" data-pii-override="bsn">${esc(L().piiOverride)}</button>` : ""}
+            </div>
+            <div class="dk-comp-row">
+              <small class="dk-privacy">${esc(L().privacyNotice)}</small>
+              <span class="dk-send">
+                <small class="dk-kbd-hint">${esc(L().sendHint)}</small>
+                <button type="submit" id="dkSendBtn" class="btn ${isNote ? "btn-note" : "btn-p"}" ${entry.sending || replyLocked ? "disabled" : ""}>${esc(entry.sending ? L().sending : (isNote ? L().saveNote : L().sendReply))}</button>
+              </span>
+            </div>`}
+      </form>`;
+  }
+
+  function renderDetailsPane(ctx) {
+    const { k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff } = ctx;
+    const kv = L().kv;
+    const fl = L().fields;
+    const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
+    const openTasks = (tasks || []).filter((t) => t.status !== "done").length;
+
+    return `
+      <aside class="dk-dpane" id="dkDetails" aria-label="${esc(L().details)}">
+        <section class="dk-card">
+          <h3>${esc(L().workerCard)}</h3>
+          <dl class="dk-kv">
+            <dt>${esc(kv.name)}</dt><dd>${esc(wName)}</dd>
+            <dt>${esc(kv.phone)}</dt><dd>${esc(wp.masked_phone)}</dd>
+            <dt>${esc(kv.language)}</dt><dd>${esc(labelOf(L().languages, wp.language))}</dd>
+            ${wp.site_code ? `<dt>${esc(kv.site)}</dt><dd>${esc(wp.site_code)}</dd>` : ""}
+            ${wp.pickup_code ? `<dt>${esc(kv.pickup)}</dt><dd>${esc(wp.pickup_code)}</dd>` : ""}
+            ${wp.housing_code ? `<dt>${esc(kv.housing)}</dt><dd>${esc(wp.housing_code)}</dd>` : ""}
+            <dt>${esc(kv.messages)}</dt><dd>${esc(wp.opt_in_status === "opted_out" ? L().optedOut : L().optedIn)}</dd>
+            <dt>${esc(kv.intro)}</dt><dd>${esc(conv.first_contact_disclosed_at ? L().disclosureSent : L().disclosurePending)}</dd>
+          </dl>
+          <div class="dk-assign-bar">
+            <label>${esc(L().assigneeLabel)}
+              <select id="dkAssignSel" ${k.state === "resolved" ? "disabled" : ""}>
+                <option value="">${esc(L().unassignedOpt)}</option>
+                ${eligibleStaff.map((s) => `<option value="${esc(s.actor)}" ${k.assignee === s.actor ? "selected" : ""}>${esc(s.display_name)}</option>`).join("")}
+              </select>
+            </label>
+            ${suggested && k.state !== "resolved" && k.assignee !== suggested.actor ? `<span class="dk-suggest">${esc(L().suggestedLabel)}: <b>${esc(suggested.display_name)}</b> <button type="button" class="btn btn-sm" data-suggest="${esc(suggested.actor)}">${esc(L().applyBtn)}</button></span>` : ""}
+          </div>
+        </section>
+
+        <section class="dk-card">
+          <h3><span>${esc(L().triageCard)}</span><span class="dk-autosave" id="dkAutosaveLbl">${esc(state.autosaveMsg)}</span></h3>
+          <div class="dk-form-grid">
+            <label>${esc(fl.category)}
+              <select data-triage="category">
+                ${CATEGORY_CODES.map((cat) => `<option value="${cat}" ${triage.category === cat ? "selected" : ""}>${esc(labelOf(L().categories, cat))}</option>`).join("")}
+              </select>
+            </label>
+            <label>${esc(fl.priority)}
+              <select data-triage="priority">
+                ${PRIORITY_CODES.map((p) => `<option value="${p}" ${triage.priority === p ? "selected" : ""}>${esc(L().priorityLabels[p] || p)}</option>`).join("")}
+              </select>
+            </label>
+            <label>${esc(fl.due)}<input type="datetime-local" data-triage="due_at" value="${esc(toDatetimeLocal(triage.due_at))}" /></label>
+            <label>${esc(fl.language)}
+              <select data-triage="language">
+                ${LANGUAGE_CODES.map((lg) => `<option value="${lg}" ${triage.language === lg ? "selected" : ""}>${esc(labelOf(L().languages, lg))}</option>`).join("")}
+              </select>
+            </label>
+            <label>${esc(fl.nextAction)}
+              <select data-triage="next_action_type">
+                ${NEXT_ACTION_CODES.map((at) => `<option value="${at}" ${triage.next_action_type === at ? "selected" : ""}>${esc(labelOf(L().nextActions, at))}</option>`).join("")}
+              </select>
+            </label>
+            <label>${esc(fl.waitingOn)}
+              <select data-triage="waiting_on">
+                ${["none", "worker", "internal"].map((w) => `<option value="${w}" ${triage.waiting_on === w ? "selected" : ""}>${esc(w === "none" ? L().waitingNone : (L().waitingReasons[w] || humanize(w)))}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <div class="dk-form-col">
+            <label>${esc(fl.nextStep)}<input data-triage="next_action_text" value="${esc(triage.next_action_text || "")}" placeholder="${esc(fl.nextStepPh)}" /></label>
+            <label>${esc(fl.summary)}<input data-triage="summary" value="${esc(triage.summary || "")}" placeholder="${esc(fl.summaryPh)}" /></label>
+            ${triage.waiting_since ? `<small class="dk-note">${esc(fmt(fl.waitingSince, { t: new Date(triage.waiting_since).toLocaleString() }))}</small>` : ""}
+          </div>
+          ${(allTags || []).length ? `
+            <div class="dk-tag-picker" role="group" aria-label="${esc(fl.labels)}">
+              ${allTags.map((tag) => `<button type="button" class="dk-tag-btn ${(triage.tags || []).includes(tag) ? "on" : ""}" aria-pressed="${(triage.tags || []).includes(tag)}" data-toggle-tag="${esc(tag)}">${esc(labelOf(L().tags, tag))}</button>`).join("")}
+            </div>` : ""}
+        </section>
+
+        <section class="dk-card">
+          <h3>${esc(L().intakeCard)}: ${esc(labelOf(L().categories, triage.category))}</h3>
+          ${renderIntakeFormFields(triage.category, triage.intake_form)}
+        </section>
+
+        <section class="dk-card">
+          <h3><span>${esc(L().tasksCard)}</span><span class="dk-count">${openTasks}</span></h3>
+          ${(tasks || []).length
+            ? tasks.map((t) => `
+                <div class="dk-task-item ${t.status === "done" ? "done" : ""}">
+                  <div>
+                    <div><b>${esc(t.title)}</b></div>
+                    <small class="dk-note">${esc(L().duePrefix)} ${esc(dayTimeOf(t.due_at))}</small>
+                  </div>
+                  ${t.status !== "done" ? `
+                    <div class="dk-task-acts">
+                      <button type="button" class="btn btn-sm" data-task-snooze="${esc(t.task_id)}" title="${esc(L().snoozeTitle)}">${esc(L().snooze)}</button>
+                      <button type="button" class="btn btn-sm btn-p" data-task-done="${esc(t.task_id)}" title="${esc(L().doneTitle)}">${esc(L().done)}</button>
+                    </div>` : ""}
+                </div>`).join("")
+            : `<small class="dk-note">${esc(L().noFollowUps)}</small>`}
+          <form id="dkTaskForm" class="dk-form-col">
+            <input id="dkTaskTitle" placeholder="${esc(L().taskPh)}" required />
+            <div class="dk-task-new">
+              <input id="dkTaskDue" type="datetime-local" required />
+              <button type="submit" class="btn btn-p btn-sm">${esc(L().addBtn)}</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="dk-card dk-hist">
+          <h3>${esc(L().outcome)}</h3>
+          <p class="dk-note">${k.outcome ? `${esc(outcomeEntry ? outcomeEntry[1] : k.outcome.code)} · ${esc(actorDisplayName(k.outcome.confirmed_by, staffDir, wName))}` : esc(L().notResolved)}</p>
+          <h3>${esc(L().history)}</h3>
+          <ol>
+            ${(k.history || []).map((h) => `<li><b>${esc(timeOf(h.at))} · ${esc(actorDisplayName(h.actor, staffDir, wName))}</b>${esc(L().stateLabels[h.from] || h.from)} → ${esc(L().stateLabels[h.to] || h.to)}${h.reason ? ` (${esc(h.reason)})` : ""}</li>`).join("")}
+            ${(caseEvents || []).slice(-8).map((ev) => `<li><b>${esc(timeOf(ev.created_at))} · ${esc(actorDisplayName(ev.actor, staffDir, wName))}</b>${esc(labelOf(L().events, ev.event_type))}${ev.reason ? ` (${esc(ev.reason)})` : ""}</li>`).join("")}
+          </ol>
+        </section>
+      </aside>`;
+  }
+
   function renderCase() {
     const box = $("#dkCase");
+    box.dataset.tab = state.caseTab;
     if (state.showReconcile && state.data?.unknown_replies?.length) {
-      box.innerHTML = `<div class="dk-chead"><h2>${esc(L().reconcileTitle)}</h2><p style="margin:0;color:var(--muted)">${esc(L().reconcileSub)}</p></div>` +
+      box.innerHTML = `<div class="dk-cmain"><div class="dk-chead"><h2>${esc(L().reconcileTitle)}</h2><p class="dk-note">${esc(L().reconcileSub)}</p></div>` +
         `<div class="dk-conv">` +
         state.data.unknown_replies.map((r) => `
           <div class="dk-b">
             <div>${esc(r.body)}</div>
-            <div class="dk-cacts" style="margin-top:8px">
+            <div class="dk-cacts">
               <button type="button" class="btn btn-p" data-recon="${esc(r.reply_id)}" data-res="accepted">${esc(L().markSent)}</button>
               <button type="button" class="btn btn-danger" data-recon="${esc(r.reply_id)}" data-res="failed">${esc(L().markFailed)}</button>
             </div>
-          </div>`).join("") + `</div>`;
+          </div>`).join("") + `</div></div>`;
       return;
     }
 
     if (!state.detail) {
-      box.innerHTML = `<div class="dk-empty">${esc(L().noCase)}</div>`;
+      box.innerHTML = "";
       return;
     }
     const {
@@ -856,58 +1288,45 @@
 
     const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
     const channel = channelOf(k);
-    const replyLabel = k.channel === "Telegram" ? L().replyTabTelegram : L().replyTab;
-    const winCls = conv.window_status === "closed" ? "p-closed" : conv.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
-    const winLabel = channel === "Telegram" ? "No 24h limit" : formatWindowBadge(conv.window_status, conv.window_remaining_minutes);
-    const wName = workerDisplayName(wp);
+    // The composer names the channel from case.channel only (never guessed from the conversation id).
+    const composerChannel = k.channel === "Telegram" ? "Telegram" : "WhatsApp";
+    const wName = workerLabel(wp);
     const stateLbl = L().stateLabels[k.state] || k.state;
     const prioLbl = L().priorityLabels[triage.priority] || triage.priority;
-    const autoLbl = L().autoModeLabels[conv.automation_state] || conv.automation_state;
-    const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
-
-    const composerClosedSection = approvedTemplates.length > 0
-      ? `<div class="dk-tpl-box">
-          <strong>${esc(L().windowExpired)}</strong>
-          ${approvedTemplates.map((t) => `
-            <div class="dk-tpl-item">
-              <div>
-                <b>${esc(t.template_name)}</b> <span class="dk-pill">${esc(t.language.toUpperCase())}</span>
-                <div style="color:var(--muted);margin-top:2px">${esc(t.body_preview)}</div>
-              </div>
-              <button type="button" class="btn btn-p" data-tpl-send="${esc(t.template_id)}" ${isMine ? "" : "disabled"}>${esc(L().sendTemplate)}</button>
-            </div>`).join("")}
-        </div>`
-      : `<p class="dk-window-closed-msg" id="dkWindowClosedMsg">${esc(L().windowClosedNoTemplates)}</p>`;
+    const autoLbl = L().autoModeLabels[conv.automation_state] || humanize(conv.automation_state);
 
     box.innerHTML = `
-      <div class="dk-collision" id="dkCollision" ${activeViewers?.length ? "" : "hidden"}>
-        ${activeViewers?.length ? `⚠ Also viewing: ${esc(activeViewers.map((v) => v.display_name).join(", "))}` : ""}
-      </div>
-      <div class="dk-chead">
-        <div class="dk-chead-row">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <button type="button" class="btn dk-backbtn" data-act="back">← ${esc(L().back)}</button>
-            <h2>${esc(wName)}</h2>
+      <div class="dk-cmain">
+        <div class="dk-collision" id="dkCollision" ${activeViewers?.length ? "" : "hidden"}>${activeViewers?.length ? esc(collisionText(activeViewers)) : ""}</div>
+        <div class="dk-chead">
+          <div class="dk-chead-row">
+            <div class="dk-chead-title">
+              <button type="button" class="btn btn-sm dk-closebtn" data-act="back">← ${esc(L().caseBack)}</button>
+              <h2>${esc(wName)}</h2>
+            </div>
+            <div class="dk-cacts">${actions.join("")}</div>
+          </div>
+          <div class="dk-pills">
             <span class="dk-pill p-ch-${channel.toLowerCase()}">${esc(channel)}</span>
             <span class="dk-pill p-${esc(triage.priority)}">${esc(prioLbl)}</span>
             <span class="dk-pill">${esc(stateLbl)}</span>
-            <span class="dk-pill p-${conv.automation_state}">${esc(autoLbl)}</span>
-            <span class="dk-pill ${winCls}">${esc(winLabel)}</span>
+            <span class="dk-pill p-${esc(conv.automation_state)}">${esc(autoLbl)}</span>
+            <span class="dk-pill ${windowClass(channel, conv.window_status)}">${esc(windowLabel(channel, conv.window_status, conv.window_remaining_minutes))}</span>
             ${wp.opt_in_status === "opted_out" ? `<span class="dk-pill p-urgent">${esc(L().optedOut)}</span>` : ""}
             ${k.reopen_count ? `<span class="dk-pill">${esc(L().reopenedPrefix)} ${k.reopen_count}×</span>` : ""}
           </div>
-          <div class="dk-cacts">${actions.join("")}</div>
+          ${state.showResolve ? `
+            <div class="dk-resolve">
+              ${missFields.length ? `<div class="dk-privacy-note">${esc(L().resolveNeedFields)} <b>${esc(missFields.join(", "))}</b></div>` : ""}
+              <div class="dk-cacts">
+                ${L().outcomes.map(([code, lbl]) => `<button type="button" class="btn btn-p" data-resolve="${code}">${esc(lbl)}</button>`).join("")}
+              </div>
+            </div>` : ""}
         </div>
-        ${state.showResolve ? `
-          <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--line)">
-            ${missFields.length ? `<div class="dk-privacy-note">${esc(L().resolveNeedFields)} <b>${esc(missFields.join(", "))}</b></div>` : ""}
-            <div class="dk-cacts">
-              ${L().outcomes.map(([code, lbl]) => `<button type="button" class="btn btn-p" data-resolve="${code}">${esc(lbl)}</button>`).join("")}
-            </div>
-          </div>` : ""}
-      </div>
-
-      <div class="dk-body">
+        <div class="dk-ctabs" role="tablist">
+          <button type="button" role="tab" data-ctab="chat" aria-selected="${state.caseTab === "chat"}">${esc(L().tabChat)}</button>
+          <button type="button" role="tab" data-ctab="details" aria-selected="${state.caseTab === "details"}">${esc(L().tabDetails)}</button>
+        </div>
         <div class="dk-thread">
           <div class="dk-conv">
             ${timeline.map((m) => {
@@ -917,154 +1336,38 @@
               <div class="dk-b ${esc(m.kind)} ${m.state === "suppressed" ? "suppressed" : ""}">
                 <div>${esc(m.body)}</div>
                 <small>
-                  <span>${esc(sender)} · ${new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                  <span>${esc(sender)} · ${esc(timeOf(m.at))}</span>
                   <span>
                     ${stLabel ? `<span class="dk-pill">${esc(stLabel)}</span>` : ""}
-                    ${m.state === "failed" && m.reply_id ? `<button type="button" class="btn" style="min-height:24px;padding:0 8px" data-retry="${esc(m.reply_id)}" data-body="${esc(m.body)}">${esc(L().retrySend)}</button>` : ""}
+                    ${m.state === "failed" && m.reply_id ? `<button type="button" class="btn btn-sm" data-retry="${esc(m.reply_id)}" data-body="${esc(m.body)}">${esc(L().retrySend)}</button>` : ""}
                   </span>
                 </small>
               </div>`;
             }).join("")}
           </div>
-
-          <form class="dk-comp" id="dkComp">
-            <div class="dk-comp-row">
-              <div class="dk-cacts">
-                <button type="button" class="btn ${state.composerMode === "reply" ? "btn-p" : ""}" data-cmode="reply">${esc(replyLabel)}</button>
-                <button type="button" class="btn ${state.composerMode === "note" ? "btn-warn" : ""}" data-cmode="note">${esc(L().noteTab)}</button>
-              </div>
-              ${state.composerMode === "reply" && !isMine && k.state !== "resolved" ? `<small style="color:var(--urgent)">${esc(L().claimToReply)}</small>` : ""}
-            </div>
-
-            ${state.composerMode === "reply" && isWindowClosed
-              ? composerClosedSection
-              : `<textarea id="dkDraft" ${state.composerMode === "reply" && !canFreeReply ? "disabled" : ""} placeholder="${esc(state.composerMode === "note" ? L().noteTab : replyLabel)}">${esc(state.draft)}</textarea>
-                <div class="dk-comp-row">
-                  <span></span>
-                  <button type="submit" id="dkSendBtn" class="btn ${state.composerMode === "note" ? "btn-warn" : "btn-p"}" ${state.sendingReply || (state.composerMode === "reply" && !canFreeReply) ? "disabled" : ""}>${esc(state.sendingReply ? L().sending : (state.composerMode === "note" ? L().saveNote : L().sendReply))}</button>
-                </div>`}
-          </form>
+          ${renderComposer(k, composerChannel, isMine, isWindowClosed, canFreeReply, approvedTemplates)}
         </div>
+      </div>
+      ${renderDetailsPane({ k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff })}`;
 
-        <details class="dk-details" id="dkDetails"${state.detailsOpen ? " open" : ""}>
-          <summary class="dk-details-summary" id="dkDetailsToggle">${esc(L().details)}</summary>
-          <aside class="dk-details-body dk-hist" id="dkSidebar">
-            <section class="dk-card">
-              <h3><span>${esc(L().workerCard)}</span><span class="dk-pill">${esc(wp.language.toUpperCase())}</span></h3>
-              <dl class="dk-kv">
-                <dt>Name</dt><dd>${esc(wName)}</dd>
-                <dt>Phone</dt><dd>${esc(wp.masked_phone)}</dd>
-                ${wp.site_code ? `<dt>Site</dt><dd>${esc(wp.site_code)}</dd>` : ""}
-                ${wp.pickup_code ? `<dt>Pickup</dt><dd>${esc(wp.pickup_code)}</dd>` : ""}
-                ${wp.housing_code ? `<dt>Housing</dt><dd>${esc(wp.housing_code)}</dd>` : ""}
-                <dt>Opt-in</dt><dd>${esc(wp.opt_in_status === "opted_out" ? L().optedOut : "Active")}</dd>
-                <dt>Intro</dt><dd>${esc(conv.first_contact_disclosed_at ? L().disclosureSent : L().disclosurePending)}</dd>
-              </dl>
-              <div class="dk-assign-bar">
-                <label>${esc(L().assigneeLabel)}:
-                  <select id="dkAssignSel" ${k.state === "resolved" ? "disabled" : ""}>
-                    <option value="">${esc(L().unassignedOpt)}</option>
-                    ${eligibleStaff.map((s) => `<option value="${esc(s.actor)}" ${k.assignee === s.actor ? "selected" : ""}>${esc(s.display_name)}</option>`).join("")}
-                  </select>
-                </label>
-                ${suggested && k.state !== "resolved" && k.assignee !== suggested.actor ? `<span class="dk-suggest">${esc(L().suggestedLabel)}: <b>${esc(suggested.display_name)}</b> <button type="button" class="btn" style="min-height:22px;padding:0 6px;font-size:11px" data-suggest="${esc(suggested.actor)}">${esc(L().applyBtn)}</button></span>` : ""}
-              </div>
-            </section>
-
-            <section class="dk-card">
-              <h3><span>${esc(L().triageCard)}</span><span style="font-size:10px;color:var(--teal-text)" id="dkAutosaveLbl">${esc(state.autosaveMsg)}</span></h3>
-              <div class="dk-form-grid">
-                <label>Category
-                  <select data-triage="category">
-                    ${["pay", "sick", "transport", "housing", "contract", "safety", "intake"].map((cat) => `<option value="${cat}" ${triage.category === cat ? "selected" : ""}>${cat}</option>`).join("")}
-                  </select>
-                </label>
-                <label>Priority
-                  <select data-triage="priority">
-                    ${["urgent", "high", "normal", "low"].map((p) => `<option value="${p}" ${triage.priority === p ? "selected" : ""}>${esc(L().priorityLabels[p] || p)}</option>`).join("")}
-                  </select>
-                </label>
-                <label>Due date<input type="datetime-local" data-triage="due_at" value="${esc(toDatetimeLocal(triage.due_at))}" /></label>
-                <label>Language
-                  <select data-triage="language">
-                    ${["en", "nl", "pl", "ro", "other"].map((lg) => `<option value="${lg}" ${triage.language === lg ? "selected" : ""}>${lg.toUpperCase()}</option>`).join("")}
-                  </select>
-                </label>
-                <label>Next action
-                  <select data-triage="next_action_type">
-                    ${["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"].map((at) => `<option value="${at}" ${triage.next_action_type === at ? "selected" : ""}>${at.replace(/_/g, " ")}</option>`).join("")}
-                  </select>
-                </label>
-                <label>Waiting on
-                  <select data-triage="waiting_on">
-                    ${["none", "worker", "internal"].map((w) => `<option value="${w}" ${triage.waiting_on === w ? "selected" : ""}>${w === "none" ? "—" : esc(L().waitingReasons[w] || w)}</option>`).join("")}
-                  </select>
-                </label>
-              </div>
-              <div class="dk-form-col">
-                <label>Next step<input data-triage="next_action_text" value="${esc(triage.next_action_text || "")}" placeholder="Concrete next step..." /></label>
-                <label>Summary<input data-triage="summary" value="${esc(triage.summary || "")}" placeholder="Short case summary..." /></label>
-                ${triage.waiting_since ? `<small style="color:var(--muted)">Waiting since: ${new Date(triage.waiting_since).toLocaleString()}</small>` : ""}
-              </div>
-              <div class="dk-tag-picker">
-                ${(allTags || []).map((tag) => `<button type="button" class="dk-tag-btn ${(triage.tags || []).includes(tag) ? "on" : ""}" data-toggle-tag="${esc(tag)}">#${esc(tag)}</button>`).join("")}
-              </div>
-            </section>
-
-            <section class="dk-card">
-              <h3><span>${esc(L().intakeCard)} (${esc(triage.category)})</span></h3>
-              ${renderIntakeFormFields(triage.category, triage.intake_form)}
-              <small style="color:var(--muted)">${esc(L().privacyNotice)}</small>
-            </section>
-
-            <section class="dk-card">
-              <h3><span>${esc(L().tasksCard)}</span><span>${(tasks || []).filter((t) => t.status !== "done").length}</span></h3>
-              ${(tasks || []).length
-                ? tasks.map((t) => `
-                    <div class="dk-task-item ${t.status === "done" ? "done" : ""}">
-                      <div>
-                        <div><b>${esc(t.title)}</b></div>
-                        <small style="color:var(--muted)">${esc(L().duePrefix)} ${new Date(t.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small>
-                      </div>
-                      ${t.status !== "done" ? `
-                        <div style="display:flex;gap:4px">
-                          <button type="button" class="btn" style="min-height:24px;padding:0 6px;font-size:11px" data-task-snooze="${esc(t.task_id)}" title="Snooze 1 day">+1d</button>
-                          <button type="button" class="btn btn-p" style="min-height:24px;padding:0 6px;font-size:11px" data-task-done="${esc(t.task_id)}" title="Complete">✓</button>
-                        </div>` : ""}
-                    </div>`).join("")
-                : `<small style="color:var(--muted)">${esc(L().noFollowUps)}</small>`}
-              <form id="dkTaskForm" class="dk-form-col" style="margin-top:4px">
-                <input id="dkTaskTitle" placeholder="Follow-up note..." required />
-                <div style="display:flex;gap:4px">
-                  <input id="dkTaskDue" type="datetime-local" required />
-                  <button type="submit" class="btn btn-p" style="min-height:30px;padding:0 10px">${esc(L().addBtn)}</button>
-                </div>
-              </form>
-            </section>
-
-            <section class="dk-card">
-              <h3>${esc(L().outcome)}</h3>
-              <p style="margin:0;color:var(--muted)">${k.outcome ? `${esc(outcomeEntry ? outcomeEntry[1] : k.outcome.code)} · ${esc(actorDisplayName(k.outcome.confirmed_by, staffDir, wName))}` : esc(L().notResolved)}</p>
-              <h3>${esc(L().history)}</h3>
-              <ol>
-                ${(k.history || []).map((h) => `<li><b>${new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${esc(actorDisplayName(h.actor, staffDir, wName))}</b>${esc(L().stateLabels[h.from] || h.from)} → ${esc(L().stateLabels[h.to] || h.to)}${h.reason ? ` (${esc(h.reason)})` : ""}</li>`).join("")}
-                ${(caseEvents || []).slice(-8).map((ev) => `<li><b>${new Date(ev.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${esc(actorDisplayName(ev.actor, staffDir, wName))}</b>${esc(String(ev.event_type || "").replace(/_/g, " "))}${ev.reason ? ` (${esc(ev.reason)})` : ""}</li>`).join("")}
-              </ol>
-            </section>
-          </aside>
-        </details>
-      </div>`;
-
-    const detailsEl = $("#dkDetails");
-    if (detailsEl) {
-      detailsEl.ontoggle = () => { state.detailsOpen = Boolean(detailsEl.open); };
-    }
-
+    const caseId = k.case_id;
     const draftEl = $("#dkDraft");
     if (draftEl) {
       draftEl.oninput = (e) => {
-        state.draft = e.target.value;
-        state.pendingReplyIdemKey = null;
+        const entry = draftEntry(caseId);
+        entry[entry.mode] = e.target.value;
+        if (entry.mode === "reply") entry.idem = null;
+        if (entry.pii) {
+          entry.pii = null;
+          const warn = $("#dkPiiWarn");
+          if (warn) warn.hidden = true;
+        }
+      };
+      draftEl.onkeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault?.();
+          void submitComposer();
+        }
       };
     }
 
@@ -1086,14 +1389,54 @@
     }
   }
 
+  // Sends the current case's draft in its own mode. The case and mode are read once, at the start,
+  // so switching case or mode while a send is in flight can never redirect or clear the wrong draft.
+  async function submitComposer() {
+    if (!state.detail) return;
+    const k = state.detail.case;
+    const entry = draftEntry(k.case_id);
+    if (entry.sending) return;
+    const isNote = entry.mode === "note";
+    const text = (isNote ? entry.note : entry.reply).trim();
+    if (!text) return;
+    const kind = piiKind(text);
+    if (kind === "iban" || (kind === "bsn" && entry.bsnOkFor !== text)) {
+      entry.pii = kind;
+      renderCase();
+      return;
+    }
+    entry.pii = null;
+    const ep = isNote ? `/api/cases/${k.case_id}/notes` : `/api/cases/${k.case_id}/replies`;
+    if (!isNote && !entry.idem) {
+      entry.idem = (typeof crypto !== "undefined" && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+    entry.sending = true;
+    const sendBtn = $("#dkSendBtn");
+    if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = L().sending; }
+    try {
+      await api(ep, "POST", isNote ? { body: text } : { body: text, idempotency_key: entry.idem });
+      if (isNote) entry.note = "";
+      else { entry.reply = ""; entry.idem = null; }
+      entry.bsnOkFor = null;
+      await refreshAll(state.selectedId);
+    } catch (err) {
+      showBanner(friendlyError(err, "errSend"), true);
+    } finally {
+      entry.sending = false;
+      renderCase();
+    }
+  }
+
   async function saveTriagePatch(patch) {
     if (!state.detail) return;
     try {
-      state.autosaveMsg = "Saving...";
+      state.autosaveMsg = L().saving;
       const lbl = $("#dkAutosaveLbl");
       if (lbl) lbl.textContent = state.autosaveMsg;
       await api(`/api/cases/${state.detail.case.case_id}/triage`, "PATCH", patch);
-      state.autosaveMsg = "Saved";
+      state.autosaveMsg = L().saved;
       await refreshAll(state.selectedId);
     } catch (err) {
       state.autosaveMsg = "";
@@ -1128,6 +1471,24 @@
     }
   }
 
+  function openCase(caseId) {
+    state.showReconcile = false;
+    state.showResolve = false;
+    state.autosaveMsg = "";
+    void refreshAll(caseId);
+  }
+
+  function setMode(mode) {
+    state.mode = mode === "faqs" ? "faqs" : "board";
+    state.showReconcile = false;
+    state.faqError = "";
+    state.menuOpen = false;
+    $("#dkApp").classList.remove("open-case");
+    if (state.mode === "faqs") { window.location.hash = "faqs"; void refreshFaqs(); return; }
+    window.location.hash = "";
+    render();
+  }
+
   // Event listeners
   $("#dkLoginForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -1145,7 +1506,9 @@
   $("#dkLogout").onclick = async () => {
     if (presenceTimer) clearInterval(presenceTimer);
     await api("/api/auth/logout", "POST");
-    state.staff = null; state.data = null; state.detail = null;
+    state.staff = null; state.data = null; state.detail = null; state.selectedId = null;
+    state.drafts.clear();
+    state.menuOpen = false;
     render();
   };
   $("#dkKillSwitch").onclick = () => runAction(async () => {
@@ -1157,19 +1520,12 @@
     await api("/api/staff/duty", "POST", { on_duty: state.duty });
   });
   $("#dkThemeBtn").onclick = () => { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); };
+  $("#dkMenuBtn").onclick = () => { state.menuOpen = !state.menuOpen; render(); };
   document.querySelectorAll("[data-lang]").forEach((b) => { b.onclick = () => { state.lang = b.dataset.lang; render(); }; });
 
   $("#dkSide").onclick = (e) => {
     const m = e.target.closest("[data-mode]");
-    if (m) {
-      state.mode = m.dataset.mode === "faqs" ? "faqs" : "board";
-      state.showReconcile = false;
-      state.faqError = "";
-      $("#dkApp").classList.remove("show-side");
-      if (state.mode === "faqs") { window.location.hash = "faqs"; void refreshFaqs(); return; }
-      window.location.hash = "";
-      render();
-    }
+    if (m) setMode(m.dataset.mode);
   };
 
   $("#dkList").onclick = (e) => {
@@ -1181,6 +1537,12 @@
       render();
       return;
     }
+    const chip = e.target.closest("[data-filter]");
+    if (chip) {
+      state.boardFilter = chip.dataset.filter || "all";
+      render();
+      return;
+    }
     const claimBtn = e.target.closest("[data-card-claim]");
     if (claimBtn) {
       e.stopPropagation?.();
@@ -1189,8 +1551,6 @@
       state.showReconcile = false;
       state.showResolve = false;
       state.autosaveMsg = "";
-      state.detailsOpen = false;
-      $("#dkApp").classList.add("open-case");
       void runAction(
         () => api(`/api/cases/${encodeURIComponent(caseId)}/claim`, "POST", { expected_version: version }),
         caseId,
@@ -1205,13 +1565,14 @@
       return;
     }
     const row = e.target.closest("[data-id]");
-    if (row) {
-      state.showReconcile = false;
-      state.showResolve = false;
-      state.autosaveMsg = "";
-      $("#dkApp").classList.add("open-case");
-      void refreshAll(row.dataset.id);
-    }
+    if (row) openCase(row.dataset.id);
+  };
+  $("#dkList").onkeydown = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const card = e.target?.classList?.contains?.("dk-board-card") ? e.target : null;
+    if (!card) return;
+    e.preventDefault?.();
+    openCase(card.dataset.id);
   };
 
   $("#dkCase").onchange = (e) => {
@@ -1262,7 +1623,24 @@
       return;
     }
     const cm = e.target.closest("[data-cmode]");
-    if (cm) { state.composerMode = cm.dataset.cmode; renderCase(); return; }
+    if (cm) {
+      if (state.detail) {
+        const entry = draftEntry(state.detail.case.case_id);
+        entry.mode = cm.dataset.cmode === "note" ? "note" : "reply";
+        entry.pii = null;
+      }
+      renderCase();
+      return;
+    }
+    const tab = e.target.closest("[data-ctab]");
+    if (tab) { state.caseTab = tab.dataset.ctab === "details" ? "details" : "chat"; renderCase(); return; }
+    const piiOk = e.target.closest("[data-pii-override]");
+    if (piiOk && state.detail) {
+      const entry = draftEntry(state.detail.case.case_id);
+      entry.bsnOkFor = (entry.mode === "note" ? entry.note : entry.reply).trim();
+      void submitComposer();
+      return;
+    }
     const rec = e.target.closest("[data-recon]");
     if (rec) { void runAction(() => api(`/api/replies/${rec.dataset.recon}/reconcile`, "POST", { resolution: rec.dataset.res })); return; }
     const ret = e.target.closest("[data-retry]");
@@ -1271,7 +1649,11 @@
     if (resBtn) { state.showResolve = false; void runAction(() => api(`/api/cases/${state.detail.case.case_id}/resolve`, "POST", { expected_version: state.detail.case.version, outcome_code: resBtn.dataset.resolve })); return; }
     const act = e.target.closest("[data-act]");
     if (!act) return;
-    if (act.dataset.act === "back") { $("#dkApp").classList.remove("open-case"); return; }
+    if (act.dataset.act === "back") {
+      if (state.mode === "faqs") { $("#dkApp").classList.remove("open-case"); return; }
+      closeCase();
+      return;
+    }
     if (!state.detail) return;
     const k = state.detail.case, conv = state.detail.conversation;
     if (act.dataset.act === "toggleResolve") { state.showResolve = !state.showResolve; renderCase(); return; }
@@ -1304,10 +1686,10 @@
           review_by: $("#dkFaqReviewBy").value,
           fallback_queue: $("#dkFaqQueue").value,
         });
-        showBanner(`Saved ${sel.card_id} (${sel.locale}).`);
+        showBanner(fmt(L().faqSaved, { id: humanize(sel.intent), lang: String(sel.locale).toUpperCase() }));
         await refreshFaqs(state.selectedFaqKey);
       } catch (err) {
-        state.faqError = err.message || "Failed to save FAQ";
+        state.faqError = err.message || L().faqSaveFailed;
         renderFaqEditorPane();
       }
       return;
@@ -1321,10 +1703,10 @@
         const res = await api("/api/faqs/import", "POST", { raw_json: rawJson });
         state.showFaqImport = false;
         state.faqImportText = "";
-        showBanner(`Imported ${res.count} FAQ card(s) as DRAFT only.`);
+        showBanner(fmt(L().faqImported, { n: res.count }));
         await refreshFaqs();
       } catch (err) {
-        state.faqError = err.message || "Import rejected";
+        state.faqError = err.message || L().faqImportFailed;
         renderFaqEditorPane();
       }
       return;
@@ -1339,31 +1721,7 @@
     }
     if (e.target.id !== "dkComp") return;
     e.preventDefault();
-    if (state.sendingReply) return;
-    const text = state.draft.trim();
-    if (!text || !state.detail) return;
-    const k = state.detail.case;
-    const isNote = state.composerMode === "note";
-    const ep = isNote ? `/api/cases/${k.case_id}/notes` : `/api/cases/${k.case_id}/replies`;
-    if (!isNote && !state.pendingReplyIdemKey) {
-      state.pendingReplyIdemKey = (typeof crypto !== "undefined" && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    }
-    state.sendingReply = true;
-    const sendBtn = $("#dkSendBtn");
-    if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = L().sending; }
-    try {
-      await api(ep, "POST", isNote ? { body: text } : { body: text, idempotency_key: state.pendingReplyIdemKey });
-      state.draft = "";
-      state.pendingReplyIdemKey = null;
-      await refreshAll(state.selectedId);
-    } catch (err) {
-      showBanner(friendlyError(err, "errSend"), true);
-    } finally {
-      state.sendingReply = false;
-      renderCase();
-    }
+    await submitComposer();
   };
 
   $("#dkPhoneTabs").onclick = (e) => {
@@ -1371,19 +1729,18 @@
     if (!b) return;
     document.querySelectorAll("[data-ptab]").forEach((x) => x.removeAttribute("aria-current"));
     b.setAttribute("aria-current", "page");
-    $("#dkApp").classList.remove("open-case", "show-side");
-    if (b.dataset.ptab === "faqs") { state.mode = "faqs"; window.location.hash = "faqs"; void refreshFaqs(); }
-    else { state.mode = "board"; window.location.hash = ""; render(); }
+    $("#dkApp").classList.remove("open-case");
+    setMode(b.dataset.ptab === "faqs" ? "faqs" : "board");
   };
 
   // Command palette (Ctrl+K) + keyboard shortcuts
   let palItems = [], palI = 0;
   function buildPal(q) {
     const all = [
-      { label: L().modeBoard, run: () => { state.mode = "board"; window.location.hash = ""; render(); } },
-      { label: L().modeFaqs, run: () => { state.mode = "faqs"; window.location.hash = "faqs"; void refreshFaqs(); } },
-      { label: "Toggle EN / NL", run: () => { state.lang = state.lang === "en" ? "nl" : "en"; render(); } },
-      { label: "Toggle Light / Dark", run: () => { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); } },
+      { label: L().modeBoard, run: () => setMode("board") },
+      { label: L().modeFaqs, run: () => setMode("faqs") },
+      { label: L().palLang, run: () => { state.lang = state.lang === "en" ? "nl" : "en"; render(); } },
+      { label: L().palTheme, run: () => { state.theme = state.theme === "dark" ? "light" : "dark"; applyTheme(); } },
     ];
     const f = q.trim().toLowerCase();
     palItems = f ? all.filter((x) => x.label.toLowerCase().includes(f)) : all;
@@ -1407,6 +1764,7 @@
   };
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.staff) { e.preventDefault(); openPal(); }
+    if (e.key === "Escape" && state.menuOpen) { state.menuOpen = false; render(); }
   });
 
   // Boot: restore existing session if cookie is valid
