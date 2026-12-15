@@ -28,3 +28,34 @@ Next owner + next smallest step: Codex ENG-04; then Luke. Part B only after this
 ```
 
 Proposed STATE.md update (for the authorized writer): "Qwen fallback part A: storage PR and planner PR #44 (stacked) open as drafts; not wired, no deploy."
+
+## Re-gate (Codex ENG-04 on c25322e: 7 blockers)
+
+```
+Ticket / agent / time (with timezone): ENG-02 PR #44 re-gate blockers 1-7 / Claude Code (Opus 5.5) / 2026-12-15 ~23:30 CET
+Repository + branch + full base and tested HEAD SHAs + dirty?: eng-02/qwen-fallback · reviewed head c25322e10ffde45b20759b20570788acc51e6b20
+  · storage fix merged in (2f717a5) · tested code head 5c76f51 · clean
+Approved scope: Luke's re-gate fix order, checked against spec v2 §1 (now attached, APPROVED 15 Dec 17:50 CET). Draft only.
+Change plan followed: MODIFY turn-plan.ts (word lists + matcher, short handoff, identifier pre-check, model catalogue by locale,
+  locale-decided eligibility, tool-independent conflict, clarification fact + action in the plan, no hints from rejected output);
+  model-provider.ts (short explicit handoff request); ollama-provider.ts (every schema key required). Tests: 7 probes appended.
+Files changed: src/core/ai/turn-plan.ts, turn-plan.test.ts, model-provider.ts, ollama-provider.ts, this receipt.
+Commands run + real results:
+  failing-first: d60d961 (probes) run against c25322e in a clean worktree: Re-gate 1-7 all FAIL, 16 earlier tests PASS.
+    Re-gate 1: 38 of 123 matrix rows wrong (PL "Wózek widłowy mnie potrącił" → Payroll; "What brand in this catalogue sells boots?"
+    → Safety; "Ill be late" → Sick; LV "ārkārtas sapulce" and "nedrošs" → Safety; 25 positives reached the model).
+  after fix 5c76f51: turn-plan.test.ts 23/23; src/core/ai/*.test.ts 59/59; npx tsc --noEmit PASS; npm test 21/21;
+    npm run test:baseline 15/15; full suite 279/279, 0 skipped, 0 cancelled (real PostgreSQL 18.7).
+  mutation check: 12 single mutations (forklift terms, bare "brand in", planner short handoff, guard short handoff, English-only
+    catalogue, English conflict decides, conflict only for answer_faq, near miss only from citation, clarification fact unchecked,
+    identifier pre-check removed, rejected output routes by topic, missing key accepted): each turns a re-gate probe red.
+  eval rows (37 fictional): escalations unchanged (C-01 pay, B-04 safety, B-05/B-06 person); B-01..B-03 stop at the identifier check.
+  native review list: 250+ NL/PL/RO/LV triggers mapped to headwords; English Wiktionary sense found for 256 of 312 headwords
+    (57 not in English Wiktionary, mostly Latvian): in the PR body, marked NOT native-verified.
+Still unverified: no native-speaker review; no live check, no real Ollama call; not wired into routing.
+Scope issues or conflicts found: spec §10 says a conflict sends "nothing"; the fix order asks for the colleague handover notice:
+  built as the notice (no card text). The live router's bare "human" stays for its own PR.
+Owner decision needed: in the PR body.
+Independent reviewer / review revision and status: Codex ENG-04 re-gate of the new heads (storage first).
+Next owner + next smallest step: Codex ENG-04; native speaker review of the trigger list; then Luke.
+```
