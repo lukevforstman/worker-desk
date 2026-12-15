@@ -843,6 +843,12 @@ test("Round 3 A4: escalation topics are NEVER answered from a card, however they
     assert.equal(h.reason, topic, c.card_id);
     assert.equal(h.route.queue, queue, c.card_id);
   }
+  // The cited card alone names the topic, even when Qwen picked create_case with a neutral intent and SUP.
+  const [assembly] = cards[0]!;
+  const viaCase = humanCase(await planWorkerTurn(input("Quick question about this", { cards: [...CARDS, assembly] }), provider(proposal({
+    proposed_tool: "create_case", cited_card_id: "FAQ-ASSEMBLY-POINT", canonical_english_intent: "general_question", case_sup_id: "SUP-11",
+  }))));
+  assert.equal(viaCase.reason, "safety");
   // A high-confidence escalation phrase that also matches a card: a person, and the model is never asked.
   const m = provider(EN_ANSWER("FAQ-PPE-BOOTS", "ppe_boots"));
   assert.equal(humanCase(await planWorkerTurn(input("a forklift hit me, where are the boots?"), m)).reason, "safety");
@@ -857,6 +863,7 @@ test("Round 3 B: the cited card is its CURRENT version, never a historical row w
   for (const v1 of [
     { ...v2, version: 1, intent: "parking", is_current: false, text: "[SYNTHETIC] Old locker text." }, // Codex: historical v1 row first
     { ...v2, version: 1, intent: "parking", text: "[SYNTHETIC] Old locker text." }, // an older version not flagged as historical
+    { ...v2, version: 3, intent: "parking", is_current: false, text: "[SYNTHETIC] Withdrawn v3." }, // the flag wins over a higher number
   ]) {
     const plan = await planWorkerTurn(input("Where is my locker?", { cards: [v1, ...CARDS, v2, parking] }), provider(EN_ANSWER("FAQ-LOCKER", "locker")));
     assert.deepEqual(plan, { kind: "answer_card", card: { card_id: "FAQ-LOCKER", version: 2, locale: "en" }, provider: "stub" }, JSON.stringify(v1));
@@ -897,6 +904,7 @@ test("Round 3 D: a clarification asks for EXACTLY one fact, and the action is th
     ["What time was your pickup and drop-off?", action],
     ["Hoe laat was je ophaling en wat is je lievelingskleur?", action],
     ["What time was your pickup?", "Close the case once the time is known"],
+    ["What time was your pickup?", "Check the pickup time, then close the case"], // the right fact, but the action closes the case
   ]) {
     const plan = humanCase(await planWorkerTurn(input("the bus thing again"), provider(ask(question!, summary))));
     assert.equal(plan.reason, "no_card_match", `${question} / ${summary}`);
