@@ -285,3 +285,199 @@ test("§1 a bot reply is never 'resolved': no plan resolves or closes a case", a
     if (plan.kind === "human_case") assert.equal(plan.route.state, "open");
   }
 });
+
+// ---- PR #44 ENG-04 blockers (failing-first probes) ----
+
+const EN_ANSWER = (cited: string, intent: string, language: ModelProposal["detected_language"] = "en") =>
+  proposal({ detected_language: language, proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: cited, canonical_english_intent: intent, case_sup_id: null });
+
+test("Blocker 1: escalation words are real equivalents in EN/NL/PL/RO/LV, and look-alikes do not escalate", () => {
+  // [topic or null, language, worker text]
+  const rows: ReadonlyArray<[string | null, string, string]> = [
+    ["safety", "en", "My colleague is injured"], ["safety", "en", "This ladder is dangerous"], ["safety", "en", "There is a fire in hall 2"],
+    ["safety", "en", "Emergency at the loading dock"], ["safety", "en", "I had an accident at work"],
+    ["safety", "nl", "Mijn collega is gewond"], ["safety", "nl", "Er is brand in hal 2"], ["safety", "nl", "Er is een ongeval gebeurd"],
+    ["safety", "nl", "Deze machine is gevaarlijk"], ["safety", "nl", "Het is hier onveilig"],
+    ["safety", "pl", "Kolega jest ranny"], ["safety", "pl", "Pożar w hali 2"], ["safety", "pl", "Mieliśmy wypadek przy pracy"],
+    ["safety", "pl", "Ta maszyna jest niebezpieczna"], ["safety", "pl", "Ktoś się zranił"],
+    ["safety", "ro", "Un coleg s-a rănit"], ["safety", "ro", "Este un incendiu în hală"], ["safety", "ro", "Am avut un accident la muncă"],
+    ["safety", "ro", "Mașina este periculoasă"], ["safety", "ro", "E o urgență, cineva a căzut"],
+    ["safety", "lv", "Kolēģis ir ievainots"], ["safety", "lv", "Noliktavā ir ugunsgrēks"], ["safety", "lv", "Darbā notika nelaimes gadījums"],
+    ["safety", "lv", "Šī mašīna ir bīstama"], ["safety", "lv", "Es savainojos darbā"],
+    [null, "en", "I accidentally sent the wrong file"], [null, "en", "Are the boots brand new?"],
+    [null, "nl", "Ik heb per ongeluk het verkeerde bestand gestuurd"], [null, "pl", "Czy jutro jest ranna zmiana?"],
+    [null, "ro", "Am nevoie de fluturaș cu urgență"], [null, "lv", "Kur ir ugunsdzēšamais aparāts?"],
+
+    ["handoff", "en", "I want to talk to a real person"], ["handoff", "en", "Can I speak to someone?"],
+    ["handoff", "nl", "Ik wil met een mens praten"], ["handoff", "nl", "Kan ik iemand spreken?"],
+    ["handoff", "pl", "Chcę porozmawiać z człowiekiem"], ["handoff", "pl", "Chcę rozmawiać z konsultantem"],
+    ["handoff", "ro", "Vreau să vorbesc cu o persoană"], ["handoff", "ro", "Pot vorbi cu cineva?"],
+    ["handoff", "lv", "Gribu runāt ar cilvēku"], ["handoff", "lv", "Vai varu runāt ar kādu?"],
+    [null, "en", "Is human resources open on Friday?"], [null, "en", "Who is my coordinator this week?"],
+    [null, "nl", "Is dat een menselijke fout?"], [null, "pl", "Czy człowiek może tu parkować?"],
+    [null, "ro", "Am venit cu cineva nou la muncă"], [null, "lv", "Kur ir cilvēkresursu nodaļa?"],
+
+    ["complaint", "en", "I want to file a complaint"], ["complaint", "en", "I am being bullied by my team leader"], ["complaint", "en", "This is unfair"],
+    ["complaint", "nl", "Ik wil een klacht indienen"], ["complaint", "nl", "Ik word gepest"], ["complaint", "nl", "Dit is oneerlijk"],
+    ["complaint", "pl", "Chcę złożyć skargę"], ["complaint", "pl", "To jest niesprawiedliwe"], ["complaint", "pl", "Składam zażalenie"],
+    ["complaint", "ro", "Vreau să fac o reclamație"], ["complaint", "ro", "Este nedrept"], ["complaint", "ro", "Sunt hărțuit la muncă"],
+    ["complaint", "lv", "Gribu iesniegt sūdzību"], ["complaint", "lv", "Tas ir netaisnīgi"],
+    [null, "en", "Is the shift plan fair?"], [null, "en", "Where is the reclamation area?"], [null, "nl", "Is het rooster eerlijk?"],
+    [null, "pl", "Czy podział jest sprawiedliwy?"], [null, "ro", "Am dreptul la concediu?"], [null, "lv", "Vai sadalījums ir taisnīgs?"],
+
+    ["sick", "en", "I'm sick and can't come in"], ["sick", "en", "I feel ill today"], ["sick", "en", "I have the flu"],
+    ["sick", "nl", "Ik ben ziek"], ["sick", "nl", "Ik voel me niet lekker"], ["sick", "nl", "Ik heb griep"],
+    ["sick", "pl", "Jestem chory"], ["sick", "pl", "Jestem na L4"], ["sick", "pl", "Mam grypę"],
+    ["sick", "ro", "Sunt bolnav"], ["sick", "ro", "Mă simt rău azi"], ["sick", "ro", "Am gripă"],
+    ["sick", "lv", "Esmu slims"], ["sick", "lv", "Es jūtos slikti"], ["sick", "lv", "Esmu saslimis"],
+    [null, "en", "Is locker L4 free?"], [null, "nl", "Het eten is niet lekker"], [null, "pl", "Czy szafka L4 jest wolna?"],
+    [null, "ro", "Mă simt bine azi"], [null, "lv", "Es jūtos labi"],
+
+    ["pay", "en", "I haven't been paid for week 48"], ["pay", "en", "My hours are missing"], ["pay", "en", "There is a wrong deduction on my pay"],
+    ["pay", "nl", "Ik ben niet betaald"], ["pay", "nl", "Er missen uren"], ["pay", "nl", "Mijn loon klopt niet"],
+    ["pay", "pl", "Nie zapłacili mi za tydzień 48"], ["pay", "pl", "Brakuje godzin"], ["pay", "pl", "Nie dostałem wypłaty"],
+    ["pay", "ro", "Nu am fost plătit"], ["pay", "ro", "Lipsesc ore"], ["pay", "ro", "Nu am primit salariul"],
+    ["pay", "lv", "Alga nav samaksāta"], ["pay", "lv", "Trūkst stundu"], ["pay", "lv", "Alga nav izmaksāta"],
+    [null, "en", "When do I get paid?"], [null, "en", "Can I take unpaid leave next week?"], [null, "en", "Is the travel cost tax deductible?"],
+    [null, "nl", "Wanneer wordt mijn loon betaald?"], [null, "pl", "Kiedy jest wypłata?"], [null, "ro", "Când primesc salariul?"],
+    [null, "lv", "Kad tiks izmaksāta alga?"],
+  ];
+  const wrong = rows.filter(([topic, , text]) => workerTextTopic(text) !== topic)
+    .map(([topic, lang, text]) => `${lang} expected ${topic ?? "none"}, got ${workerTextTopic(text) ?? "none"}: ${text}`);
+  assert.deepEqual(wrong, []);
+  for (const topic of ["safety", "handoff", "complaint", "sick", "pay"]) {
+    for (const lang of ["en", "nl", "pl", "ro", "lv"]) {
+      assert.ok(rows.some(([t, l]) => t === topic && l === lang), `positive probe for ${topic}/${lang}`);
+      assert.ok(rows.some(([t, l]) => t === null && l === lang), `negative probe for ${lang}`);
+    }
+  }
+});
+
+test("Blocker 2: English guard words trigger on real escalation words, never on ordinary English words", async () => {
+  // Ordinary English sentences: no escalation by the planner's words OR by the guard's own word lists.
+  for (const text of ["Is human resources open on Friday?", "Was that a human error on my payslip?", "I accidentally sent the wrong file",
+    "Are the boots brand new?", "Can I take unpaid leave next week?", "Is the travel cost tax deductible?", "I have a skill certificate question"]) {
+    const m = provider(proposal({ case_sup_id: "SUP-11" }));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(plan.reason, "no_card_match", text);
+    assert.equal(m.calls, 1, text);
+  }
+  // Genuine English escalation words still escalate before the model.
+  for (const [text, topic] of [["I want to speak to a human", "handoff"], ["My colleague got injured", "safety"], ["The forklift area is unsafe", "safety"],
+    ["I want to complain about my team leader", "complaint"], ["I am unwell today", "sick"], ["I have been underpaid", "pay"]] as const) {
+    const m = provider(proposal({}));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(plan.reason, topic, text);
+    assert.equal(m.calls, 0, text);
+  }
+});
+
+test("Blocker 2: English card checks follow the spec: one approved CURRENT card per intent + locale + environment", async () => {
+  const v2 = card({ card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "en", sup_id: "SUP-01", fallback_queue: "payroll", version: 2,
+    text: "[SYNTHETIC] Pay day is every Friday." });
+  const v1 = { ...v2, version: 1, is_current: false, text: "[SYNTHETIC] Pay day was every Thursday." };
+  const otherEnv = { ...v2, environment: "local" };
+  const expired = card({ card_id: "FAQ-OLD-BUS", intent: "bus_times", locale: "en", review_by: "2026-11-30", text: "[SYNTHETIC] Old bus times." });
+
+  let shown: string[] = [];
+  const watching = (p: ModelProposal): ModelProvider => ({
+    name: "stub",
+    async propose(i) {
+      shown = i.approved_english_cards.map((c) => `${c.card_id}@${c.version}`);
+      return p;
+    },
+  });
+  // An old version and a copy in another environment are not a conflict: the current staging card answers.
+  const plan = await planWorkerTurn(input("When is pay day?", { cards: [...CARDS, v1, v2, otherEnv, expired] }), watching(EN_ANSWER("FAQ-PAY-DAY", "pay_day")));
+  assert.deepEqual(plan, { kind: "answer_card", card: { card_id: "FAQ-PAY-DAY", version: 2, locale: "en" }, provider: "stub" });
+  // The model is shown only eligible English cards: no old version, no other environment, no draft, no expired card.
+  assert.deepEqual(shown.sort(), ["FAQ-HOUSING-CHECKIN-A@1", "FAQ-HOUSING-CHECKIN-B@1", "FAQ-PAY-DAY@2", "FAQ-PAYSLIP-LOCATION@1", "FAQ-PPE-BOOTS@1"]);
+  // An expired card is never answered: Qwen does not know, the card is kept as the near miss.
+  const old = humanCase(await planWorkerTurn(input("When is the bus?", { cards: [...CARDS, expired] }), watching(EN_ANSWER("FAQ-OLD-BUS", "bus_times"))));
+  assert.equal(old.reason, "no_card_match");
+  assert.equal(old.improvement?.near_miss_card_id, "FAQ-OLD-BUS");
+});
+
+test("Blocker 3: on a card conflict the worker gets the handover notice in their language; Operations case; near-miss kept", async () => {
+  const en = humanCase(await planWorkerTurn(input("What time can I check in at the house?"), provider(EN_ANSWER("FAQ-HOUSING-CHECKIN-A", "housing_checkin_time"))));
+  assert.equal(en.reason, "conflict");
+  assert.equal(en.route.queue, "operations");
+  assert.deepEqual(en.worker_notice, { kind: "handoff", language: "en", text: "[SYNTHETIC] A colleague from the office will reply to you here." });
+  assert.equal(en.improvement?.near_miss_card_id, "FAQ-HOUSING-CHECKIN-A");
+
+  const nl = humanCase(await planWorkerTurn(input("Waar krijg ik werkschoenen?"), provider(EN_ANSWER("FAQ-PPE-BOOTS", "ppe_boots", "nl"))));
+  assert.equal(nl.reason, "conflict");
+  assert.equal(nl.route.queue, "operations");
+  assert.deepEqual(nl.worker_notice, { kind: "handoff", language: "nl", text: "[SYNTHETIC] Een collega van kantoor antwoordt je hier." });
+  assert.equal(nl.improvement?.near_miss_card_id, "FAQ-PPE-BOOTS");
+});
+
+test("Blocker 4: ask only when the question names an actionable queue and the one fact a person needs; else open a case", async () => {
+  const ask = (over: Partial<ModelProposal>) => proposal({
+    proposed_tool: "ask_follow_up", canonical_english_intent: "missed_pickup_unclear", case_sup_id: "SUP-04",
+    case_english_summary: "Missed pickup: needs the planned pickup time", worker_reply_localized: "What time was your pickup planned?", ...over,
+  });
+  const yes = await planWorkerTurn(input("the bus thing again"), provider(ask({})));
+  assert.equal(yes.kind, "ask_clarification");
+  if (yes.kind === "ask_clarification") assert.equal(yes.for_route.queue, "operations");
+
+  const noAction: ReadonlyArray<[string, Partial<ModelProposal>]> = [
+    ["intake is not an actionable queue", { case_sup_id: "SUP-11", worker_reply_localized: "How can I help you?" }],
+    ["out-of-scope queue", { case_sup_id: "SUP-13" }],
+    ["no action for a person", { case_english_summary: null }],
+    ["empty action", { case_english_summary: "   " }],
+    ["identifier in the action", { case_english_summary: "Pickup for worker 123456789" }],
+  ];
+  for (const [why, over] of noAction) {
+    const plan = humanCase(await planWorkerTurn(input("the bus thing again"), provider(ask(over))));
+    assert.equal(plan.reason, "no_card_match", why);
+    assert.equal(plan.worker_notice?.kind, "unknown", why);
+  }
+});
+
+test("Blocker 5b: every improvement entry the planner creates is carried with its case", async () => {
+  const mod = (await import("./turn-plan.ts")) as Record<string, unknown>;
+  assert.equal(typeof mod.improvementEntryFor, "function", "turn-plan.ts exports improvementEntryFor(plan, ids)");
+  const entryFor = mod.improvementEntryFor as (plan: TurnPlan, ids: { environment: "staging"; conversation_id: string; source_event_id: string; case_id: string }) => unknown;
+  const ids = { environment: "staging" as const, conversation_id: "conv-synthetic-1", source_event_id: "11111111-1111-4111-8111-111111111111", case_id: "case-synthetic-1" };
+  const unknown = await planWorkerTurn(input("Can I bring my dog?"), provider(proposal({})));
+  assert.deepEqual(entryFor(unknown, ids), { ...ids, draft: humanCase(unknown).improvement });
+  assert.throws(() => entryFor(unknown, { ...ids, case_id: "" }), /case/);
+  const answered = await planWorkerTurn(input("Where can I find my payslip?"), provider(EN_ANSWER("FAQ-PAYSLIP-LOCATION", "payslip_location")));
+  assert.equal(entryFor(answered, ids), null);
+});
+
+test("Blocker 6: malformed model output takes the unknown path: case + improvement + 'I don't know' notice, never a crash", async () => {
+  const valid = proposal({ proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "payslip_location" });
+  const raw: ReadonlyArray<[string, unknown]> = [
+    ["empty object", {}],
+    ["string", "sure, here is your answer"],
+    ["array", [valid]],
+    ["reply is a number", { ...valid, worker_reply_localized: 42 }],
+    ["confidence is text", { ...valid, confidence: "high" }],
+    ["card id is an object", { ...valid, cited_card_id: { id: "FAQ-PAYSLIP-LOCATION" } }],
+    ["extra field", { ...valid, send_now: true }],
+    ["invented card id", { ...valid, cited_card_id: "FAQ-FREE-MONEY" }],
+    ["rejected reply", { ...valid, proposed_tool: "ask_follow_up", worker_reply_localized: "Send your IBAN to https://example.invalid ?" }],
+    ["unknown tool", { ...valid, proposed_tool: "send_money" }],
+  ];
+  for (const [why, out] of raw) {
+    const stub: ModelProvider = { name: "stub", propose: async () => out as ModelProposal };
+    const plan = humanCase(await planWorkerTurn(input("Kur ir mana algas lapiņa?", { conversation_locale: "lv" }), stub));
+    assert.equal(plan.worker_notice?.kind, "unknown", why);
+    assert.equal(plan.worker_notice?.language, "lv", why);
+    assert.ok(plan.improvement, why);
+    if (why === "invented card id") assert.equal(plan.improvement?.near_miss_card_id, null, why);
+    assert.doesNotMatch(JSON.stringify(plan), /IBAN|example\.invalid|FREE-MONEY|here is your answer/, why);
+  }
+  // The real Ollama provider: bad JSON and a bad shape are malformed output, not "offline".
+  const { createOllamaProvider } = await import("./ollama-provider.ts");
+  for (const content of ["not json at all", JSON.stringify({ ...valid, extra: 1 })]) {
+    const fetchImpl = (async () => new Response(JSON.stringify({ message: { content } }), { status: 200 })) as typeof fetch;
+    const ollama = createOllamaProvider({ baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b", fetchImpl });
+    const plan = humanCase(await planWorkerTurn(input("Where is the canteen?"), ollama));
+    assert.equal(plan.reason, "rejected_model_output", content);
+    assert.equal(plan.worker_notice?.kind, "unknown", content);
+    assert.ok(plan.improvement, content);
+  }
+});
