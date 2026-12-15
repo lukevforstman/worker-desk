@@ -10,7 +10,9 @@
 //   4. Strictly read-only: non-GET on /api/admin/* returns 405, admin cannot mutate staff routes (403),
 //      and desk/admin/admin.js issues ONLY GET requests (zero POST/PUT/PATCH/DELETE).
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,6 +29,7 @@ import {
   migrateTriageTaskDeskV1,
   openPersistenceDatabase,
 } from "../core/persistence/database.ts";
+import { collectAdminHealthSnapshot, sanitizePublicUrl } from "./admin-health.ts";
 import { createDeskServer } from "./desk-server.ts";
 import { ensureDeskTables, loadDeskAdminCredentials, STAFF_DIRECTORY } from "./desk-store.ts";
 
@@ -260,7 +263,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
       migrations: { applied_count: number; pending_count: number };
       bot: { status: string };
       faq_sync: { table_present: boolean; by_environment: { local: number; staging: number } };
-      recent_errors: { failed_outbox_count: number; unknown_outbox_count: number };
+      recent_errors: { status: string; failed_outbox_count: number | null; unknown_outbox_count: number | null };
     };
     assert.equal(health.read_only, true);
     assert.equal(health.deploy.deployed_sha, fakeSha);
@@ -281,6 +284,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(health.faq_sync.table_present, true);
     assert.equal(health.faq_sync.by_environment.local, 4);
     assert.equal(health.faq_sync.by_environment.staging, 0);
+    assert.equal(health.recent_errors.status, "ok");
     assert.equal(health.recent_errors.failed_outbox_count, 0);
     assert.equal(health.recent_errors.unknown_outbox_count, 0);
 
@@ -396,4 +400,238 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     await new Promise<void>((r) => server.close(() => r()));
     rmSync(fakeAppRoot, { recursive: true, force: true });
   }
+});
+
+test("Codex Blocker 1 & 2 probes: bot token redacted everywhere (with/without bot prefix, URL path & error) and ADMIN_LOGS_URL strips query/hash/userinfo", async () => {
+  assert.ok(db);
+
+  // Unit assertions for Blocker 2 (sanitizePublicUrl)
+  assert.equal(
+    sanitizePublicUrl("https://logs.example.com/worker-desk/app?access_token=SECRET_LOG_TOKEN_42#top"),
+    "https://logs.example.com/worker-desk/app",
+  );
+  assert.equal(sanitizePublicUrl("https://user:pass@logs.example.com/worker-desk"), null);
+  assert.equal(sanitizePublicUrl("https://user@logs.example.com/worker-desk"), null);
+  assert.equal(sanitizePublicUrl("javascript:alert(1)"), null);
+
+  const syntheticToken = "555123456:AA_SYNTH_TOKEN_XYZ_98765";
+  const otherUnprefixedToken = "999888777:BB_OTHER_UNPREFIXED_TOK";
+  let mode: "prefixed" | "unprefixed" = "prefixed";
+
+  // Real local mock Telegram Bot API HTTP server exercising real defaultProbeTelegramWebhook
+  const mockTgApi: Server = createServer((_req, res) => {
+    const body =
+      mode === "prefixed"
+        ? {
+            ok: true,
+            result: {
+              url: `https://desk.example.invalid/webhooks/bot${syntheticToken}/tg?token=${syntheticToken}`,
+              pending_update_count: 2,
+              last_error_date: 1765760000,
+              last_error_message: `Webhook failed at /bot${syntheticToken} (raw ${syntheticToken})`,
+            },
+          }
+        : {
+            ok: true,
+            result: {
+              url: `https://desk.example.invalid/webhooks/${syntheticToken}/tg`,
+              pending_update_count: 1,
+              last_error_date: 1765760100,
+              last_error_message: `Unprefixed token ${syntheticToken} and ${otherUnprefixedToken}`,
+            },
+          };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>((r) => mockTgApi.listen(0, "127.0.0.1", r));
+  const tgApiBase = `http://127.0.0.1:${(mockTgApi.address() as AddressInfo).port}`;
+
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: "synthetic-inbox-b12",
+    staticDir: join(REPO_ROOT, "desk"),
+    appRoot: REPO_ROOT,
+    env: {
+      DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
+      DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
+      TELEGRAM_ENABLED: "true",
+      TELEGRAM_BOT_TOKEN: syntheticToken,
+      TELEGRAM_API_BASE_URL: tgApiBase,
+      WHATSAPP_TRANSPORT: "waha",
+      ADMIN_LOGS_URL: "https://logs.example.com/ops/worker-desk?access_token=SECRET_LOG_TOKEN_42#live",
+    },
+    adminHealthProbes: {
+      probeLocalHealth: async () => ({ ok: true, http_status: 200, adapter: "ok" }),
+    },
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const admin = await loginCookie(baseUrl, TEST_ADMIN_USER, TEST_ADMIN_PASS);
+    assert.equal(admin.status, 200);
+
+    // Case A: webhook URL with "bot<token>" prefix + query + error with token
+    mode = "prefixed";
+    const resA = await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } });
+    assert.equal(resA.status, 200);
+    const rawA = await resA.text();
+    assert.equal(rawA.includes(syntheticToken), false, "Prefixed bot token must NEVER appear anywhere in JSON response");
+    assert.equal(rawA.includes("access_token"), false, "ADMIN_LOGS_URL query param name must NEVER appear in JSON response");
+    assert.equal(rawA.includes("SECRET_LOG_TOKEN_42"), false, "ADMIN_LOGS_URL query param value must NEVER appear in JSON response");
+    const jsonA = JSON.parse(rawA) as {
+      telegram_webhook_info: { url_path: string | null; last_error_message: string | null };
+      references: { logs_url: string | null };
+    };
+    assert.equal(jsonA.telegram_webhook_info.url_path, "[redacted]");
+    assert.equal(jsonA.references.logs_url, "https://logs.example.com/ops/worker-desk");
+
+    // Case B: webhook URL WITHOUT "bot" prefix + error with both actual token and another unprefixed token-shaped string
+    mode = "unprefixed";
+    const resB = await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } });
+    assert.equal(resB.status, 200);
+    const rawB = await resB.text();
+    assert.equal(rawB.includes(syntheticToken), false, "Unprefixed bot token must NEVER appear anywhere in JSON response");
+    assert.equal(rawB.includes(otherUnprefixedToken), false, "Other unprefixed token-shaped strings must NEVER appear in JSON response");
+    const jsonB = JSON.parse(rawB) as {
+      telegram_webhook_info: { url_path: string | null; last_error_message: string | null };
+    };
+    assert.equal(jsonB.telegram_webhook_info.url_path, "[redacted]");
+    assert.ok(jsonB.telegram_webhook_info.last_error_message?.includes("[redacted]"));
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    await new Promise<void>((r) => mockTgApi.close(() => r()));
+  }
+});
+
+test("Codex Blocker 3 probe: seeded 1 failed + 1 unknown reply read as 1/1 from frozen persistence_effects schema, and query failure surfaces as unavailable (never 0/0)", async () => {
+  assert.ok(db);
+
+  // Seed 1 failed, 1 unknown, and 1 accepted reply in real frozen schema (persistence_inboxes -> conversations -> events -> decisions -> effects)
+  const inboxId = "inbox-b3-probe";
+  const convId = "conv_b3_probe_01";
+  const workerRef = "worker:synth_b3_01";
+  await db
+    .insertInto("persistence_inboxes")
+    .values({
+      environment: "staging",
+      inbox_id: inboxId,
+      phone_number_id: "900000000000333",
+      provider_account_id: "900000000000334",
+    })
+    .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
+    .execute();
+  await db
+    .insertInto("persistence_conversations")
+    .values({
+      conversation_id: convId,
+      environment: "staging",
+      inbox_id: inboxId,
+      worker_ref: workerRef,
+    })
+    .onConflict((oc) => oc.column("conversation_id").doNothing())
+    .execute();
+
+  async function seedReplyEffect(state: "failed" | "unknown" | "accepted", atIso: string): Promise<void> {
+    const eventId = randomUUID();
+    const actionId = randomUUID();
+    const replyId = randomUUID();
+    await db!
+      .insertInto("persistence_events")
+      .values({
+        event_id: eventId,
+        dedupe_key: `b3-probe:${state}:${eventId}`,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        envelope: JSON.stringify({ kind: "staff_reply_trigger", received_at: atIso }),
+      })
+      .execute();
+    await db!
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: actionId,
+        event_id: eventId,
+        envelope: JSON.stringify({ action_id: actionId, kind: "reply", text: "Synthetic probe" }),
+      })
+      .execute();
+    await db!
+      .insertInto("persistence_effects")
+      .values({
+        event_id: eventId,
+        action_id: actionId,
+        kind: "reply",
+        effect_id: replyId,
+        idempotency_key: `b3-reply:${replyId}`,
+        envelope: JSON.stringify({
+          reply_id: replyId,
+          idempotency_key: `b3-reply:${replyId}`,
+          conversation_id: convId,
+          source_event_id: eventId,
+          case_id: null,
+          kind: "human",
+          faq: null,
+          actor: "staff-joost",
+          state,
+          provider_message_id: null,
+          retry_of: null,
+          error_code: state === "failed" ? 502 : null,
+          history: [{ state, source: "provider_response", at: atIso }],
+          created_at: atIso,
+          action_id: actionId,
+        }),
+      })
+      .execute();
+  }
+
+  await seedReplyEffect("failed", "2026-12-15T01:10:00.000Z");
+  await seedReplyEffect("unknown", "2026-12-15T01:25:00.000Z");
+  await seedReplyEffect("accepted", "2026-12-15T01:30:00.000Z");
+
+  // 1. Live snapshot must read exact 1 failed + 1 unknown (NOT 0/0!)
+  const snap = await collectAdminHealthSnapshot({
+    db,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { TELEGRAM_ENABLED: "false", WHATSAPP_TRANSPORT: "waha" },
+    probeLocalHealth: async () => ({ ok: true, http_status: 200, adapter: "waha_demo_only" }),
+  });
+  assert.equal(snap.recent_errors.status, "ok");
+  assert.equal(snap.recent_errors.failed_outbox_count, 1, "Must count 1 failed reply in persistence_effects");
+  assert.equal(snap.recent_errors.unknown_outbox_count, 1, "Must count 1 unknown reply in persistence_effects");
+  assert.equal(snap.recent_errors.last_failed_at, "2026-12-15T01:25:00.000Z");
+
+  // 2. Failing outbox query MUST surface status === "unavailable" with null counts (NEVER silent 0/0!)
+  const realExec = db.getExecutor();
+  const wrappedExec = new Proxy(realExec, {
+    get(target, prop) {
+      if (prop === "executeQuery") {
+        return (compiledQuery: { sql: string }) => {
+          if (compiledQuery.sql.includes("FROM persistence_effects")) {
+            return Promise.reject(new Error("simulated outbox query failure"));
+          }
+          return target.executeQuery(compiledQuery as never);
+        };
+      }
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+  const failingOutboxDb = {
+    getExecutor: () => wrappedExec,
+  } as unknown as NonNullable<typeof db>;
+
+  const failedSnap = await collectAdminHealthSnapshot({
+    db: failingOutboxDb,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { TELEGRAM_ENABLED: "false", WHATSAPP_TRANSPORT: "waha" },
+    probeLocalHealth: async () => ({ ok: true, http_status: 200, adapter: "waha_demo_only" }),
+  });
+  assert.equal(failedSnap.services.postgres.status, "ok");
+  assert.equal(failedSnap.recent_errors.status, "unavailable", "Outbox query failure must surface loudly as unavailable");
+  assert.equal(failedSnap.recent_errors.failed_outbox_count, null, "Must never return silent 0 on query failure");
+  assert.equal(failedSnap.recent_errors.unknown_outbox_count, null, "Must never return silent 0 on query failure");
 });

@@ -83,8 +83,9 @@ export interface AdminHealthSnapshot {
     by_environment: { local: number; staging: number };
   };
   recent_errors: {
-    failed_outbox_count: number;
-    unknown_outbox_count: number;
+    status: "ok" | "unavailable";
+    failed_outbox_count: number | null;
+    unknown_outbox_count: number | null;
     last_failed_at: string | null;
     telegram_last_error: string | null;
   };
@@ -118,12 +119,43 @@ const MIGRATION_TABLE_CHECKS: ReadonlyArray<{ id: string; tables: readonly strin
 ];
 
 const SHA_HEX_RE = /^[0-9a-f]{7,40}$/i;
-const TOKEN_REDACT_RE = /bot\d+:[A-Za-z0-9_-]+/g;
+// Matches Telegram bot tokens both WITH and WITHOUT the "bot" prefix (e.g. bot123456:ABC... or 123456:ABC...).
+const TOKEN_REDACT_RE = /\b(?:bot)?\d{5,}:[A-Za-z0-9_-]{8,}\b/g;
 
-function sanitizeErrorText(raw: unknown): string | null {
+function replaceLiteralAll(input: string, needle: string, replacement: string): string {
+  if (!needle) return input;
+  return input.split(needle).join(replacement);
+}
+
+/**
+ * Redacts every known secret token (exact literal, bot-prefixed, and URL-encoded forms)
+ * plus any remaining token-shaped strings (with or without "bot" prefix).
+ */
+export function scrubSecretTokens(raw: unknown, secrets: readonly string[] = []): string | null {
   if (typeof raw !== "string") return null;
-  const cleaned = raw.replace(TOKEN_REDACT_RE, "bot[redacted]").trim();
+  let cleaned = raw;
+  for (const secret of secrets) {
+    const trimmed = secret.trim();
+    if (!trimmed) continue;
+    cleaned = replaceLiteralAll(cleaned, `bot${trimmed}`, "[redacted]");
+    cleaned = replaceLiteralAll(cleaned, trimmed, "[redacted]");
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) {
+      cleaned = replaceLiteralAll(cleaned, `bot${encoded}`, "[redacted]");
+      cleaned = replaceLiteralAll(cleaned, encoded, "[redacted]");
+    }
+  }
+  cleaned = cleaned.replace(TOKEN_REDACT_RE, "[redacted]").trim();
   return cleaned ? cleaned.slice(0, 240) : null;
+}
+
+function scrubWebhookPath(rawPath: string | null, secrets: readonly string[]): string | null {
+  if (typeof rawPath !== "string" || !rawPath.trim()) return null;
+  const cleaned = scrubSecretTokens(rawPath, secrets);
+  if (!cleaned) return null;
+  // Never expose a raw URL path that contained a secret token segment.
+  if (cleaned !== rawPath.trim()) return "[redacted]";
+  return cleaned;
 }
 
 function readDeployedSha(appRoot: string): string | null {
@@ -142,12 +174,20 @@ function parseBoolFlag(raw: string | undefined): boolean {
   return v === "true" || v === "1" || v === "yes";
 }
 
-function sanitizePublicUrl(raw: string | undefined): string | null {
+/**
+ * Returns origin + pathname ONLY (dropping query string, hash, and userinfo).
+ * Returns null if username or password userinfo is present or protocol is not http/https.
+ */
+export function sanitizePublicUrl(raw: string | undefined, secrets: readonly string[] = []): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    return parsed.toString();
+    if (parsed.username || parsed.password) return null;
+    const base = `${parsed.origin}${parsed.pathname}`;
+    const scrubbed = scrubSecretTokens(base, secrets);
+    if (!scrubbed || scrubbed !== base) return null;
+    return base;
   } catch {
     return null;
   }
@@ -180,11 +220,16 @@ async function defaultProbeLocalHealth(url: string): Promise<LocalServiceProbeRe
   }
 }
 
-async function defaultProbeTelegramWebhook(botToken: string): Promise<TelegramWebhookProbeResult> {
+export async function defaultProbeTelegramWebhook(
+  botToken: string,
+  apiBaseUrl = "https://api.telegram.org",
+): Promise<TelegramWebhookProbeResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
+  const secrets = [botToken];
+  const base = apiBaseUrl.replace(/\/+$/, "");
   try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/getWebhookInfo`, {
+    const res = await fetch(`${base}/bot${botToken}/getWebhookInfo`, {
       method: "GET",
       signal: controller.signal,
     });
@@ -215,14 +260,14 @@ async function defaultProbeTelegramWebhook(botToken: string): Promise<TelegramWe
     if (typeof r.url === "string" && r.url.trim()) {
       try {
         const parsed = new URL(r.url.trim());
-        urlHost = parsed.host;
-        urlPath = parsed.pathname;
+        urlHost = scrubSecretTokens(parsed.host, secrets);
+        urlPath = scrubWebhookPath(parsed.pathname, secrets);
       } catch {
         urlHost = null;
         urlPath = null;
       }
     }
-    const lastErrMsg = sanitizeErrorText(r.last_error_message);
+    const lastErrMsg = scrubSecretTokens(r.last_error_message, secrets);
     const lastErrDate =
       typeof r.last_error_date === "number" && Number.isFinite(r.last_error_date)
         ? new Date(r.last_error_date * 1000).toISOString()
@@ -260,7 +305,8 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
   const nowDate = nowFn();
   const startedAt = cfg.startedAt ?? nowDate;
   const probeLocal = cfg.probeLocalHealth ?? defaultProbeLocalHealth;
-  const probeTg = cfg.probeTelegramWebhook ?? defaultProbeTelegramWebhook;
+  const telegramApiBaseUrl = (env.TELEGRAM_API_BASE_URL ?? "").trim() || "https://api.telegram.org";
+  const probeTg = cfg.probeTelegramWebhook ?? ((tok: string) => defaultProbeTelegramWebhook(tok, telegramApiBaseUrl));
 
   const deployedSha = readDeployedSha(appRoot);
   const deskPort = Number(env.DESK_PORT || env.PORT || "8787") || 8787;
@@ -429,41 +475,59 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     }
   }
 
-  // 5. Recent errors (counts & timestamp only — ZERO bodies, ZERO IDs, ZERO PII)
-  let failedOutboxCount = 0;
-  let unknownOutboxCount = 0;
+  // 5. Recent errors against real frozen schema (persistence_effects JOIN persistence_events).
+  // Fail loud: any DB or query failure surfaces status = "unavailable" with null counts — never silent 0/0.
+  let outboxErrorsStatus: "ok" | "unavailable" = "unavailable";
+  let failedOutboxCount: number | null = null;
+  let unknownOutboxCount: number | null = null;
   let lastFailedAt: string | null = null;
   if (pgStatus === "ok") {
     try {
-      const hasEff = await sql<{ exists: boolean }>`
-        SELECT to_regclass('public.persistence_effects') IS NOT NULL AS exists
+      const hasTables = await sql<{ eff_exists: boolean; ev_exists: boolean }>`
+        SELECT
+          to_regclass('public.persistence_effects') IS NOT NULL AS eff_exists,
+          to_regclass('public.persistence_events') IS NOT NULL AS ev_exists
       `.execute(cfg.db);
-      if (hasEff.rows[0]?.exists) {
+      if (hasTables.rows[0]?.eff_exists && hasTables.rows[0]?.ev_exists) {
         const effRes = await sql<{ state: string; cnt: string; last_at: string | null }>`
-          SELECT state, COUNT(*)::text AS cnt, MAX(updated_at)::text AS last_at
-          FROM persistence_effects
-          WHERE environment = ${cfg.environment}
-            AND effect_kind = 'reply'
-            AND state IN ('failed', 'unknown')
-          GROUP BY state
+          SELECT
+            e.envelope->>'state' AS state,
+            COUNT(*)::text AS cnt,
+            MAX(COALESCE(e.envelope->'history'->-1->>'at', e.envelope->>'created_at')) AS last_at
+          FROM persistence_effects e
+          JOIN persistence_events ev ON ev.event_id = e.event_id
+          WHERE ev.environment = ${cfg.environment}
+            AND e.kind = 'reply'
+            AND e.envelope->>'state' IN ('failed', 'unknown')
+          GROUP BY e.envelope->>'state'
         `.execute(cfg.db);
+        let failed = 0;
+        let unknown = 0;
         for (const r of effRes.rows) {
           if (r.state === "failed") {
-            failedOutboxCount = Number(r.cnt);
+            failed = Number(r.cnt);
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
           } else if (r.state === "unknown") {
-            unknownOutboxCount = Number(r.cnt);
+            unknown = Number(r.cnt);
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
           }
         }
+        outboxErrorsStatus = "ok";
+        failedOutboxCount = failed;
+        unknownOutboxCount = unknown;
       }
     } catch {
-      // Non-fatal
+      outboxErrorsStatus = "unavailable";
+      failedOutboxCount = null;
+      unknownOutboxCount = null;
+      lastFailedAt = null;
     }
   }
 
+  const secretTokens = telegramBotToken ? [telegramBotToken] : [];
+
   // 6. Local service probes & Telegram getWebhookInfo (parallel, bounded timeouts)
-  const [tgLocal, wahaLocal, tgWebhookInfo] = await Promise.all([
+  const [tgLocal, wahaLocal, tgWebhookInfoRaw] = await Promise.all([
     telegramEnabled
       ? probeLocal(`http://127.0.0.1:${telegramPort}/health`)
       : Promise.resolve<LocalServiceProbeResult | null>(null),
@@ -494,6 +558,15 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           last_error_message: null,
         }),
   ]);
+
+  // Final defense-in-depth scrub on EVERY string returned from Telegram webhook probe
+  // (covers custom/injected probes as well as defaultProbeTelegramWebhook).
+  const tgWebhookInfo: TelegramWebhookProbeResult = {
+    ...tgWebhookInfoRaw,
+    url_host: scrubSecretTokens(tgWebhookInfoRaw.url_host, secretTokens),
+    url_path: scrubWebhookPath(tgWebhookInfoRaw.url_path, secretTokens),
+    last_error_message: scrubSecretTokens(tgWebhookInfoRaw.last_error_message, secretTokens),
+  };
 
   return {
     checked_at: nowDate.toISOString(),
@@ -541,6 +614,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     bot,
     faq_sync: faqSync,
     recent_errors: {
+      status: outboxErrorsStatus,
       failed_outbox_count: failedOutboxCount,
       unknown_outbox_count: unknownOutboxCount,
       last_failed_at: lastFailedAt,
@@ -550,7 +624,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       repo_url: "https://github.com/lukevforstman/worker-desk",
       actions_url: "https://github.com/lukevforstman/worker-desk/actions",
       pulls_url: "https://github.com/lukevforstman/worker-desk/pulls",
-      logs_url: sanitizePublicUrl(env.ADMIN_LOGS_URL),
+      logs_url: sanitizePublicUrl(env.ADMIN_LOGS_URL, secretTokens),
       not_collected_in_container: ["sibling_docker_containers", "container_logs", "remote_main_sha"],
     },
   };

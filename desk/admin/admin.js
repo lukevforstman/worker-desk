@@ -232,8 +232,15 @@
         : badge("ok", `${faq.servable_cards}/${faq.total_cards}`);
 
     const errs = data.recent_errors;
-    const errTotal = errs.failed_outbox_count + errs.unknown_outbox_count + (errs.telegram_last_error ? 1 : 0);
-    const errBadge = errTotal === 0 ? badge("ok", t.none) : badge("warn", String(errTotal));
+    const errUnavailable = errs.status !== "ok";
+    const errTotal = errUnavailable
+      ? null
+      : (errs.failed_outbox_count ?? 0) + (errs.unknown_outbox_count ?? 0) + (errs.telegram_last_error ? 1 : 0);
+    const errBadge = errUnavailable
+      ? badge("err", t.statusUnavailable)
+      : errTotal === 0
+        ? badge("ok", t.none)
+        : badge("warn", String(errTotal));
 
     const refs = data.references;
 
@@ -337,9 +344,9 @@
           ${errBadge}
         </div>
         <dl class="adm-kv">
-          <dt>${esc(t.failedOutbox)}</dt><dd>${errs.failed_outbox_count}</dd>
-          <dt>${esc(t.unknownOutbox)}</dt><dd>${errs.unknown_outbox_count}</dd>
-          <dt>${esc(t.lastFailedAt)}</dt><dd>${esc(formatTime(errs.last_failed_at))}</dd>
+          <dt>${esc(t.failedOutbox)}</dt><dd>${esc(errUnavailable ? t.statusUnavailable : errs.failed_outbox_count)}</dd>
+          <dt>${esc(t.unknownOutbox)}</dt><dd>${esc(errUnavailable ? t.statusUnavailable : errs.unknown_outbox_count)}</dd>
+          <dt>${esc(t.lastFailedAt)}</dt><dd>${esc(errUnavailable ? t.statusUnavailable : formatTime(errs.last_failed_at))}</dd>
           <dt>${esc(t.telegramErr)}</dt><dd>${esc(errs.telegram_last_error || t.none)}</dd>
         </dl>
       </section>
