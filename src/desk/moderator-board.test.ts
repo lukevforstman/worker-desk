@@ -247,6 +247,10 @@ async function mountBoard(specs: CaseSpec[]) {
   const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
   const mutableSpecs = specs.map((s) => ({ ...s }));
   const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
+  // Case-detail responses can be held back to simulate a slow network for one case.
+  const heldDetails = new Map<string, Promise<void>>();
+  let confirmAnswer = false;
+  const confirmPrompts: string[] = [];
 
   const elements = new Map<string, StubElement>();
   let activeElement: StubElement | null = null;
@@ -351,6 +355,8 @@ async function mountBoard(specs: CaseSpec[]) {
       payload = { ok: true };
     } else if (url.startsWith("/api/cases/") && method === "GET") {
       const id = decodeURIComponent(url.slice("/api/cases/".length));
+      const hold = heldDetails.get(id);
+      if (hold) await hold;
       const target = mutableSpecs.find((s) => s.case_id === id);
       payload = target ? buildCaseData(target).detail : null;
     } else if (url === "/api/faqs") {
@@ -373,6 +379,10 @@ async function mountBoard(specs: CaseSpec[]) {
     },
     document: documentStub,
     fetch: fetchStub,
+    confirm: (msg: string) => {
+      confirmPrompts.push(msg);
+      return confirmAnswer;
+    },
     setInterval: () => 0,
     clearInterval: () => {},
     setTimeout,
@@ -401,6 +411,47 @@ async function mountBoard(specs: CaseSpec[]) {
 
   return {
     apiCalls,
+    confirmPrompts,
+    setConfirmAnswer: (v: boolean) => {
+      confirmAnswer = v;
+    },
+    holdDetail: (caseId: string) => {
+      let release!: () => void;
+      heldDetails.set(caseId, new Promise<void>((r) => { release = r; }));
+      return async () => {
+        heldDetails.delete(caseId);
+        release();
+        await flushMicrotasks();
+      };
+    },
+    startOpenCase: (caseId: string) => {
+      getOrCreate("#dkList").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-id]" ? { dataset: { id: caseId } } : null) },
+      });
+    },
+    // Simulates text that reached the textarea without an "input" event (paste, autofill), then Ctrl+Enter.
+    pressCtrlEnter: async (value: string, draftFor: { case: string; mode: "reply" | "note" }) => {
+      const ta = getOrCreate("#dkDraft");
+      ta.value = value;
+      ta.dataset = { case: draftFor.case, mode: draftFor.mode };
+      ta.onkeydown?.({ ctrlKey: true, key: "Enter", preventDefault() {} });
+      await flushMicrotasks();
+    },
+    clickRetry: async (caseId: string, replyId: string, body: string) => {
+      getOrCreate("#dkCase").onclick?.({
+        target: {
+          closest: (sel: string) => (sel === "[data-retry]" ? { dataset: { retry: replyId, case: caseId, body } } : null),
+        },
+      });
+      await flushMicrotasks();
+    },
+    submitTask: async (title: string) => {
+      getOrCreate("#dkTaskTitle").value = title;
+      getOrCreate("#dkTaskDue").value = "2026-12-20T10:00";
+      await getOrCreate("#dkCase").onsubmit?.({ target: { id: "dkTaskForm" }, preventDefault() {} });
+      await flushMicrotasks();
+    },
+    getBanner: () => getOrCreate("#dkBanner"),
     getAppClasses: () => getOrCreate("#dkApp").classes,
     openCase: async (caseId: string) => {
       getOrCreate("#dkList").onclick?.({
@@ -1113,4 +1164,98 @@ test("Probe (i): NL mode shows Dutch words in board, composer and details (no En
   for (const en of ["Phone", "Next action", "Send to worker", "Worker sees this", "Follow-up note"]) {
     assert.equal(caseText.includes(en), false, `NL case view must not show English "${en}"`);
   }
+});
+
+test("Probe (h3): a slow case response never replaces the case that is open now, and a send goes only to the open case", async () => {
+  const caseA = "f4000000-0000-4000-8000-00000000000a";
+  const caseB = "f4000000-0000-4000-8000-00000000000b";
+  const mounted = await mountBoard([mineSpec(caseA, "Anna Slow"), mineSpec(caseB, "Bram Fast")]);
+  const posts = () => mounted.apiCalls.filter((c) => c.method === "POST" && /\/(replies|notes)$/.test(c.url));
+
+  // Click A (slow), then B before A answers; A's late answer must be dropped.
+  const releaseA = mounted.holdDetail(caseA);
+  mounted.startOpenCase(caseA);
+  await flushMicrotasks();
+  await mounted.openCase(caseB);
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Bram Fast"), true, "B is open");
+  await releaseA();
+  let text = visibleText(mounted.getCaseHtml());
+  assert.equal(text.includes("Bram Fast"), true, "B stays open after A's late answer");
+  assert.equal(text.includes("Anna Slow"), false, "A's late answer must not show");
+
+  // While B is loading, the composer of the previous case must not send anywhere.
+  await mounted.openCase(caseA);
+  mounted.typeDraft("Reply meant for Anna");
+  const releaseB = mounted.holdDetail(caseB);
+  mounted.startOpenCase(caseB);
+  await flushMicrotasks();
+  await mounted.submitComposer();
+  await mounted.pressCtrlEnter("Reply meant for Anna", { case: caseA, mode: "reply" });
+  assert.equal(posts().length, 0, "Nothing is sent while the newly opened case is still loading");
+  await releaseB();
+
+  // Once B is open, a send goes to B only, with B's own draft.
+  mounted.typeDraft("Reply for Bram");
+  await mounted.submitComposer();
+  assert.deepEqual(posts().map((c) => c.url), [`/api/cases/${caseB}/replies`]);
+  assert.equal((posts()[0]!.body as { body: string }).body, "Reply for Bram");
+});
+
+test("Probe (h4): IBAN is blocked on every send path (look-alike spaces, Ctrl+Enter, Retry, to-do); BSN on Retry needs a confirm", async () => {
+  const caseA = "f5000000-0000-4000-8000-00000000000a";
+  const caseB = "f5000000-0000-4000-8000-00000000000b";
+  const mounted = await mountBoard([mineSpec(caseA, "Eva Bank"), mineSpec(caseB, "Finn Other")]);
+  await mounted.openCase(caseA);
+  const sends = () => mounted.apiCalls.filter((c) => c.method === "POST" && /\/(replies|notes|tasks)$/.test(c.url));
+  const nbspIban = "Your bank is NL91\u00A0ABNA\u00A00417\u00A01643\u00A000?";
+
+  // Non-breaking / narrow / zero-width spaces cannot hide an IBAN, in reply or in note mode.
+  for (const variant of [
+    nbspIban,
+    "NL91\u202FABNA\u202F0417\u202F1643\u202F00",
+    "NL91\u200BABNA\u200B0417\u200B1643\u200B00",
+    "nl91-abna-0417-1643-00",
+  ]) {
+    mounted.typeDraft(variant);
+    await mounted.submitComposer();
+  }
+  mounted.setComposerMode("note");
+  mounted.typeDraft(nbspIban);
+  await mounted.submitComposer();
+  assert.equal(sends().length, 0, "IBAN variants must never be sent");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("This looks like an IBAN"), true);
+  mounted.setComposerMode("reply");
+
+  // Ctrl+Enter reads the live textarea, even when no input event fired (paste/autofill).
+  mounted.typeDraft("Hello");
+  await mounted.pressCtrlEnter(nbspIban, { case: caseA, mode: "reply" });
+  assert.equal(sends().length, 0, "Ctrl+Enter must check what is in the textarea now");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("This looks like an IBAN"), true);
+
+  // Retry: IBAN blocks with a banner; BSN needs a confirm; another case's retry button is ignored.
+  await mounted.clickRetry(caseA, "r-1", nbspIban);
+  assert.equal(sends().length, 0, "Retry must not resend an IBAN");
+  assert.equal(mounted.getBanner().innerHTML.includes("This looks like an IBAN"), true);
+  mounted.setConfirmAnswer(false);
+  await mounted.clickRetry(caseA, "r-2", "Is your number 111\u00A0222\u00A0333?");
+  assert.equal(sends().length, 0, "Retry of a BSN look-alike waits for a confirm");
+  assert.equal(mounted.confirmPrompts.length, 1);
+  mounted.setConfirmAnswer(true);
+  await mounted.clickRetry(caseA, "r-2", "Is your number 111 222 333?");
+  assert.equal(sends().length, 1, "Confirmed BSN retry is sent once");
+  assert.deepEqual(sends()[0]!.body, { body: "Is your number 111 222 333?", retry_of: "r-2" });
+  assert.equal(sends()[0]!.url, `/api/cases/${caseA}/replies`);
+  await mounted.clickRetry(caseB, "r-3", "Plain retry");
+  assert.equal(sends().length, 1, "A retry button from another case must not send");
+
+  // To-do title is checked too.
+  await mounted.submitTask(`Check ${nbspIban}`);
+  assert.equal(sends().length, 1, "A to-do with an IBAN must not be saved");
+  await mounted.submitTask("Call back about payslip");
+  assert.equal(sends().at(-1)!.url, `/api/cases/${caseA}/tasks`, "Plain to-do saves normally");
+
+  // Plain Ctrl+Enter still works and sends exactly what is in the textarea.
+  await mounted.pressCtrlEnter("See you Monday", { case: caseA, mode: "reply" });
+  assert.equal(sends().at(-1)!.url, `/api/cases/${caseA}/replies`);
+  assert.equal((sends().at(-1)!.body as { body: string }).body, "See you Monday");
 });

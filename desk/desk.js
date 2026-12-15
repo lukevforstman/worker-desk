@@ -55,6 +55,7 @@
       piiIban: "This looks like an IBAN (bank account). Remove it before you send.",
       piiBsn: "This looks like a BSN. Remove it before you send.",
       piiOverride: "It is not a BSN, send anyway",
+      piiBsnConfirm: "This looks like a BSN. Only continue if it is not a BSN.",
       sendHint: "Ctrl + Enter sends",
       win: { none: "No time limit", closed: "Reply window closed", open: "Reply window open", left: "{h} h {m} m left", soon: "Closes soon: {h} h {m} m" },
       alsoViewing: "Also open by: {names}",
@@ -196,6 +197,7 @@
       piiIban: "Dit lijkt op een IBAN (bankrekening). Haal het weg voordat je verstuurt.",
       piiBsn: "Dit lijkt op een BSN. Haal het weg voordat je verstuurt.",
       piiOverride: "Het is geen BSN, toch versturen",
+      piiBsnConfirm: "Dit lijkt op een BSN. Ga alleen door als het geen BSN is.",
       sendHint: "Ctrl + Enter verstuurt",
       win: { none: "Geen tijdslimiet", closed: "Antwoordtijd voorbij", open: "Antwoordtijd loopt", left: "Nog {h} u {m} m", soon: "Bijna voorbij: {h} u {m} m" },
       alsoViewing: "Ook open bij: {names}",
@@ -355,19 +357,31 @@
     return entry;
   }
 
-  const IBAN_RE = /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b/gi;
-  const BSN_RE = /(?<![\d.])(\d{3})[ .-]?(\d{3})[ .-]?(\d{3})(?!\d)/g;
+  // Normalize before checking, so look-alike spaces and invisible characters cannot hide a number:
+  // NFKC turns non-breaking/thin spaces and full-width digits into plain ones; zero-width characters and soft hyphens are dropped.
+  function normalizeForPii(text) {
+    return String(text ?? "")
+      .normalize("NFKC")
+      .replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, "")
+      .replace(/\s+/g, " ");
+  }
+
+  // IBAN: a country code and 2 check digits, then 11-30 letters/digits, optionally split by spaces, dots, dashes or slashes.
+  // Blocked when it holds at least 10 digits, so an IBAN with a typo in it is still caught.
+  const IBAN_RE = /\b[A-Z]{2}\d{2}(?:[ .\/-]?[A-Z0-9]){11,30}/gi;
 
   function looksLikeIban(text) {
-    for (const m of String(text).matchAll(IBAN_RE)) {
+    for (const m of normalizeForPii(text).matchAll(IBAN_RE)) {
       if ((m[0].match(/\d/g) || []).length >= 10) return true;
     }
     return false;
   }
 
+  const BSN_RE = /(?<![\d.])(\d{3})[ .-]?(\d{3})[ .-]?(\d{3})(?!\d)/g;
+
   // Dutch BSN "11-proef": 9*d1 + 8*d2 + ... + 2*d8 - 1*d9 must be divisible by 11.
   function looksLikeBsn(text) {
-    for (const m of String(text).matchAll(BSN_RE)) {
+    for (const m of normalizeForPii(text).matchAll(BSN_RE)) {
       const d = `${m[1]}${m[2]}${m[3]}`.split("").map(Number);
       if (d.every((x) => x === 0)) continue;
       let sum = 0;
@@ -382,6 +396,19 @@
     if (looksLikeIban(text)) return "iban";
     if (looksLikeBsn(text)) return "bsn";
     return null;
+  }
+
+  // For every free-text path outside the composer (retry, to-do, case fields, FAQ answer):
+  // an IBAN always blocks; a BSN look-alike needs an explicit confirm. Returns true when the text may be sent.
+  function piiAllowed(text) {
+    const kind = piiKind(text);
+    if (kind === "iban") { showBanner(L().piiIban, true); return false; }
+    if (kind === "bsn") {
+      const ok = typeof confirm === "function" && confirm(L().piiBsnConfirm);
+      if (!ok) showBanner(L().piiBsn, true);
+      return Boolean(ok);
+    }
+    return true;
   }
 
   // ---------- Display helpers ----------
@@ -587,18 +614,34 @@
     render();
   }
 
+  // The case detail only counts when it belongs to the case that is open right now.
+  function currentDetail() {
+    return state.detail && state.detail.case?.case_id === state.selectedId ? state.detail : null;
+  }
+
   // No case is opened automatically: the board starts full width, and a case opens when a moderator picks one.
+  // The new selection is taken before any network wait, and every refresh carries a sequence number:
+  // a slower, older response (for example the case you clicked first) is dropped instead of replacing the open case.
+  let refreshSeq = 0;
   async function refreshAll(selectId) {
+    const seq = ++refreshSeq;
     const prevId = state.selectedId;
-    state.data = await api("/api/cases");
     if (selectId !== undefined) state.selectedId = selectId;
+    if (state.selectedId !== prevId) {
+      state.caseTab = "chat";
+      if (!currentDetail()) state.detail = null;
+    }
+    const data = await api("/api/cases");
+    if (seq !== refreshSeq) return;
+    state.data = data;
     if (state.selectedId && !state.data.cases.some((c) => c.case_id === state.selectedId)) {
       state.selectedId = null;
     }
-    if (state.selectedId !== prevId) {
-      state.caseTab = "chat";
-    }
-    state.detail = state.selectedId ? await api(`/api/cases/${encodeURIComponent(state.selectedId)}`) : null;
+    const wantId = state.selectedId;
+    const detail = wantId ? await api(`/api/cases/${encodeURIComponent(wantId)}`) : null;
+    if (seq !== refreshSeq || state.selectedId !== wantId) return;
+    if (detail && detail.case?.case_id !== wantId) return;
+    state.detail = detail;
     if (state.mode === "faqs" || !state.faqData) {
       await refreshFaqs(state.selectedFaqKey ?? undefined);
       return;
@@ -660,7 +703,7 @@
     $("#dkLogin").hidden = Boolean(state.staff);
     app.hidden = !state.staff;
     app.dataset.mode = state.mode;
-    app.classList.toggle("has-case", state.mode === "board" && Boolean(state.detail));
+    app.classList.toggle("has-case", state.mode === "board" && Boolean(currentDetail()));
     app.classList.toggle("menu-open", state.menuOpen);
     const menuBtn = $("#dkMenuBtn");
     if (menuBtn) {
@@ -1099,7 +1142,7 @@
           ? closedSection
           : `<div class="dk-frame" data-frame="${isNote ? "note" : "reply"}">
               <label class="dk-frame-lbl" for="dkDraft"><i aria-hidden="true"></i>${esc(frameLabel)}</label>
-              <textarea id="dkDraft" ${replyLocked ? "disabled" : ""} placeholder="${esc(placeholder)}">${esc(isNote ? entry.note : entry.reply)}</textarea>
+              <textarea id="dkDraft" data-case="${esc(k.case_id)}" data-mode="${isNote ? "note" : "reply"}" ${replyLocked ? "disabled" : ""} placeholder="${esc(placeholder)}">${esc(isNote ? entry.note : entry.reply)}</textarea>
             </div>
             <div class="dk-pii" id="dkPiiWarn" role="alert" ${piiMsg ? "" : "hidden"}>
               <span>${esc(piiMsg)}</span>
@@ -1247,7 +1290,7 @@
       return;
     }
 
-    if (!state.detail) {
+    if (!currentDetail()) {
       box.innerHTML = "";
       return;
     }
@@ -1339,7 +1382,7 @@
                   <span>${esc(sender)} · ${esc(timeOf(m.at))}</span>
                   <span>
                     ${stLabel ? `<span class="dk-pill">${esc(stLabel)}</span>` : ""}
-                    ${m.state === "failed" && m.reply_id ? `<button type="button" class="btn btn-sm" data-retry="${esc(m.reply_id)}" data-body="${esc(m.body)}">${esc(L().retrySend)}</button>` : ""}
+                    ${m.state === "failed" && m.reply_id ? `<button type="button" class="btn btn-sm" data-retry="${esc(m.reply_id)}" data-case="${esc(k.case_id)}" data-body="${esc(m.body)}">${esc(L().retrySend)}</button>` : ""}
                   </span>
                 </small>
               </div>`;
@@ -1376,6 +1419,7 @@
       assignSel.onchange = async () => {
         const target = assignSel.value;
         if (!target || target === k.assignee) return;
+        if (currentDetail()?.case.case_id !== k.case_id) return;
         let reason;
         if (k.assignee) {
           reason = prompt(L().promptReassign);
@@ -1392,11 +1436,19 @@
   // Sends the current case's draft in its own mode. The case and mode are read once, at the start,
   // so switching case or mode while a send is in flight can never redirect or clear the wrong draft.
   async function submitComposer() {
-    if (!state.detail) return;
-    const k = state.detail.case;
+    const detail = currentDetail();
+    if (!detail) return; // the open case has not finished loading: never send to the previous one
+    const k = detail.case;
     const entry = draftEntry(k.case_id);
     if (entry.sending) return;
     const isNote = entry.mode === "note";
+    // Ctrl+Enter, paste or autofill may not fire "input": read the live textarea when it belongs to this case and mode.
+    const ta = $("#dkDraft");
+    if (ta && ta.dataset?.case === k.case_id && ta.dataset?.mode === entry.mode && typeof ta.value === "string"
+        && ta.value !== entry[entry.mode]) {
+      entry[entry.mode] = ta.value;
+      if (!isNote) entry.idem = null;
+    }
     const text = (isNote ? entry.note : entry.reply).trim();
     if (!text) return;
     const kind = piiKind(text);
@@ -1430,12 +1482,13 @@
   }
 
   async function saveTriagePatch(patch) {
-    if (!state.detail) return;
+    const detail = currentDetail();
+    if (!detail) return;
     try {
       state.autosaveMsg = L().saving;
       const lbl = $("#dkAutosaveLbl");
       if (lbl) lbl.textContent = state.autosaveMsg;
-      await api(`/api/cases/${state.detail.case.case_id}/triage`, "PATCH", patch);
+      await api(`/api/cases/${detail.case.case_id}/triage`, "PATCH", patch);
       state.autosaveMsg = L().saved;
       await refreshAll(state.selectedId);
     } catch (err) {
@@ -1548,13 +1601,20 @@
       e.stopPropagation?.();
       const caseId = claimBtn.dataset.cardClaim;
       const version = Number(claimBtn.dataset.version);
+      const selectedAtClick = state.selectedId;
       state.showReconcile = false;
       state.showResolve = false;
       state.autosaveMsg = "";
-      void runAction(
-        () => api(`/api/cases/${encodeURIComponent(caseId)}/claim`, "POST", { expected_version: version }),
-        caseId,
-      );
+      void (async () => {
+        try {
+          await api(`/api/cases/${encodeURIComponent(caseId)}/claim`, "POST", { expected_version: version });
+        } catch (err) {
+          showBanner(friendlyError(err), true);
+          return;
+        }
+        // Open the claimed case, unless the moderator opened another case while the claim was running.
+        await refreshAll(state.selectedId === selectedAtClick ? caseId : undefined);
+      })();
       return;
     }
     const faqRow = e.target.closest("[data-faq-key]");
@@ -1576,31 +1636,37 @@
   };
 
   $("#dkCase").onchange = (e) => {
+    if (!currentDetail()) return;
     const tr = e.target.closest("[data-triage]");
     if (tr) {
       const key = tr.dataset.triage;
       const val = tr.type === "datetime-local" ? (tr.value ? new Date(tr.value).toISOString() : null) : tr.value;
+      if (typeof val === "string" && !piiAllowed(val)) { renderCase(); return; }
       void saveTriagePatch({ [key]: val });
       return;
     }
     const inf = e.target.closest("[data-intake]");
     if (inf) {
-      void saveTriagePatch({ intake_form: collectIntakeForm() });
+      const form = collectIntakeForm();
+      const texts = Object.values(form).filter((v) => typeof v === "string").join(" \n ");
+      if (!piiAllowed(texts)) { renderCase(); return; }
+      void saveTriagePatch({ intake_form: form });
     }
   };
 
   $("#dkCase").onclick = (e) => {
+    const detail = currentDetail();
     const tagBtn = e.target.closest("[data-toggle-tag]");
-    if (tagBtn && state.detail) {
+    if (tagBtn && detail) {
       const tag = tagBtn.dataset.toggleTag;
-      const cur = new Set(state.detail.triage.tags || []);
+      const cur = new Set(detail.triage.tags || []);
       if (cur.has(tag)) cur.delete(tag); else cur.add(tag);
       void saveTriagePatch({ tags: [...cur] });
       return;
     }
     const sug = e.target.closest("[data-suggest]");
-    if (sug && state.detail) {
-      const k = state.detail.case;
+    if (sug && detail) {
+      const k = detail.case;
       let reason;
       if (k.assignee) {
         reason = prompt(L().promptReassign);
@@ -1618,14 +1684,14 @@
       return;
     }
     const tpl = e.target.closest("[data-tpl-send]");
-    if (tpl && !tpl.disabled && state.detail) {
-      void runAction(() => api(`/api/cases/${state.detail.case.case_id}/template-replies`, "POST", { template_id: tpl.dataset.tplSend }));
+    if (tpl && !tpl.disabled && detail) {
+      void runAction(() => api(`/api/cases/${detail.case.case_id}/template-replies`, "POST", { template_id: tpl.dataset.tplSend }));
       return;
     }
     const cm = e.target.closest("[data-cmode]");
     if (cm) {
-      if (state.detail) {
-        const entry = draftEntry(state.detail.case.case_id);
+      if (detail) {
+        const entry = draftEntry(detail.case.case_id);
         entry.mode = cm.dataset.cmode === "note" ? "note" : "reply";
         entry.pii = null;
       }
@@ -1635,8 +1701,12 @@
     const tab = e.target.closest("[data-ctab]");
     if (tab) { state.caseTab = tab.dataset.ctab === "details" ? "details" : "chat"; renderCase(); return; }
     const piiOk = e.target.closest("[data-pii-override]");
-    if (piiOk && state.detail) {
-      const entry = draftEntry(state.detail.case.case_id);
+    if (piiOk && detail) {
+      const entry = draftEntry(detail.case.case_id);
+      const ta = $("#dkDraft");
+      if (ta && ta.dataset?.case === detail.case.case_id && ta.dataset?.mode === entry.mode && typeof ta.value === "string") {
+        entry[entry.mode] = ta.value;
+      }
       entry.bsnOkFor = (entry.mode === "note" ? entry.note : entry.reply).trim();
       void submitComposer();
       return;
@@ -1644,9 +1714,20 @@
     const rec = e.target.closest("[data-recon]");
     if (rec) { void runAction(() => api(`/api/replies/${rec.dataset.recon}/reconcile`, "POST", { resolution: rec.dataset.res })); return; }
     const ret = e.target.closest("[data-retry]");
-    if (ret) { void runAction(() => api(`/api/cases/${state.detail.case.case_id}/replies`, "POST", { body: ret.dataset.body, retry_of: ret.dataset.retry })); return; }
+    if (ret) {
+      // Retry only on the open case it was shown in, and through the same personal-data check as a new reply.
+      if (!detail || ret.dataset.case !== detail.case.case_id) return;
+      if (!piiAllowed(ret.dataset.body)) return;
+      void runAction(() => api(`/api/cases/${detail.case.case_id}/replies`, "POST", { body: ret.dataset.body, retry_of: ret.dataset.retry }));
+      return;
+    }
     const resBtn = e.target.closest("[data-resolve]");
-    if (resBtn) { state.showResolve = false; void runAction(() => api(`/api/cases/${state.detail.case.case_id}/resolve`, "POST", { expected_version: state.detail.case.version, outcome_code: resBtn.dataset.resolve })); return; }
+    if (resBtn) {
+      if (!detail) return;
+      state.showResolve = false;
+      void runAction(() => api(`/api/cases/${detail.case.case_id}/resolve`, "POST", { expected_version: detail.case.version, outcome_code: resBtn.dataset.resolve }));
+      return;
+    }
     const act = e.target.closest("[data-act]");
     if (!act) return;
     if (act.dataset.act === "back") {
@@ -1654,8 +1735,8 @@
       closeCase();
       return;
     }
-    if (!state.detail) return;
-    const k = state.detail.case, conv = state.detail.conversation;
+    if (!detail) return;
+    const k = detail.case, conv = detail.conversation;
     if (act.dataset.act === "toggleResolve") { state.showResolve = !state.showResolve; renderCase(); return; }
     if (act.dataset.act === "claim") return void runAction(() => api(`/api/cases/${k.case_id}/claim`, "POST", { expected_version: k.version }));
     if (act.dataset.act === "wait") return void runAction(() => api(`/api/cases/${k.case_id}/wait`, "POST", { expected_version: k.version }));
@@ -1677,6 +1758,7 @@
       const sel = state.faqData?.cards?.find((c) => faqKeyOf(c) === state.selectedFaqKey);
       if (!sel) return;
       state.faqError = "";
+      if (!piiAllowed($("#dkFaqText").value)) return;
       try {
         await api(`/api/faqs/${encodeURIComponent(sel.card_id)}/${encodeURIComponent(sel.locale)}`, "PUT", {
           text: $("#dkFaqText").value,
@@ -1699,6 +1781,7 @@
       state.faqError = "";
       const rawJson = $("#dkFaqImportJson")?.value || "";
       state.faqImportText = rawJson;
+      if (!piiAllowed(rawJson)) return;
       try {
         const res = await api("/api/faqs/import", "POST", { raw_json: rawJson });
         state.showFaqImport = false;
@@ -1715,8 +1798,10 @@
       e.preventDefault();
       const title = $("#dkTaskTitle")?.value?.trim() || "";
       const dueRaw = $("#dkTaskDue")?.value || "";
-      if (!title || !dueRaw || !state.detail) return;
-      await runAction(() => api(`/api/cases/${state.detail.case.case_id}/tasks`, "POST", { title, due_at: new Date(dueRaw).toISOString() }));
+      const detail = currentDetail();
+      if (!title || !dueRaw || !detail) return;
+      if (!piiAllowed(title)) return;
+      await runAction(() => api(`/api/cases/${detail.case.case_id}/tasks`, "POST", { title, due_at: new Date(dueRaw).toISOString() }));
       return;
     }
     if (e.target.id !== "dkComp") return;
