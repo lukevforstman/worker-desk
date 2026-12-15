@@ -67,6 +67,7 @@ function makeCaseFixture(opts: {
   channel?: Channel;
   windowStatus?: "open" | "closing_soon" | "closed";
   within24hWindow?: boolean;
+  templates?: Array<Record<string, unknown>>;
 }): { listItem: Record<string, unknown>; detail: Record<string, unknown> } {
   const nowIso = "2026-12-15T00:15:00.000Z";
   const windowStatus = opts.windowStatus ?? "open";
@@ -166,7 +167,7 @@ function makeCaseFixture(opts: {
       },
     ],
     controlled_tags: [],
-    templates: [],
+    templates: opts.templates ?? [],
     active_viewers: [],
     timeline: [],
   };
@@ -186,6 +187,7 @@ async function renderComposerForCase(opts: {
   channel?: Channel;
   windowStatus?: "open" | "closing_soon" | "closed";
   within24hWindow?: boolean;
+  templates?: Array<Record<string, unknown>>;
 }): Promise<{
   getCaseHtml: () => string;
   setLang: (lang: "en" | "nl") => void;
@@ -428,6 +430,15 @@ test("Codex Blocker 2 probe: claimed Telegram case with closed-window flags pres
     channel: "Telegram",
     windowStatus: "closed",
     within24hWindow: false,
+    templates: [
+      {
+        template_id: "tpl-approved-01",
+        template_name: "followup_check_in",
+        language: "en",
+        approved: true,
+        body_preview: "Hello, checking in on your request.",
+      },
+    ],
   });
 
   // EN
