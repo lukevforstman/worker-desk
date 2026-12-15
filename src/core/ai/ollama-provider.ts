@@ -3,10 +3,11 @@
 // - Never follows redirects: a 3xx (307/308 would resend the worker text) fails closed, and nothing is forwarded.
 //   The host is checked again before each call and against the final response URL.
 // - Deterministic request: temperature 0, fixed seed, Qwen3 thinking off, JSON-schema constrained output.
-// - Fails closed: timeout, HTTP error, bad JSON or a wrong shape returns null (the guard layer then makes a case).
+// - Fails closed: timeout, redirect or HTTP error returns null (unavailable); bad JSON or a wrong shape throws
+//   MalformedModelOutputError (the model answered, but not usably). The guard layer makes a case either way.
 // - Logs only provider, model, outcome and latency. Never the worker text, the prompt or the model reply.
 // Not wired into routing: it is used by the local evaluation runner only (qwen-eval.ts).
-import { SUPPORTED_WORKER_LANGUAGES, type ModelProposal, type ModelProposalInput, type ModelProvider } from "./model-provider.ts";
+import { MalformedModelOutputError, SUPPORTED_WORKER_LANGUAGES, type ModelProposal, type ModelProposalInput, type ModelProvider } from "./model-provider.ts";
 
 export interface OllamaLogEntry {
   provider: "ollama";
@@ -206,11 +207,16 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
         const body = (await res.json()) as { message?: { content?: unknown } };
         content = typeof body?.message?.content === "string" ? JSON.parse(body.message.content) : undefined;
       } catch (err) {
-        done(err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError") ? "timeout" : "bad_json");
-        return null;
+        if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+          done("timeout");
+          return null;
+        }
+        done("bad_json");
+        throw new MalformedModelOutputError();
       }
       const proposal = parseProposal(content);
       done(proposal ? "ok" : "bad_shape");
+      if (!proposal) throw new MalformedModelOutputError();
       return proposal;
     },
   };

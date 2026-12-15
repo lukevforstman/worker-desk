@@ -40,7 +40,16 @@ export interface ModelProposal {
 
 export interface ModelProvider {
   readonly name: string;
+  /** Null when the model is unavailable. Throws MalformedModelOutputError when it answered in the wrong shape. */
   propose(input: ModelProposalInput): Promise<ModelProposal | null>;
+}
+
+/** The model answered, but not as a valid proposal. The guard still fails closed; the planner takes the unknown path. */
+export class MalformedModelOutputError extends Error {
+  constructor() {
+    super("model output is not a valid proposal");
+    this.name = "MalformedModelOutputError";
+  }
 }
 
 export interface GuardedEvaluationInput {
@@ -110,8 +119,13 @@ const SAFETY_PHRASES_MULTILINGUAL: readonly string[] = [
   "cineva s-a ranit",
 ];
 
+// Whole-word phrases: "human" alone also matched "human resources" and "human error" (PR #44 blocker 2).
 const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
-  "human",
+  "to a human",
+  "with a human",
+  "want a human",
+  "need a human",
+  "real human",
   "talk to a person",
   "speak to a coordinator",
   "ik wil een mens spreken",

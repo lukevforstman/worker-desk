@@ -120,7 +120,7 @@ test("§1 unknown → 'I don't know' in the worker's language + case in the righ
   assert.equal(invented.route.queue, "intake");
 });
 
-test("§1 conflict: two approved cards → the bot sends NOTHING, Operations case, improvement entry names the card", async () => {
+test("§1 conflict: two approved cards → no card is sent (handover notice only, blocker 3), Operations case, improvement entry names the card", async () => {
   const q = "What time can I check in at the house?";
   const m = provider(proposal({
     proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: "FAQ-HOUSING-CHECKIN-A", canonical_english_intent: "housing_checkin_time",
@@ -128,7 +128,7 @@ test("§1 conflict: two approved cards → the bot sends NOTHING, Operations cas
   const plan = humanCase(await planWorkerTurn(input(q), m));
   assert.equal(plan.reason, "conflict");
   assert.equal(plan.route.queue, "operations");
-  assert.equal(plan.worker_notice, null);
+  assert.equal(plan.worker_notice?.kind, "handoff");
   assert.deepEqual(plan.improvement, { question: q, language: "en", near_miss_card_id: "FAQ-HOUSING-CHECKIN-A", reason: "conflict" });
 
   // Conflict in the worker's language only (two approved Dutch cards for one intent): still nothing sent.
@@ -137,7 +137,7 @@ test("§1 conflict: two approved cards → the bot sends NOTHING, Operations cas
   }))));
   assert.equal(nl.reason, "conflict");
   assert.equal(nl.route.queue, "operations");
-  assert.equal(nl.worker_notice, null);
+  assert.equal(nl.worker_notice?.kind, "handoff");
 });
 
 test("§1 draft-only language (Latvian today) → human case in the card's queue, no automatic answer", async () => {
@@ -230,7 +230,7 @@ test("§1 escalation also applies to the model's own topic: Qwen never answers p
 test("§1 at most ONE clarification, only when it names the queue that needs the fact; never asked twice", async () => {
   const ask = proposal({
     proposed_tool: "ask_follow_up", canonical_english_intent: "missed_pickup_unclear", case_sup_id: "SUP-04",
-    worker_reply_localized: "What time was your pickup planned?",
+    case_english_summary: "Missed pickup: needs the planned pickup time", worker_reply_localized: "What time was your pickup planned?",
   });
   const first = await planWorkerTurn(input("the bus thing again"), provider(ask));
   assert.equal(first.kind, "ask_clarification");
@@ -448,7 +448,7 @@ test("Blocker 5b: every improvement entry the planner creates is carried with it
 });
 
 test("Blocker 6: malformed model output takes the unknown path: case + improvement + 'I don't know' notice, never a crash", async () => {
-  const valid = proposal({ proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "payslip_location" });
+  const valid = proposal({ detected_language: "lv", proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "payslip_location" });
   const raw: ReadonlyArray<[string, unknown]> = [
     ["empty object", {}],
     ["string", "sure, here is your answer"],
@@ -479,5 +479,15 @@ test("Blocker 6: malformed model output takes the unknown path: case + improveme
     assert.equal(plan.reason, "rejected_model_output", content);
     assert.equal(plan.worker_notice?.kind, "unknown", content);
     assert.ok(plan.improvement, content);
+  }
+});
+
+test("Blocker 5a (planner): an identifier shape the guard misses still never reaches an improvement entry", async () => {
+  for (const text of ["Can someone call me on 06 1234 5678 about the bus?", "My bsn is 1234 56 789, can I bring my dog?",
+    "Use NL91-ABNA-0417-1643-00 for my canteen card"]) {
+    const m = provider(proposal({ case_sup_id: "SUP-06" }));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(plan.improvement, null, text);
+    assert.equal(plan.question_verbatim, text, text);
   }
 });

@@ -78,7 +78,8 @@ async function main(): Promise<void> {
 
   // 2. Warm-up (not scored): the first call loads the model into memory.
   const warm = createOllamaProvider({ baseUrl, model, timeoutMs: 120_000 });
-  await warm.propose({ raw_worker_text: "hello", approved_english_cards: [], supported_languages: ["en"] });
+  // A malformed warm-up answer only means the model is loaded; it is not scored.
+  await warm.propose({ raw_worker_text: "hello", approved_english_cards: [], supported_languages: ["en"] }).catch(() => null);
 
   // 3. Rows × runs.
   const results: Array<{ row: EvalRow; run: number; cls: string; reason: string; modelCalled: boolean; sendText: string | null }> = [];

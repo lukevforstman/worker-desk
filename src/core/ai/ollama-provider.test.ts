@@ -10,7 +10,7 @@ import {
   OllamaConfigError,
   type OllamaLogEntry,
 } from "./ollama-provider.ts";
-import type { ModelProposalInput } from "./model-provider.ts";
+import { MalformedModelOutputError, type ModelProposalInput } from "./model-provider.ts";
 
 const WORKER_TEXT = "fictional: where is my payslip please";
 const input: ModelProposalInput = {
@@ -65,7 +65,7 @@ test("Ollama provider: sends a deterministic, schema-constrained, thinking-off r
   });
 });
 
-test("Ollama provider: malformed, extra, missing or out-of-range output fails closed (null)", async () => {
+test("Ollama provider: malformed, extra, missing or out-of-range output throws MalformedModelOutputError (never a proposal)", async () => {
   const bad: unknown[] = [
     "not json at all",
     { ...good, extra_field: "x" },
@@ -79,8 +79,11 @@ test("Ollama provider: malformed, extra, missing or out-of-range output fails cl
   for (const content of bad) {
     await withServer((_req, res) => reply(res, content), async (url) => {
       const logs: OllamaLogEntry[] = [];
-      const out = await createOllamaProvider({ baseUrl: url, model: "qwen3:8b", log: (e) => logs.push(e) }).propose(input);
-      assert.equal(out, null, JSON.stringify(content).slice(0, 60));
+      await assert.rejects(
+        createOllamaProvider({ baseUrl: url, model: "qwen3:8b", log: (e) => logs.push(e) }).propose(input),
+        MalformedModelOutputError,
+        JSON.stringify(content).slice(0, 60),
+      );
       assert.ok(["bad_json", "bad_shape"].includes(logs[0]!.outcome));
     });
   }
@@ -122,7 +125,7 @@ test("Ollama provider: never writes worker text, prompt or reply to the console"
       await createOllamaProvider({ baseUrl: url, model: "m" }).propose(input);
     });
     await withServer((_req, res) => reply(res, "garbage"), async (url) => {
-      await createOllamaProvider({ baseUrl: url, model: "m" }).propose(input);
+      await assert.rejects(createOllamaProvider({ baseUrl: url, model: "m" }).propose(input), MalformedModelOutputError);
     });
   } finally {
     Object.assign(console, orig);

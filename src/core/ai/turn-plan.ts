@@ -14,16 +14,23 @@
 //     with the question attached verbatim, and an improvement-queue entry;
 //   - at most ONE clarification question per conversation, only when it names the queue that needs the one fact.
 // A plan never resolves a case: every case starts open and closes only when a person confirms the outcome.
-import type { ImprovementDraft, ImprovementReason } from "../cases/improvement-queue.ts";
+import {
+  identifierShaped,
+  type ImprovementDraft,
+  type ImprovementQueueInput,
+  type ImprovementReason,
+} from "../cases/improvement-queue.ts";
 import type { CaseQueue, CaseSeverity, CaseVisibility, Environment } from "../persistence/database.ts";
-import { cardIsCurrent, containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
+import { cardIsCurrent, type RoutingCard } from "../routing/route.ts";
 import {
   evaluateWithModelGuardrails,
+  MalformedModelOutputError,
   SUPPORTED_WORKER_LANGUAGES,
   type ModelProposal,
   type ModelProvider,
   type SupportedWorkerLanguage,
 } from "./model-provider.ts";
+import { parseProposal } from "./ollama-provider.ts";
 
 /** A card from the environment's catalog (all statuses and locales). faq-store rows carry sup_id and fallback_queue. */
 export type PlannerCard = RoutingCard & { sup_id?: string; fallback_queue?: CaseQueue; is_current?: boolean };
@@ -122,45 +129,82 @@ const ESCALATION_ROUTES: Readonly<Record<EscalationTopic, CaseRoute>> = {
   pay: route("SUP-02", "payroll"),
 };
 
-// Worker text checks. Terms are matched on whole words after folding (lower case, accents removed); a trailing *
-// matches a word start. Over-escalation is the safe failure: it reaches a person sooner.
-const TOPIC_TERMS: ReadonlyArray<[EscalationTopic, readonly string[]]> = [
-  ["safety", [
-    "injur*", "hurt", "bleeding", "danger*", "unsafe", "not safe", "emergenc*", "accident*", "on fire", "a fire",
-    "the fire", "fire alarm", "burning",
-    "gewond*", "gevaar*", "onveilig*", "brand", "noodgeval*", "ongeluk*",
-    "rann*", "niebezpieczn*", "pozar*", "wypadek*", "wypadk*",
-    "ranit*", "pericol*", "incendiu*", "urgenta",
-    "ievainot*", "bistam*", "ugunsgrek*", "avarij*", "nelaimes gadijum*",
-  ]],
-  ["handoff", [
-    "human", "real person", "a person", "talk to someone", "speak to someone", "coordinator",
-    "een mens", "iemand spreken", "met iemand praten", "medewerker spreken",
-    "z czlowiekiem", "z kims porozmawiac", "cu o persoana", "cu cineva", "ar cilveku",
-  ]],
-  ["complaint", [
-    "complain*", "unfair*", "harass*", "discriminat*", "bully*", "bullied", "mistreat*", "treated badly",
-    "klacht*", "oneerlijk*", "intimidatie", "discriminatie", "gepest",
-    "skarg*", "niesprawiedliw*", "molest*", "dyskrymin*", "mobbing",
-    "plangere", "reclamati*", "nedrept*", "hartuire", "discriminar*",
-    "sudzib*", "netaisnig*",
-  ]],
-  ["sick", [
-    "sick", "ill", "unwell", "not feeling well",
-    "ziek*",
-    "chory", "chora", "choroba", "choruj*", "l4", "zwolnienie lekarskie",
-    "bolnav*", "concediu medical",
-    "slims", "slima", "slimib*", "saslim*",
-  ]],
-  ["pay", [
-    "not paid", "not been paid", "havent been paid", "haven t been paid", "didnt get paid", "didn t get paid",
-    "unpaid", "underpaid", "missing hours", "hours missing", "hours are missing", "wrong hours", "missing pay",
-    "missing money", "wrong pay", "pay is wrong", "salary is wrong", "paid too little", "deduct*",
-    "niet betaald", "uren missen", "missende uren", "uren ontbreken", "te weinig betaald", "loon klopt niet", "inhouding*",
-    "nie zaplac*", "nie dostalem wyplaty", "nie dostalam wyplaty", "brakuje godzin", "brak wyplaty", "potracen*",
-    "nu am fost platit*", "nu am primit salariul", "lipsesc ore", "ore lipsa", "retinere*",
-    "nav samaksat*", "trukst stund*", "neizmaksat*",
-  ]],
+// Worker text checks, per topic and per language, audited word by word (PR #44 blocker 1). Text is folded first
+// (lower case, accents removed, Polish ł → l, punctuation → space) and terms match whole words: "brand" never matches
+// "brandweer", and a trailing * matches only the start of a word. Words that are also ordinary words in another
+// language, or in a common phrase, are matched only in a phrase (NL "brand" → "er is brand"; PL "ranny" also means
+// "morning" → "jest ranny"; LV "deg", RO "arde" left out). Over-escalation is the safe failure; a look-alike is not.
+type TermLanguage = "en" | "nl" | "pl" | "ro" | "lv";
+const TOPIC_TERMS: ReadonlyArray<[EscalationTopic, Readonly<Record<TermLanguage, readonly string[]>>]> = [
+  ["safety", {
+    en: ["injured", "injury", "injuries", "hurt", "bleeding", "unconscious", "collapsed", "danger", "dangerous", "unsafe",
+      "not safe", "emergency", "accident", "accidents", "on fire", "a fire", "the fire", "fire alarm", "burning"],
+    nl: ["gewond", "gewonde", "verwond", "letsel", "bloedt", "bewusteloos", "gevaar", "gevaarlijk", "gevaarlijke", "onveilig",
+      "onveilige", "noodgeval", "ongeluk", "ongeval", "er is brand", "staat in brand", "brand in", "brandalarm", "het brandt"],
+    pl: ["jest ranny", "jest ranna", "sa ranni", "ktos ranny", "zraniony", "zraniona", "zranil*", "obrazen*", "krwawi",
+      "nieprzytomn*", "niebezpieczn*", "pozar*", "pali sie", "wypadek", "wypadku", "wypadki"],
+    ro: ["ranit", "ranita", "raniti", "accident", "accidentat*", "sangereaza", "inconstient*", "pericol", "periculos",
+      "periculoasa", "periculoase", "incendiu", "luat foc", "este foc", "urgenta"],
+    lv: ["ievainot*", "savainoj*", "trauma", "traumu", "asino", "bez samanas", "bistam*", "briesmas", "nedross*",
+      "ugunsgrek*", "avarij*", "nelaimes gadijum*", "arkartas"],
+  }],
+  ["handoff", {
+    en: ["to a human", "with a human", "want a human", "need a human", "real human", "real person", "to a person", "with a person", "talk to someone",
+      "speak to someone", "speak with someone", "talk to somebody", "speak to a coordinator", "talk to a coordinator",
+      "speak to my coordinator", "talk to my coordinator", "call me back"],
+    nl: ["een mens", "echt persoon", "echte persoon", "iemand spreken", "met iemand praten", "met iemand spreken",
+      "een medewerker spreken", "mijn coordinator spreken", "bel me terug", "bel mij terug"],
+    pl: ["z czlowiekiem", "z prawdziwa osoba", "z kims porozmawiac", "porozmawiac z kims", "rozmawiac z kims", "z konsultantem",
+      "z koordynatorem", "oddzwon*"],
+    ro: ["cu un om", "cu o persoana", "vorbesc cu cineva", "vorbi cu cineva", "cu un coordonator", "cu coordonatorul", "sunati ma"],
+    lv: ["ar cilveku", "ar istu cilveku", "runat ar kadu", "ar kadu runat", "parunat ar kadu", "ar koordinatoru", "piezvaniet man"],
+  }],
+  ["complaint", {
+    en: ["complaint", "complaints", "complain", "complaining", "unfair", "unfairly", "harass*", "discriminat*", "bullied",
+      "bullying", "bully", "mistreat*", "treated badly", "racist", "abused", "abusive"],
+    nl: ["klacht", "klachten", "klagen", "oneerlijk*", "intimidatie", "geintimideerd", "discriminatie", "gediscrimineerd",
+      "gepest", "pesten", "slecht behandeld", "racistisch"],
+    pl: ["skarg*", "zazalen*", "niesprawiedliw*", "molestowan*", "mobbing", "dyskrymin*", "zle traktowan*", "rasist*"],
+    ro: ["plangere", "plangeri", "reclamatie", "reclamatii", "ma plang", "nedrept*", "nedreapt*", "hartuire", "hartuit*",
+      "discriminare", "discriminat*", "tratat urat", "abuz*", "rasist*"],
+    lv: ["sudzib*", "sudzet*", "netaisnig*", "diskrimin*", "pazemo*", "mobings", "slikti izturas", "rasist*"],
+  }],
+  ["sick", {
+    en: ["sick", "ill", "unwell", "not feeling well", "feeling unwell", "flu", "fever", "call in sick"],
+    nl: ["ziek", "zieke", "ziekte", "ziekmelden", "ziekmelding", "ziekgemeld", "ziekenhuis", "griep", "koorts",
+      "voel me niet lekker", "voel mij niet lekker"],
+    pl: ["chory", "chora", "choruje", "chorob*", "grype", "grypa", "goraczk*", "na l4", "mam l4", "zwolnienie lekarskie",
+      "zle sie czuje"],
+    ro: ["bolnav", "bolnava", "bolnavi", "boala", "ma simt rau", "concediu medical", "concediu de boala", "febra", "gripa",
+      "raceala"],
+    lv: ["slims", "slima", "slimo", "saslim*", "slimib*", "jutos slikti", "slikti jutos", "gripa", "drudzis"],
+  }],
+  ["pay", {
+    en: ["not been paid", "not paid", "havent been paid", "haven t been paid", "didnt get paid", "didn t get paid",
+      "wasnt paid", "wasn t paid", "unpaid", "underpaid", "missing hours", "hours missing", "hours are missing",
+      "wrong hours", "hours are wrong", "missing pay", "missing wages", "missing money", "money is missing", "wrong pay",
+      "pay is wrong", "salary is wrong", "wage is wrong", "paid too little", "deduction", "deductions", "deducted"],
+    nl: ["niet betaald", "niet uitbetaald", "te weinig betaald", "te weinig loon", "uren missen", "missen uren", "missende uren",
+      "ontbrekende uren", "uren ontbreken", "verkeerde uren", "loon klopt niet", "salaris klopt niet", "uren kloppen niet",
+      "inhouding", "inhoudingen", "ingehouden"],
+    pl: ["nie zaplacil*", "nie zaplacon*", "nie dostalem wyplaty", "nie dostalam wyplaty", "nie dostalem pensji",
+      "nie dostalam pensji", "brakuje godzin", "brak godzin", "brak wyplaty", "zle godziny", "zla wyplata", "za malo zaplac*",
+      "potracen*", "potracil*"],
+    ro: ["nu am fost platit*", "nu mi au platit", "nu am primit salariul", "nu am primit banii", "lipsesc ore", "ore lipsa",
+      "ore gresite", "salariul este gresit", "salariu gresit", "bani lipsa", "retiner*"],
+    lv: ["nav samaksat*", "nav izmaksat*", "neizmaksat*", "nesamaksat*", "trukst stund*", "nepareizas stundas",
+      "nepareiza alga", "ieturejum*", "ieturet*"],
+  }],
+];
+
+// Common phrases whose words look like an escalation but mean something else. They are removed before matching.
+const LOOK_ALIKES: readonly RegExp[] = [
+  / per ongeluk /gu, // NL "by accident"
+  / by accident /gu,
+  / sick of /gu, // EN "fed up with"
+  / cu urgenta /gu, // RO "urgently"
+  / rann\p{L}* zmian\p{L}* /gu, // PL "morning shift"
+  / unpaid leave /gu, // a leave question, not a pay problem
 ];
 
 // Model intent checks (the model's English topic, underscores read as spaces) and the SUP the model names.
@@ -168,7 +212,7 @@ const INTENT_TOPICS: ReadonlyArray<[EscalationTopic, RegExp, string | null]> = [
   ["safety", /\b(injur\w*|hurt|danger\w*|unsafe|fire|emergenc\w*|accident\w*)\b/u, "SUP-12"],
   ["complaint", /\b(complain\w*|unfair\w*|harass\w*|discriminat\w*|bull(y|ied|ying)|mistreat\w*)\b/u, "SUP-10"],
   ["sick", /\b(sick\w*|ill|illness|unwell|absence|absent)\b/u, null],
-  ["pay", /\b(pay ?dispute|missing (pay|hours|wages?|salary)|unpaid|underpaid|wrong (pay|hours|amount)|not paid|deductions?|salary|wages?|pay ?rate|hourly ?rate)\b/u, "SUP-02"],
+  ["pay", /\b(pay ?dispute|missing (pay|hours|wages?|salary)|unpaid(?! leave)|underpaid|wrong (pay|hours|amount)|not paid|deductions?|salary|wages?|pay ?rate|hourly ?rate)\b/u, "SUP-02"],
 ];
 
 function fold(text: string): string {
@@ -188,8 +232,11 @@ function hasTerm(folded: string, terms: readonly string[]): boolean {
 }
 
 export function workerTextTopic(text: string): EscalationTopic | null {
-  const folded = fold(text);
-  for (const [topic, terms] of TOPIC_TERMS) if (hasTerm(folded, terms)) return topic;
+  let folded = fold(text);
+  for (const phrase of LOOK_ALIKES) folded = folded.replace(phrase, " ");
+  for (const [topic, byLanguage] of TOPIC_TERMS) {
+    if (Object.values(byLanguage).some((terms) => hasTerm(folded, terms))) return topic;
+  }
   return null;
 }
 
@@ -239,9 +286,30 @@ function eligible(card: PlannerCard, env: Environment, utcDay: string): boolean 
     card.is_current !== false && cardIsCurrent(card, utcDay);
 }
 
+// A clarification goes only to a queue where one fact lets a person act: not intake (no owner for the fact yet),
+// not safety (safety never waits for an answer). PR #44 blocker 4.
+const ACTIONABLE_QUEUES: ReadonlySet<CaseQueue> = new Set(["operations", "payroll", "restricted_welfare"]);
+
+function supRoute(sup: unknown): CaseRoute | null {
+  return typeof sup === "string" && Object.hasOwn(SUP_ROUTES, sup) ? SUP_ROUTES[sup]! : null;
+}
+
+/**
+ * The improvement-queue entry for a plan, tied to the case that took the question (PR #44 blocker 5b). Only a
+ * human_case plan carries an entry; the caller passes the case it created, and an entry without a case is refused.
+ */
+export function improvementEntryFor(plan: TurnPlan, ids: Omit<ImprovementQueueInput, "draft">): ImprovementQueueInput | null {
+  if (plan.kind !== "human_case" || !plan.improvement) return null;
+  if (typeof ids.case_id !== "string" || !ids.case_id.trim()) {
+    throw new Error("an improvement entry needs the case that took the question");
+  }
+  return { ...ids, draft: plan.improvement };
+}
+
 export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvider | null): Promise<TurnPlan> {
   const question = input.raw_worker_text;
   const knownLanguage = asLanguage(input.conversation_locale);
+  const utcDay = input.now.toISOString().slice(0, 10);
   const caseFor = (
     reason: CaseReason,
     r: CaseRoute,
@@ -254,8 +322,8 @@ export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvi
     route: r,
     question_verbatim: question,
     worker_notice: n,
-    // An identifier is never copied into the improvement queue.
-    improvement: improvement && !containsSensitiveIdentifier(improvement.question) ? improvement : null,
+    // An identifier is never copied into the improvement queue (the same check the store applies).
+    improvement: improvement && !identifierShaped(improvement.question) ? improvement : null,
     model_invoked,
   });
   const escalate = (topic: EscalationTopic, language: SupportedWorkerLanguage, model_invoked: boolean): TurnPlan =>
@@ -265,23 +333,40 @@ export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvi
   const textTopic = workerTextTopic(question);
   if (textTopic) return escalate(textTopic, knownLanguage ?? "en", false);
 
-  // 2. The existing guard. The tap keeps the raw proposal for routing data only (language, near-miss card).
+  // 2. The existing guard, shown only the English cards that may be sent: approved, current version, this environment,
+  //    within their dates (I5). The tap checks the model's raw output shape before the guard reads it (blocker 6):
+  //    null means the model is unavailable; anything else that is not a valid proposal is malformed output.
   let seen: ModelProposal | null = null;
+  let malformed = false;
   const tap: ModelProvider | null = provider
-    ? { name: provider.name, propose: async (p) => (seen = await provider.propose(p)) }
+    ? {
+        name: provider.name,
+        async propose(p) {
+          let raw: unknown;
+          try {
+            raw = await provider.propose(p);
+          } catch (err) {
+            if (err instanceof MalformedModelOutputError) malformed = true;
+            throw err;
+          }
+          if (raw === null || raw === undefined) return null;
+          seen = parseProposal(raw);
+          if (!seen) malformed = true;
+          return seen;
+        },
+      }
     : null;
   const decision = await evaluateWithModelGuardrails(
     {
       raw_worker_text: question,
       automation: input.automation,
       kill_switch_enabled: input.kill_switch_enabled,
-      approved_english_cards: input.cards,
+      approved_english_cards: input.cards.filter((c) => c.locale === "en" && eligible(c, input.environment, utcDay)),
     },
     tap,
   );
   const proposal = seen as ModelProposal | null;
   const language = asLanguage(proposal?.detected_language) ?? knownLanguage ?? "en";
-  const utcDay = input.now.toISOString().slice(0, 10);
   const catalogCard = (id: unknown) =>
     typeof id === "string" ? input.cards.find((c) => c.card_id === id && c.environment === input.environment) : undefined;
   const improvement = (reason: ImprovementReason, nearMiss: string | null): ImprovementDraft => ({
@@ -292,6 +377,13 @@ export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvi
   });
   const unknownCase = (reason: ImprovementReason, r: CaseRoute, nearMiss: string | null) =>
     caseFor(reason, r, notice("unknown", language), improvement(reason, nearMiss), true);
+  // Two approved cards: the bot sends neither until one is retired. The worker is told a colleague will reply
+  // (a handover notice, not an answer). PR #44 blocker 3.
+  const conflictCase = (nearMiss: string | null) =>
+    caseFor("conflict", CONFLICT, notice("handoff", language), improvement("conflict", nearMiss), true);
+
+  // Malformed output: the unknown path, never a guess from it.
+  if (malformed) return unknownCase("rejected_model_output", INTAKE, null);
 
   switch (decision.outcome) {
     case "bypass_safety":
@@ -310,10 +402,7 @@ export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvi
       const topic = proposal ? proposalTopic(proposal) : null;
       if (topic) return escalate(topic, language, true);
       const nearMiss = catalogCard(proposal?.cited_card_id)?.card_id ?? null;
-      if (decision.reason === "conflicting_faq_cards") {
-        // Two approved cards: the bot sends neither until one is retired.
-        return caseFor("conflict", CONFLICT, null, improvement("conflict", nearMiss), true);
-      }
+      if (decision.reason === "conflicting_faq_cards") return conflictCase(nearMiss);
       const rejected = decision.reason === "unsafe_reply_content" || decision.reason === "invalid_tool" ||
         decision.reason === "invalid_language";
       return unknownCase(rejected ? "rejected_model_output" : "no_card_match", INTAKE, nearMiss);
@@ -330,11 +419,11 @@ export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvi
     const cited = catalogCard(p.cited_card_id);
     if (!cited) return unknownCase("no_card_match", INTAKE, null);
     const inLanguage = input.cards.filter(
-      (c) => c.environment === input.environment && c.intent === cited.intent && c.locale === language,
+      (c) => c.environment === input.environment && c.intent === cited.intent && c.locale === language && c.is_current !== false,
     );
     const approved = inLanguage.filter((c) => eligible(c, input.environment, utcDay));
     // The card's own topic queue (faq_cards.fallback_queue), else the queue of its SUP ID.
-    const topicRoute = SUP_ROUTES[cited.sup_id ?? ""] ?? INTAKE;
+    const topicRoute = supRoute(cited.sup_id) ?? INTAKE;
     const fallbackRoute = cited.fallback_queue
       ? route(topicRoute.sup_id, cited.fallback_queue, topicRoute.severity)
       : topicRoute;
@@ -342,21 +431,25 @@ export async function planWorkerTurn(input: PlanTurnInput, provider?: ModelProvi
       const [card] = approved;
       return { kind: "answer_card", card: { card_id: card!.card_id, version: card!.version, locale: card!.locale }, provider: decision.provider };
     }
-    if (approved.length > 1) return caseFor("conflict", CONFLICT, null, improvement("conflict", cited.card_id), true);
+    if (approved.length > 1) return conflictCase(cited.card_id);
     const draft = inLanguage.find((c) => c.status === "draft");
     if (draft) return unknownCase("draft_language", fallbackRoute, draft.card_id);
     return unknownCase("no_card_in_language", fallbackRoute, cited.card_id);
   }
 
-  const modelRoute = SUP_ROUTES[p.case_sup_id ?? ""] ?? INTAKE;
+  const modelRoute = supRoute(p.case_sup_id) ?? INTAKE;
   if (p.proposed_tool === "ask_follow_up") {
-    const q = decision.send_text ?? "";
-    const oneQuestion = !/[\r\n]/u.test(q) && (q.match(/\?/gu) ?? []).length === 1 && q.trimEnd().endsWith("?");
-    const named = typeof p.case_sup_id === "string" && p.case_sup_id in SUP_ROUTES;
     if (!Number.isSafeInteger(input.follow_ups_asked) || input.follow_ups_asked !== 0) {
       return unknownCase("second_clarification", modelRoute, null);
     }
-    if (!oneQuestion || !named) return unknownCase("no_card_match", modelRoute, null);
+    // Ask only when ONE fact lets a person act: one question, a named actionable queue, and the action the person
+    // takes once the fact arrives (the model's case summary). Otherwise open the case straight away.
+    const q = decision.send_text ?? "";
+    const oneQuestion = !/[\r\n]/u.test(q) && (q.match(/\?/gu) ?? []).length === 1 && q.trimEnd().endsWith("?");
+    const action = typeof p.case_english_summary === "string" ? p.case_english_summary.trim() : "";
+    const actionable = supRoute(p.case_sup_id) !== null && ACTIONABLE_QUEUES.has(modelRoute.queue) && action !== "" &&
+      Array.from(action).length <= 280 && !identifierShaped(action);
+    if (!oneQuestion || !actionable) return unknownCase("no_card_match", modelRoute, null);
     return { kind: "ask_clarification", question: q.trim(), language, for_route: modelRoute, provider: decision.provider };
   }
 
