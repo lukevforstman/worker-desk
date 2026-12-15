@@ -228,10 +228,11 @@ test("Blocker 5a: identifier-shaped values are refused BEFORE any write, in ever
   }
   assert.equal(await count(), start);
 
-  // Ordinary questions and system IDs still pass: dates, times, week numbers, hashed conversation IDs, UUIDs.
+  // Ordinary questions and system IDs still pass: dates, times, week numbers, hashed conversation IDs with no 9+ digit
+  // run (round 3 refuses digests that hold one), UUIDs.
   const fine = await recordImprovement(db, {
     ...ok,
-    conversation_id: "conv-0123456789abcdef0123456789abcdef",
+    conversation_id: "conv-0123abcd4567ef890123abcd4567ef89",
     source_event_id: randomUUID(),
     draft: draft({ question: "Week 48: shift 14:00-22:00 on 15-12-2026, are 3 hours missing on card A4?" }),
   });
@@ -434,7 +435,7 @@ test("#45 round 3 · 2 (Unicode digits): every decimal digit set, Unicode 17 Tol
   const caseId = await newCase();
   const start = await count();
   const tolong = Array.from({ length: 9 }, (_, i) => String.fromCodePoint(0x11de0 + i)).join(""); // TOLONG SIKI DIGIT ZERO..EIGHT (UCD 17.0)
-  for (const question of [tolong, `bsn ${tolong}`, Array.from(tolong).join(" "), `${tolong.slice(0, 6)}-٤٥٦`]) {
+  for (const question of [tolong, `bsn ${tolong}`, Array.from(tolong).join(" "), `${Array.from(tolong).slice(0, 6).join("")}-٤٥٦`]) {
     await storeRejects(question, caseId);
     await assert.rejects(rawInsert(question, caseId), /check constraint/u, `database accepted ${JSON.stringify(question)}`);
   }

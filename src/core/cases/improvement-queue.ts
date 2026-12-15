@@ -34,42 +34,51 @@ const REASONS: ReadonlySet<ImprovementReason> = new Set([
 
 export class ImprovementQueueRejected extends Error {}
 
-// Identifier shapes, checked on text normalised like the FAQ GDPR guard (NFKC, every Unicode digit to ASCII, Unicode
-// dashes to "-", Unicode spaces to " "):
-// - 9 or more digits, however they are separated: any number of spaces, dashes, dots, slashes, parentheses, plus
-//   signs or invisible joiners between them (BSN in any grouping, phone numbers, account numbers);
+// Identifier shapes:
+// - 9 or more digits, however they are separated. A digit is any character the runtime's own Unicode data calls a
+//   decimal digit (\p{Nd}, every script), or a code point it does not know yet (\p{Cn}): a digit set added in a later
+//   Unicode version (Tolong Siki, Unicode 17) is unassigned here, so it counts. No range list is written down.
+//   Anything that is not a letter or a digit separates: spaces, commas, dots, apostrophes, underscores, colons,
+//   semicolons, dashes, slashes, brackets, plus signs, marks, symbols, emoji and invisible characters (BSN in any
+//   grouping, phone numbers, account numbers). A letter or a word breaks the run.
 // - IBAN-like: 2 letters + 2 digits, then 3 to 8 groups of 1-4 letters/digits, with 10 or more digits in all;
 // - passport / ID-document-like: 2 letters, an optional separator, 6 letters/digits and a digit, with 4 or more digits.
+// The digit rule is checked on the raw text AND on the text normalised like the FAQ GDPR guard (NFKC, every Unicode
+// digit to ASCII): NFKC can turn a symbol into letters ("℡" → "TEL"), so the raw check keeps the store at least as
+// strict as migration 0009's CHECK, which applies the same rule in SQL with PostgreSQL's own Unicode classes.
 // Dates (15-12-2026), times (14:00) and card codes (A4) stay below these lines. Two numbers that reach 9 digits with
 // only separators between them ("week 48 15-12-2026") are refused too: the safe side is a false refusal.
-// Migration 0009 applies the same rule in SQL, with every Unicode digit script, for writes that bypass this store.
-const SEPARATOR = String.raw`[\s.\-/()+­·​-‍⁠⁄∕]`;
-const DIGIT_RUN = new RegExp(String.raw`\d(?:${SEPARATOR}*\d){8}`, "u");
+const DIGIT = String.raw`[\p{Nd}\p{Cn}]`;
+const SEPARATOR = String.raw`[^\p{L}\p{Nl}\p{Nd}\p{Cn}]`;
+const DIGIT_RUN = new RegExp(`${DIGIT}(?:${SEPARATOR}*${DIGIT}){8}`, "u");
 const IBAN_LIKE = /\b[A-Z]{2}\d{2}(?:[\s.\-]?[A-Z0-9]{1,4}){3,8}\b/giu;
 const DOCUMENT_LIKE = /\b[A-Z]{2}[\s-]?[A-Z0-9]{6}\d\b/giu;
 const digits = (m: string) => (m.match(/\d/gu) ?? []).length;
 
 export function identifierShaped(raw: string): boolean {
   const text = normalizeForGdpr(raw);
-  if (containsSensitiveIdentifier(text) || DIGIT_RUN.test(text)) return true;
+  if (DIGIT_RUN.test(raw) || DIGIT_RUN.test(text) || containsSensitiveIdentifier(text)) return true;
   for (const m of text.matchAll(IBAN_LIKE)) if (digits(m[0]) >= 10) return true;
   for (const m of text.matchAll(DOCUMENT_LIKE)) if (digits(m[0]) >= 4) return true;
   return false;
 }
 
 // System IDs are full of digits by design. Only genuine ones are set aside, as whole tokens: UUIDs (event and case
-// IDs) and lowercase hex digests of exactly 24, 32 or 64 characters (the adapters' conv-, conv_waha_ and conv_tg_ IDs).
-// A "digest" that is only hex letters around one long digit run is not a hash: it stays in and is checked. Whatever
-// is left must not carry an identifier (for example a conversation ID built from a phone number).
+// IDs, made by randomUUID) and lowercase hex digests of exactly 24, 32 or 64 characters (the adapters' conv-, conv_waha_
+// and conv_tg_ IDs) that hold no run of 9 or more digits ANYWHERE. A digest with such a run is not set aside: the run
+// is checked like any other text and the ID is refused (about 1 in 10 genuine 24-character digests: the entry is
+// skipped, the case still opens). Whatever is left must not carry an identifier (a conversation ID built from a phone
+// number, for example).
 const UUID = /(?<![0-9A-Za-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Za-z])/gu;
 const HEX_DIGEST = /(?<![0-9A-Za-z])(?:[0-9a-f]{64}|[0-9a-f]{32}|[0-9a-f]{24})(?![0-9A-Za-z])/gu;
-const DIGITS_BEHIND_LETTERS = /^[a-f]*[0-9]{9,}[a-f]*$/u;
+const NINE_DIGITS = /[0-9]{9}/u;
 
-function systemIdOk(id: unknown): id is string {
+/** True when `id` is a system ID the queue may store: its shape, and nothing identifier-shaped once genuine IDs are set aside. */
+export function isSystemId(id: unknown): id is string {
   if (typeof id !== "string" || !/^[A-Za-z0-9_:-]{1,160}$/u.test(id)) return false;
   const rest = id
     .replace(UUID, "x")
-    .replace(HEX_DIGEST, (m) => (/[a-f]/u.test(m) && !DIGITS_BEHIND_LETTERS.test(m) ? "x" : m));
+    .replace(HEX_DIGEST, (m) => (/[a-f]/u.test(m) && !NINE_DIGITS.test(m) ? "x" : m));
   return !identifierShaped(rest);
 }
 
@@ -105,7 +114,7 @@ export async function recordImprovement(
   const { draft } = input;
   if (typeof input.case_id !== "string" || !input.case_id.trim()) throw new ImprovementQueueRejected("an entry needs its case");
   for (const [field, id] of [["case_id", input.case_id], ["conversation_id", input.conversation_id], ["source_event_id", input.source_event_id]] as const) {
-    if (!systemIdOk(id)) throw new ImprovementQueueRejected(`${field} is not a system ID`);
+    if (!isSystemId(id)) throw new ImprovementQueueRejected(`${field} is not a system ID`);
   }
   const question = typeof draft.question === "string" ? draft.question.trim() : "";
   if (!question || Array.from(question).length > 4096) throw new ImprovementQueueRejected("question must be 1 to 4096 characters");
