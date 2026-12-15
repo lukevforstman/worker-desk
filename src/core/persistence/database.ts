@@ -231,6 +231,18 @@ export interface PersistenceDatabase {
     effect_id: string;
     received_at: Date | string;
   };
+  faq_improvement_queue: {
+    entry_id: string;
+    environment: Environment;
+    conversation_id: string;
+    source_event_id: string;
+    case_id: string | null;
+    question: string;
+    language: string;
+    near_miss_card_id: string | null;
+    reason: string;
+    created_at: Generated<Date | string>;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -306,5 +318,14 @@ export async function migrateFaqCardsStagingApprovedSeed(
     direction === "up"
       ? "0008_faq_cards_staging_approved_seed.up.sql"
       : "0008_faq_cards_staging_approved_seed.down.sql";
+  await runMigrationFile(db, file);
+}
+
+/** Migration 0009 (FAQ improvement queue). Not called at startup: it is applied with the live-routing slice. */
+export async function migrateFaqImprovementQueue(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0009_faq_improvement_queue.up.sql" : "0009_faq_improvement_queue.down.sql";
   await runMigrationFile(db, file);
 }
