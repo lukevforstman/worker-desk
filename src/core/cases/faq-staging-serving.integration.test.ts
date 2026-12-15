@@ -8,16 +8,19 @@
 //      staging FAQs (payslip + housing) with 0 cases; local stays isolated and fails closed on housing conflict.
 //   4. Real Desk FAQ screen (desk/desk.js against live staging server): renders "4 of 4 live" and 4 cards.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import { createServer } from "node:http";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import { sql } from "kysely";
+import { signWahaPayload } from "../../adapter/waha/waha-ingress.ts";
 import { createDeskServer } from "../../desk/desk-server.ts";
 import { createStage1InboundSink } from "../../integration/stage1-pipeline.ts";
 import {
@@ -643,5 +646,232 @@ test("Real Desk FAQ screen (desk/desk.js) renders 4 of 4 live cards against live
     ]);
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+async function getFreePort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const srv = createNetServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const port = (srv.address() as AddressInfo).port;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+async function waitForOutput(child: ChildProcess, pattern: string, timeoutMs = 15_000): Promise<void> {
+  let out = "";
+  let errOut = "";
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out waiting for "${pattern}". stdout=${out} stderr=${errOut}`));
+    }, timeoutMs);
+    const onStdout = (chunk: Buffer | string) => {
+      out += chunk.toString();
+      if (out.includes(pattern)) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onStderr = (chunk: Buffer | string) => {
+      errOut += chunk.toString();
+    };
+    const onExit = (code: number | null) => {
+      cleanup();
+      reject(new Error(`Process exited early (${code}) before "${pattern}". stdout=${out} stderr=${errOut}`));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off("data", onStdout);
+      child.stderr?.off("data", onStderr);
+      child.off("exit", onExit);
+    };
+    child.stdout?.on("data", onStdout);
+    child.stderr?.on("data", onStderr);
+    child.once("exit", onExit);
+  });
+}
+
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      resolve();
+    }, 3000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+test("Blocker 1 probe: fresh empty PostgreSQL + staging launcher (src/vps-start.ts) returns 4 total / 4 servable from /api/faqs with zero manual migrations", async () => {
+  assert.ok(db && container);
+  // Completely empty database — ZERO tables, ZERO manual migrations
+  await sql`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`.execute(db);
+
+  const deskPort = await getFreePort();
+  const bridgePort = await getFreePort();
+  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  const launcherPath = fileURLToPath(new URL("../../vps-start.ts", import.meta.url));
+
+  const child = spawn(process.execPath, [launcherPath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      DATABASE_URL: container.getConnectionUri(),
+      WORKER_DESK_ENV: "staging",
+      DESK_PORT: String(deskPort),
+      WAHA_BRIDGE_PORT: String(bridgePort),
+      WHATSAPP_TRANSPORT: "waha",
+      TELEGRAM_ENABLED: "false",
+      WAHA_WEBHOOK_SECRET: "synth-launcher-webhook-secret",
+      WAHA_WORKER_REF_SALT: "synth-launcher-worker-ref-salt",
+      WAHA_BASE_URL: "http://127.0.0.1:1",
+      WAHA_API_KEY: "synth-launcher-api-key",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    await waitForOutput(child, `Staff Desk listening on 0.0.0.0:${deskPort}`);
+    const baseUrl = `http://127.0.0.1:${deskPort}`;
+    const cookie = await loginAsJoost(baseUrl);
+
+    const faqRes = await fetch(`${baseUrl}/api/faqs`, { headers: { cookie } });
+    assert.equal(faqRes.status, 200);
+    const faqJson = (await faqRes.json()) as {
+      total_count: number;
+      servable_count: number;
+      conflicts: unknown[];
+      cards: Array<{ card_id: string; locale: string; environment: string; status: string }>;
+    };
+    assert.equal(faqJson.total_count, 4, "Fresh DB staging launcher must seed & serve 4 total FAQs");
+    assert.equal(faqJson.servable_count, 4, "Fresh DB staging launcher must seed & serve 4 servable FAQs");
+    assert.equal(faqJson.conflicts.length, 0);
+    assert.equal(faqJson.cards.every((c) => c.environment === "staging" && c.status === "approved"), true);
+  } finally {
+    await stopChild(child);
+  }
+});
+
+test("Blocker 2 probe: standalone WAHA bridge (src/adapter/waha/start-waha-bridge.ts) in staging answers housing question with FAQ reply and 0 cases", async () => {
+  assert.ok(db && container);
+  await resetDb(true);
+
+  const sentPayloads: Array<{ chatId?: string; text?: string }> = [];
+  const mockWaha = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+    req.on("end", () => {
+      if (req.method === "POST" && req.url === "/api/sendText") {
+        sentPayloads.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as { chatId?: string; text?: string });
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "wamid_synth_waha_bridge_housing_1" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise<void>((r) => mockWaha.listen(0, "127.0.0.1", r));
+  const mockWahaUrl = `http://127.0.0.1:${(mockWaha.address() as AddressInfo).port}`;
+
+  const bridgePort = await getFreePort();
+  const webhookSecret = "synth-standalone-bridge-secret";
+  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  const bridgePath = fileURLToPath(new URL("../../adapter/waha/start-waha-bridge.ts", import.meta.url));
+
+  const child = spawn(process.execPath, [bridgePath], {
+    cwd: repoRoot,
+    env: {
+      ...process.env,
+      DATABASE_URL: container.getConnectionUri(),
+      WORKER_DESK_ENV: "staging",
+      WAHA_BRIDGE_HOST: "127.0.0.1",
+      WAHA_BRIDGE_PORT: String(bridgePort),
+      WAHA_WEBHOOK_SECRET: webhookSecret,
+      WAHA_WORKER_REF_SALT: "synth-standalone-bridge-salt",
+      WAHA_BASE_URL: mockWahaUrl,
+      WAHA_API_KEY: "synth-standalone-bridge-key",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    await waitForOutput(child, `listening on http://127.0.0.1:${bridgePort}/webhooks/waha`);
+
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        event: "message",
+        session: "default",
+        payload: {
+          id: "false_31600000999@c.us_HOUSING_STAGING_1",
+          from: "31600000999@c.us",
+          fromMe: false,
+          timestamp: Math.floor(Date.now() / 1000),
+          body: "when can i get into the house",
+        },
+      }),
+      "utf8",
+    );
+
+    const res = await fetch(`http://127.0.0.1:${bridgePort}/webhooks/waha`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-webhook-hmac": signWahaPayload(rawBody, webhookSecret),
+        "x-webhook-hmac-algorithm": "sha512",
+      },
+      body: rawBody,
+    });
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      outcome: string;
+      action_id: string;
+      effect: { kind: string; id: string };
+    };
+    assert.equal(json.outcome, "committed");
+    assert.equal(json.effect.kind, "reply", "Housing question in staging bridge must produce an FAQ reply, not a case");
+
+    // Verify 0 cases created in PostgreSQL and decision cites FAQ-HOUSING-CHECKIN
+    const stagingCases = await db
+      .selectFrom("persistence_cases")
+      .select(["case_id"])
+      .where("environment", "=", "staging")
+      .execute();
+    assert.equal(stagingCases.length, 0, "Standalone WAHA bridge housing FAQ must create 0 cases");
+
+    const decision = await db
+      .selectFrom("persistence_decisions")
+      .select(["envelope"])
+      .where("action_id", "=", json.action_id)
+      .executeTakeFirstOrThrow();
+    const env = decision.envelope as { kind?: string; faq_ref?: { card_id?: string; locale?: string }; text?: string };
+    assert.equal(env.kind, "answer_faq");
+    assert.equal(env.faq_ref?.card_id, "FAQ-HOUSING-CHECKIN");
+    assert.equal(env.faq_ref?.locale, "en");
+
+    // Wait briefly for async dispatchPendingReplies -> mock WAHA POST /api/sendText
+    for (let i = 0; i < 20 && sentPayloads.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(sentPayloads.length, 1, "Mock WAHA should receive exactly 1 outbound FAQ reply");
+    assert.equal(sentPayloads[0]?.text, env.text);
+  } finally {
+    await stopChild(child);
+    await new Promise<void>((r) => mockWaha.close(() => r()));
   }
 });

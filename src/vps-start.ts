@@ -62,9 +62,10 @@ import {
   saveWahaChatRoute,
   saveWahaProviderMessageId,
 } from "./adapter/waha/waha-store.ts";
-import { listRoutingFaqCards } from "./core/cases/faq-store.ts";
+import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
+  migrateFaqCardsStagingSeed,
   migrateSlice1,
   migrateStage1Lifecycle,
   openPersistenceDatabase,
@@ -451,6 +452,8 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
     await migrateStage1Lifecycle(db, "up");
   }
   await ensureDeskTables(db);
+  await ensureFaqCardsTable(db);
+  await migrateFaqCardsStagingSeed(db, "up");
 }
 
 async function main(): Promise<void> {
