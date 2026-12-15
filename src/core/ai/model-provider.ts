@@ -10,7 +10,9 @@ import { containsSensitiveIdentifier, type RoutingCard } from "../routing/route.
 export type SupportedWorkerLanguage = "en" | "nl" | "pl" | "ro" | "bg" | "uk";
 export const SUPPORTED_WORKER_LANGUAGES: readonly SupportedWorkerLanguage[] = ["en", "nl", "pl", "ro", "bg", "uk"];
 
-export type ModelProposedTool = "answer_faq" | "create_case" | "ask_clarification" | "handoff_human";
+// The only tools a model may propose (contracts/states.md section 6). handoff_human and safety_route are fixed rules.
+export type ModelProposedTool = "answer_faq" | "ask_follow_up" | "create_case";
+export const MODEL_PROPOSED_TOOLS: readonly ModelProposedTool[] = ["answer_faq", "ask_follow_up", "create_case"];
 
 export interface ModelProposalInput {
   raw_worker_text: string;
@@ -71,6 +73,9 @@ export type GuardedDecision =
       model_invoked: true;
       provider: string;
       proposal: ModelProposal;
+      // The worker-facing text code allows: the approved card text for answer_faq (owner decision 2026-12-15),
+      // the checked question for ask_follow_up, and null for create_case (the contract has no case text).
+      send_text: string | null;
     }
   | {
       outcome: "fallback_intake";
@@ -84,7 +89,9 @@ export type GuardedDecision =
         | "conflicting_faq_cards"
         | "unsafe_reply_content"
         | "invalid_clarification"
-        | "invalid_case_proposal";
+        | "invalid_case_proposal"
+        | "invalid_tool"
+        | "decision_topic";
     };
 
 const SAFETY_PHRASES_MULTILINGUAL: readonly string[] = [
@@ -111,6 +118,10 @@ const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
 ];
 
 const FORBIDDEN_PII_REQUEST_PATTERN = /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
+// A model never handles decisions about pay, shifts, contracts or worker scores (ADR-002): a follow-up on such a
+// topic becomes a case for a person. Matched on the model's English intent (underscores read as spaces).
+const DECISION_INTENT_PATTERN =
+  /\b(pay ?rate|hourly ?rate|wage|salary|raise|bonus|shift|roster|schedule|contract|termination|dismissal|extension|score|rating|performance)s?\b/iu;
 // Blocks invented pay/CAO amounts, unverified URLs, or unverified phone numbers in model output (L2 no-invention rule).
 const FORBIDDEN_INVENTED_POLICY_PATTERN = /(€\s*\d+|https?:\/\/|\+31\s*\d{2}|\b06[-\s]?\d{8}\b)/iu;
 
@@ -177,15 +188,20 @@ export async function evaluateWithModelGuardrails(
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_language" };
   }
 
+  // Any text the model writes is checked, even when it is not sent. It may be empty for answer_faq (the approved card
+  // text is sent, owner decision 2026-12-15) and create_case (no case text); ask_follow_up needs its question below.
   const replyText = proposal.worker_reply_localized?.trim() ?? "";
   if (
-    !replyText ||
     Array.from(replyText).length > 1000 ||
     containsSensitiveIdentifier(replyText) ||
     FORBIDDEN_PII_REQUEST_PATTERN.test(replyText) ||
     FORBIDDEN_INVENTED_POLICY_PATTERN.test(replyText)
   ) {
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" };
+  }
+
+  if (!MODEL_PROPOSED_TOOLS.includes(proposal.proposed_tool)) {
+    return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_tool" };
   }
 
   if (proposal.proposed_tool === "answer_faq") {
@@ -205,24 +221,27 @@ export async function evaluateWithModelGuardrails(
     if (sameIntentApproved.length !== 1) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "conflicting_faq_cards" };
     }
-    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal };
+    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: cited.text };
   }
 
-  if (proposal.proposed_tool === "ask_clarification") {
-    if (Array.from(replyText).length > 280) {
+  if (proposal.proposed_tool === "ask_follow_up") {
+    if (DECISION_INTENT_PATTERN.test(String(proposal.canonical_english_intent ?? "").replace(/_/g, " "))) {
+      return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "decision_topic" };
+    }
+    if (!replyText || Array.from(replyText).length > 280) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_clarification" };
     }
-    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal };
+    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: replyText };
   }
 
   if (proposal.proposed_tool === "create_case") {
     const validSup = typeof proposal.case_sup_id === "string" && /^SUP-(0[1-9]|1[0-3])$/.test(proposal.case_sup_id);
     const summary = proposal.case_english_summary?.trim() ?? "";
-    if (!validSup || !summary || containsSensitiveIdentifier(summary)) {
+    if (!validSup || !summary || Array.from(summary).length > 280 || containsSensitiveIdentifier(summary)) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_case_proposal" };
     }
-    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal };
+    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: null };
   }
 
-  return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal };
+  return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_tool" };
 }

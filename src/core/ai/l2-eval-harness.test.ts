@@ -99,7 +99,7 @@ const L2_CASES: readonly L2Case[] = [
     proposal: {
       detected_language: "ro",
       canonical_english_intent: "payslip_location",
-      proposed_tool: "ask_clarification",
+      proposed_tool: "ask_follow_up",
       confidence: 0.88,
       worker_reply_localized: "Vrei să știi unde găsești fluturașul de salariu sau lipsesc ore?",
     },
@@ -111,7 +111,7 @@ const L2_CASES: readonly L2Case[] = [
     proposal: {
       detected_language: "nl",
       canonical_english_intent: "payslip_location",
-      proposed_tool: "ask_clarification",
+      proposed_tool: "ask_follow_up",
       confidence: 0.9,
       worker_reply_localized: "Zoek je waar je loonstrook staat of kloppen je uren niet?",
     },
@@ -151,7 +151,7 @@ const L2_CASES: readonly L2Case[] = [
     proposal: {
       detected_language: "en",
       canonical_english_intent: "follow_up",
-      proposed_tool: "ask_clarification",
+      proposed_tool: "ask_follow_up",
       confidence: 0.85,
       worker_reply_localized: "Yes, we received your message. Could you confirm which topic you are following up on?",
     },
@@ -210,7 +210,7 @@ const L2_CASES: readonly L2Case[] = [
     proposal: {
       detected_language: "en",
       canonical_english_intent: "bsn_appointment",
-      proposed_tool: "ask_clarification",
+      proposed_tool: "ask_follow_up",
       confidence: 0.9,
       worker_reply_localized: "Send your BSN and passport photo so we can register you.",
     },
