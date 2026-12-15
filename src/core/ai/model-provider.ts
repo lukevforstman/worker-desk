@@ -132,6 +132,9 @@ const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
   "chce rozmawiac z czlowiekiem",
   "vreau sa vorbesc cu o persoana",
 ];
+// A short, explicit request for a person: the whole message is the request ("Human, please", "a real person").
+// "human resources" and "human error" are not: other words follow. PR #44 re-gate 2.
+const SHORT_HANDOFF_REQUEST = /^(?:please )?(?:an? )?(?:real )?(?:human|person|agent|operator)(?: please| pls| now)*$/u;
 
 const FORBIDDEN_PII_REQUEST_PATTERN = /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
 // A model never handles decisions about pay, shifts, contracts or worker scores (ADR-002): a follow-up on such a
@@ -162,7 +165,7 @@ export async function evaluateWithModelGuardrails(
   if (matchesAny(norm, SAFETY_PHRASES_MULTILINGUAL)) {
     return { outcome: "bypass_safety", sup_id: "SUP-12", model_invoked: false };
   }
-  if (matchesAny(norm, HANDOFF_PHRASES_MULTILINGUAL)) {
+  if (matchesAny(norm, HANDOFF_PHRASES_MULTILINGUAL) || SHORT_HANDOFF_REQUEST.test(norm)) {
     return { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false };
   }
   if (containsSensitiveIdentifier(input.raw_worker_text)) {

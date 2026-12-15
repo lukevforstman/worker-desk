@@ -122,6 +122,8 @@ export function parseProposal(raw: unknown): ModelProposal | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   if (Object.keys(o).some((k) => !KNOWN_KEYS.has(k))) return null;
+  // Every schema key is required (null is allowed where the schema allows it): a missing key is malformed output.
+  if (PROPOSAL_JSON_SCHEMA.required.some((k) => !Object.hasOwn(o, k))) return null;
   const { detected_language, canonical_english_intent, proposed_tool, confidence, cited_card_id, case_sup_id, case_english_summary, worker_reply_localized } = o;
   if (typeof detected_language !== "string" || detected_language.length > 8) return null;
   if (typeof canonical_english_intent !== "string" || Array.from(canonical_english_intent).length > MAX_INTENT_CHARS) return null;
