@@ -25,12 +25,14 @@ import { createDeskServer } from "../../desk/desk-server.ts";
 import { createStage1InboundSink } from "../../integration/stage1-pipeline.ts";
 import {
   migrateFaqCards,
+  migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateSlice1,
   migrateStage1Lifecycle,
   migrateTriageTaskDeskV1,
   openPersistenceDatabase,
 } from "../persistence/database.ts";
+import { containsSensitiveIdentifier } from "../routing/route.ts";
 import {
   FaqStoreError,
   getApprovedFaqAnswer,
@@ -717,7 +719,7 @@ async function stopChild(child: ChildProcess | undefined): Promise<void> {
   });
 }
 
-test("Blocker 1 probe: fresh empty PostgreSQL + staging launcher (src/vps-start.ts) returns 4 total / 4 servable from /api/faqs with zero manual migrations", async () => {
+test("Blocker 1 / Migration 0008 fresh-DB probe: fresh empty PostgreSQL + staging launcher (src/vps-start.ts) returns 34 total / 34 servable / 0 conflicts from /api/faqs with zero manual migrations", async () => {
   assert.ok(db && container);
   // Completely empty database — ZERO tables, ZERO manual migrations
   await sql`DROP SCHEMA public CASCADE; CREATE SCHEMA public;`.execute(db);
@@ -756,12 +758,12 @@ test("Blocker 1 probe: fresh empty PostgreSQL + staging launcher (src/vps-start.
       total_count: number;
       servable_count: number;
       conflicts: unknown[];
-      cards: Array<{ card_id: string; locale: string; environment: string; status: string }>;
+      cards: Array<{ card_id: string; locale: string; environment: string; status: string; synthetic: boolean }>;
     };
-    assert.equal(faqJson.total_count, 4, "Fresh DB staging launcher must seed & serve 4 total FAQs");
-    assert.equal(faqJson.servable_count, 4, "Fresh DB staging launcher must seed & serve 4 servable FAQs");
+    assert.equal(faqJson.total_count, 34, "Fresh DB staging launcher must seed & serve 34 total FAQs (4 + 30)");
+    assert.equal(faqJson.servable_count, 34, "Fresh DB staging launcher must seed & serve 34 servable FAQs");
     assert.equal(faqJson.conflicts.length, 0);
-    assert.equal(faqJson.cards.every((c) => c.environment === "staging" && c.status === "approved"), true);
+    assert.equal(faqJson.cards.every((c) => c.environment === "staging" && c.status === "approved" && c.synthetic === true), true);
   } finally {
     await stopChild(child);
   }
@@ -873,5 +875,546 @@ test("Blocker 2 probe: standalone WAHA bridge (src/adapter/waha/start-waha-bridg
   } finally {
     await stopChild(child);
     await new Promise<void>((r) => mockWaha.close(() => r()));
+  }
+});
+
+const MIGRATION_0008_EXPECTED: ReadonlyArray<{
+  card_id: string;
+  sup_id: string;
+  intent: string;
+  locale: string;
+  policy_owner: string;
+  fallback_queue: string;
+  text: string;
+  aliases: readonly string[];
+}> = [
+  // 1. FAQ-PAY-DAY (4 locales)
+  {
+    card_id: "FAQ-PAY-DAY",
+    sup_id: "SUP-01",
+    intent: "pay_day",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Most agencies pay every week or every four weeks, a few days after the work period ends. Your contract or the worker portal shows your exact pay day.",
+    aliases: ["when do I get paid", "pay day", "when is payday"],
+  },
+  {
+    card_id: "FAQ-PAY-DAY",
+    sup_id: "SUP-01",
+    intent: "pay_day",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "De meeste bureaus betalen elke week of elke vier weken, een paar dagen na afloop van de werkperiode. Je contract of het werknemersportaal laat je exacte betaaldag zien.",
+    aliases: ["wanneer word ik betaald", "betaaldag", "wanneer is de betaaldag"],
+  },
+  {
+    card_id: "FAQ-PAY-DAY",
+    sup_id: "SUP-01",
+    intent: "pay_day",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Większość agencji wypłaca wynagrodzenie co tydzień lub co cztery tygodnie, kilka dni po zakończeniu okresu pracy. Dokładny dzień wypłaty znajdziesz w umowie lub w portalu pracownika.",
+    aliases: ["kiedy dostanę wypłatę", "dzień wypłaty"],
+  },
+  {
+    card_id: "FAQ-PAY-DAY",
+    sup_id: "SUP-01",
+    intent: "pay_day",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Majoritatea agențiilor plătesc săptămânal sau o dată la patru săptămâni, la câteva zile după încheierea perioadei de lucru. Ziua exactă a plății o găsești în contract sau în portalul angajatului.",
+    aliases: ["când primesc salariul", "ziua plății"],
+  },
+  // 2. FAQ-VAKANTIEGELD (4 locales)
+  {
+    card_id: "FAQ-VAKANTIEGELD",
+    sup_id: "SUP-03",
+    intent: "vakantiegeld",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Holiday allowance. In the Netherlands it is at least 8% of your gross wage. Some agencies pay it once a year, others add it to every payslip or save it up. Your payslip shows how your agency does it.",
+    aliases: ["vakantiegeld", "holiday allowance", "holiday pay"],
+  },
+  {
+    card_id: "FAQ-VAKANTIEGELD",
+    sup_id: "SUP-03",
+    intent: "vakantiegeld",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Vakantiegeld. In Nederland is het minimaal 8% van je brutoloon. Sommige bureaus betalen het één keer per jaar, andere voegen het toe aan elke loonstrook of sparen het op. Je loonstrook laat zien hoe jouw bureau het doet.",
+    aliases: ["vakantiegeld", "vakantie-uitkering"],
+  },
+  {
+    card_id: "FAQ-VAKANTIEGELD",
+    sup_id: "SUP-03",
+    intent: "vakantiegeld",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Dodatek urlopowy. W Holandii wynosi co najmniej 8% wynagrodzenia brutto. Niektóre agencje wypłacają go raz w roku, inne dodają go do każdej wypłaty lub odkładają. Twoja wypłata pokazuje, jak robi to Twoja agencja.",
+    aliases: ["dodatek urlopowy", "vakantiegeld"],
+  },
+  {
+    card_id: "FAQ-VAKANTIEGELD",
+    sup_id: "SUP-03",
+    intent: "vakantiegeld",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Indemnizația de concediu. În Țările de Jos este de cel puțin 8% din salariul brut. Unele agenții o plătesc o dată pe an, altele o adaugă la fiecare fluturaș de salariu sau o pun deoparte. Fluturașul tău arată cum procedează agenția ta.",
+    aliases: ["indemnizație de concediu", "vakantiegeld"],
+  },
+  // 3. FAQ-LOONHEFFINGSKORTING (4 locales)
+  {
+    card_id: "FAQ-LOONHEFFINGSKORTING",
+    sup_id: "SUP-03",
+    intent: "loonheffingskorting",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "A tax discount on your wage. You can only use it with one employer or benefit at a time. If you're unsure whether it's set correctly, I can ask a colleague to check.",
+    aliases: ["loonheffingskorting", "tax discount", "wage tax credit"],
+  },
+  {
+    card_id: "FAQ-LOONHEFFINGSKORTING",
+    sup_id: "SUP-03",
+    intent: "loonheffingskorting",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Een korting op de belasting over je loon. Je kunt deze maar bij één werkgever of uitkering tegelijk gebruiken. Als je niet zeker weet of dit goed staat ingesteld, kan ik een collega vragen om dit te controleren.",
+    aliases: ["loonheffingskorting", "korting loonheffing"],
+  },
+  {
+    card_id: "FAQ-LOONHEFFINGSKORTING",
+    sup_id: "SUP-03",
+    intent: "loonheffingskorting",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Ulga podatkowa od wynagrodzenia. Można z niej korzystać tylko u jednego pracodawcy lub przy jednym świadczeniu jednocześnie. Jeśli nie masz pewności, czy jest ustawiona prawidłowo, mogę poprosić kolegę o sprawdzenie.",
+    aliases: ["ulga podatkowa", "loonheffingskorting"],
+  },
+  {
+    card_id: "FAQ-LOONHEFFINGSKORTING",
+    sup_id: "SUP-03",
+    intent: "loonheffingskorting",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "O reducere de impozit pe salariu. O poți folosi la un singur angajator sau pentru o singură prestație odată. Dacă nu ești sigur că este setată corect, pot ruga un coleg să verifice.",
+    aliases: ["reducere de impozit", "loonheffingskorting"],
+  },
+  // 4. FAQ-RESERVERINGEN (4 locales)
+  {
+    card_id: "FAQ-RESERVERINGEN",
+    sup_id: "SUP-03",
+    intent: "reserveringen",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Money the agency saves up for you, for example holiday hours or holiday allowance. It's paid out later according to your contract.",
+    aliases: ["reserveringen", "reservations", "saved up money on payslip"],
+  },
+  {
+    card_id: "FAQ-RESERVERINGEN",
+    sup_id: "SUP-03",
+    intent: "reserveringen",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Geld dat het bureau voor je opspaart, bijvoorbeeld vakantie-uren of vakantiegeld. Het wordt later uitbetaald volgens je contract.",
+    aliases: ["reserveringen", "opgespaard geld loonstrook"],
+  },
+  {
+    card_id: "FAQ-RESERVERINGEN",
+    sup_id: "SUP-03",
+    intent: "reserveringen",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Pieniądze, które agencja odkłada dla Ciebie, na przykład godziny urlopowe lub dodatek urlopowy. Są wypłacane później, zgodnie z umową.",
+    aliases: ["reserveringen", "odłożone pieniądze"],
+  },
+  {
+    card_id: "FAQ-RESERVERINGEN",
+    sup_id: "SUP-03",
+    intent: "reserveringen",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Bani pe care agenția îi pune deoparte pentru tine, de exemplu ore de concediu sau indemnizație de concediu. Sunt plătiți mai târziu, conform contractului.",
+    aliases: ["reserveringen", "bani puși deoparte"],
+  },
+  // 5. FAQ-FIRST-DAY (4 locales)
+  {
+    card_id: "FAQ-FIRST-DAY",
+    sup_id: "SUP-06",
+    intent: "first_day_checklist",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Usually: your ID, safety shoes if the job needs them, and comfortable work clothes. Your coordinator tells you what the client provides. Shall I ask them to confirm for your job?",
+    aliases: ["what to bring first day", "first day checklist", "what do I need first day"],
+  },
+  {
+    card_id: "FAQ-FIRST-DAY",
+    sup_id: "SUP-06",
+    intent: "first_day_checklist",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Meestal: je ID, veiligheidsschoenen als de baan die nodig heeft, en comfortabele werkkleding. Je coördinator vertelt je wat de klant verstrekt. Zal ik hen vragen dit te bevestigen voor jouw baan?",
+    aliases: ["wat meenemen eerste dag", "eerste werkdag checklist"],
+  },
+  {
+    card_id: "FAQ-FIRST-DAY",
+    sup_id: "SUP-06",
+    intent: "first_day_checklist",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Zazwyczaj: dowód tożsamości, buty ochronne, jeśli praca ich wymaga, oraz wygodne ubranie robocze. Koordynator powie Ci, co zapewnia klient. Czy mam poprosić o potwierdzenie dla Twojej pracy?",
+    aliases: ["co zabrać pierwszego dnia", "pierwszy dzień pracy"],
+  },
+  {
+    card_id: "FAQ-FIRST-DAY",
+    sup_id: "SUP-06",
+    intent: "first_day_checklist",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "De obicei: actul de identitate, încălțăminte de protecție dacă jobul o cere și haine de lucru confortabile. Coordonatorul îți spune ce oferă clientul. Să îi rog să confirme pentru jobul tău?",
+    aliases: ["ce să aduc în prima zi", "prima zi de lucru"],
+  },
+  // 6. FAQ-BSN (4 locales)
+  {
+    card_id: "FAQ-BSN",
+    sup_id: "SUP-07",
+    intent: "bsn_info",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Your BSN is your Dutch citizen service number. You get it when you register at the municipality (gemeente), or at an RNI desk for short stays. Your agency usually helps make the appointment. Never send your BSN in this chat.",
+    aliases: ["what is BSN", "how to get BSN", "burgerservicenummer"],
+  },
+  {
+    card_id: "FAQ-BSN",
+    sup_id: "SUP-07",
+    intent: "bsn_info",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Je BSN is je burgerservicenummer. Je krijgt het wanneer je je inschrijft bij de gemeente, of bij een RNI-loket voor een kort verblijf. Je bureau helpt meestal met het maken van de afspraak. Stuur je BSN nooit in deze chat.",
+    aliases: ["wat is BSN", "hoe krijg ik een BSN", "burgerservicenummer"],
+  },
+  {
+    card_id: "FAQ-BSN",
+    sup_id: "SUP-07",
+    intent: "bsn_info",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "BSN to Twój holenderski numer identyfikacyjny obywatela. Otrzymasz go przy rejestracji w gminie (gemeente) lub w punkcie RNI w przypadku krótkich pobytów. Agencja zazwyczaj pomaga umówić wizytę. Nigdy nie wysyłaj swojego BSN na tym czacie.",
+    aliases: ["co to jest BSN", "jak uzyskać BSN"],
+  },
+  {
+    card_id: "FAQ-BSN",
+    sup_id: "SUP-07",
+    intent: "bsn_info",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "BSN este numărul tău olandez de identificare cetățenească. Îl primești când te înregistrezi la primărie (gemeente) sau la un ghișeu RNI pentru șederi scurte. Agenția te ajută de obicei să faci programarea. Nu trimite niciodată BSN-ul în acest chat.",
+    aliases: ["ce este BSN", "cum obțin BSN"],
+  },
+  // 7. Locale extensions — FAQ-PAYSLIP-LOCATION (nl, pl, ro)
+  {
+    card_id: "FAQ-PAYSLIP-LOCATION",
+    sup_id: "SUP-01",
+    intent: "payslip_location",
+    locale: "nl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Je vindt je loonstroken in het werknemersportaal onder 'Documenten'. Als je niet kunt inloggen, antwoord 'HELP' en een collega neemt contact met je op.",
+    aliases: ["waar vind ik mijn loonstrook", "loonstrook downloaden"],
+  },
+  {
+    card_id: "FAQ-PAYSLIP-LOCATION",
+    sup_id: "SUP-01",
+    intent: "payslip_location",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Swoje paski płac znajdziesz w portalu pracownika w sekcji 'Dokumenty'. Jeśli nie możesz się zalogować, odpowiedz 'HELP', a kolega skontaktuje się z Tobą.",
+    aliases: ["gdzie znajdę pasek płac", "pobierz pasek płac"],
+  },
+  {
+    card_id: "FAQ-PAYSLIP-LOCATION",
+    sup_id: "SUP-01",
+    intent: "payslip_location",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    fallback_queue: "payroll",
+    text: "Îți găsești fluturașii de salariu în portalul angajatului, la secțiunea 'Documente'. Dacă nu te poți autentifica, răspunde 'HELP' și un coleg te va contacta.",
+    aliases: ["unde îmi găsesc fluturașul de salariu", "descarcă fluturașul"],
+  },
+  // 8. Locale extensions — FAQ-HOUSING-CHECKIN (lv, pl, ro)
+  {
+    card_id: "FAQ-HOUSING-CHECKIN",
+    sup_id: "SUP-05",
+    intent: "housing_checkin_time",
+    locale: "lv",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Laiks, kad varēsi iekļūt mājoklī, ir norādīts tavos ierašanās norādījumos. Ja nepieciešama palīdzība ar ierašanās laiku, atbildi 'HELP', un operāciju komanda palīdzēs.",
+    aliases: ["kad varu iekļūt mājoklī", "ierašanās laiks"],
+  },
+  {
+    card_id: "FAQ-HOUSING-CHECKIN",
+    sup_id: "SUP-05",
+    intent: "housing_checkin_time",
+    locale: "pl",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Godzina zameldowania w mieszkaniu jest podana w Twoich instrukcjach przyjazdu. Jeśli potrzebujesz pomocy z godziną przyjazdu, odpowiedz 'HELP', a dział operacyjny pomoże.",
+    aliases: ["kiedy mogę wejść do mieszkania", "godzina zameldowania"],
+  },
+  {
+    card_id: "FAQ-HOUSING-CHECKIN",
+    sup_id: "SUP-05",
+    intent: "housing_checkin_time",
+    locale: "ro",
+    policy_owner: "SYNTH-OWNER-OPS",
+    fallback_queue: "operations",
+    text: "Ora check-in-ului pentru locuință este trecută în instrucțiunile tale de sosire. Dacă ai nevoie de ajutor cu ora sosirii, răspunde 'HELP' și echipa de operațiuni te va ajuta.",
+    aliases: ["când pot intra în locuință", "ora check-in-ului"],
+  },
+];
+
+test("Migration 0008 seeds exact 30 approved staging FAQ cards (34 total / 34 servable / 0 conflicts), matches approved draft v1 verbatim, passes frozen schema, is idempotent/reversible, and keeps local untouched", async () => {
+  assert.ok(db);
+  await resetDb(true); // 0001..0005 + 0007
+
+  assert.equal(MIGRATION_0008_EXPECTED.length, 30);
+
+  const stagingBefore = await listFaqCards(db, "staging");
+  assert.equal(stagingBefore.total_count, 4);
+  assert.equal(stagingBefore.servable_count, 4);
+  const localBefore = await listFaqCards(db, "local");
+  assert.equal(localBefore.total_count, 4);
+  assert.equal(localBefore.servable_count, 1);
+  assert.equal(localBefore.conflicts.length, 1);
+
+  // Apply Migration 0008
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
+  const stagingAfter = await listFaqCards(db, "staging");
+  assert.equal(stagingAfter.total_count, 34);
+  assert.equal(stagingAfter.servable_count, 34);
+  assert.equal(stagingAfter.conflicts.length, 0);
+
+  for (const exp of MIGRATION_0008_EXPECTED) {
+    const found = stagingAfter.cards.find((c) => c.card_id === exp.card_id && c.locale === exp.locale);
+    assert.ok(found, `Missing Migration 0008 card ${exp.card_id}/${exp.locale}`);
+    assert.equal(found.environment, "staging");
+    assert.equal(found.status, "approved");
+    assert.equal(found.synthetic, true);
+    assert.equal(found.sup_id, exp.sup_id);
+    assert.equal(found.intent, exp.intent);
+    assert.equal(found.policy_owner, exp.policy_owner);
+    assert.equal(found.approved_by, exp.policy_owner);
+    assert.equal(found.fallback_queue, exp.fallback_queue);
+    assert.equal(found.text, exp.text, `Text mismatch on ${exp.card_id}/${exp.locale}`);
+    assert.deepEqual(found.aliases, exp.aliases, `Aliases mismatch on ${exp.card_id}/${exp.locale}`);
+    assert.equal(found.updated_by, "seed:migration-0008-staging");
+    assert.equal(found.source_ref.includes("synthetic demo staging — NOT client policy"), true);
+    assert.equal(containsSensitiveIdentifier(found.text), false, `Sensitive identifier detected on ${exp.card_id}/${exp.locale}`);
+
+    const contractPayload: FaqCardContract = {
+      card_id: found.card_id,
+      sup_id: found.sup_id,
+      intent: found.intent,
+      version: found.version,
+      locale: found.locale,
+      status: found.status,
+      environment: found.environment,
+      text: found.text,
+      aliases: found.aliases,
+      policy_owner: found.policy_owner,
+      approved_by: found.approved_by,
+      source_ref: found.source_ref,
+      effective_from: found.effective_from,
+      review_by: found.review_by,
+      fallback_queue: found.fallback_queue,
+      synthetic: found.synthetic,
+    };
+    assert.equal(
+      validateFaqCardSchema(contractPayload),
+      true,
+      `Card ${exp.card_id}/${exp.locale} failed frozen schema: ${JSON.stringify(validateFaqCardSchema.errors)}`,
+    );
+  }
+
+  // Idempotent re-run of 0008 up
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
+  const stagingReapplied = await listFaqCards(db, "staging");
+  assert.equal(stagingReapplied.total_count, 34);
+  assert.equal(stagingReapplied.servable_count, 34);
+  assert.equal(stagingReapplied.conflicts.length, 0);
+
+  // Local seed completely untouched (4 total / 1 servable / 1 conflict)
+  const localAfterUp = await listFaqCards(db, "local");
+  assert.equal(localAfterUp.total_count, 4);
+  assert.equal(localAfterUp.servable_count, 1);
+  assert.equal(localAfterUp.conflicts.length, 1);
+  assert.deepEqual(
+    localAfterUp.cards.map((c) => [c.card_id, c.locale, c.status, c.environment]),
+    localBefore.cards.map((c) => [c.card_id, c.locale, c.status, c.environment]),
+  );
+
+  // Reversible down removes ONLY the 30 Migration 0008 rows (preserves 0007 rows, operator rows, and local rows)
+  await importFaqCardsJson(db, {
+    environment: "staging",
+    actor: "staff-joost",
+    rawJson: [
+      {
+        card_id: "FAQ-OP-PRESERVED-0008",
+        sup_id: "SUP-01",
+        intent: "operator_preserved_0008",
+        version: 1,
+        locale: "en",
+        status: "draft",
+        environment: "staging",
+        text: "[SYNTHETIC] Operator staging draft preserved across migration 0008 rollback.",
+        aliases: ["operator preserved"],
+        policy_owner: "SYNTH-OWNER-OPS",
+        approved_by: null,
+        source_ref: "notion:03#custom (synthetic)",
+        effective_from: "2026-12-08",
+        review_by: "2027-03-08",
+        fallback_queue: "operations",
+        synthetic: true,
+      },
+    ],
+  });
+
+  await migrateFaqCardsStagingApprovedSeed(db, "down");
+  const stagingAfterDown = await listFaqCards(db, "staging");
+  assert.equal(stagingAfterDown.total_count, 5, "Down must leave 4 migration-0007 rows + 1 operator card");
+  assert.equal(stagingAfterDown.servable_count, 4);
+  assert.equal(stagingAfterDown.cards.some((c) => c.updated_by === "seed:migration-0008-staging"), false);
+  assert.equal(stagingAfterDown.cards.some((c) => c.card_id === "FAQ-OP-PRESERVED-0008"), true);
+
+  const localAfterDown = await listFaqCards(db, "local");
+  assert.equal(localAfterDown.total_count, 4);
+  assert.equal(localAfterDown.servable_count, 1);
+
+  // Re-apply 0008 up restores all 30 rows cleanly
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
+  const stagingRestored = await listFaqCards(db, "staging");
+  assert.equal(stagingRestored.total_count, 35);
+  assert.equal(stagingRestored.servable_count, 34);
+  assert.equal(stagingRestored.conflicts.length, 0);
+});
+
+test("Migration 0008 HTTP /api/faqs and /api/faqs/serve serve all 34 staging cards (every new intent x locale + extensions) with zero cross-environment leakage", async () => {
+  assert.ok(db);
+  await resetDb(true);
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
+
+  const stagingServer = createDeskServer({ db, environment: "staging", inboxId: "synthetic-inbox-staging-0008" });
+  const localServer = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-local-0008" });
+  await Promise.all([
+    new Promise<void>((r) => stagingServer.listen(0, "127.0.0.1", r)),
+    new Promise<void>((r) => localServer.listen(0, "127.0.0.1", r)),
+  ]);
+  const stagingUrl = `http://127.0.0.1:${(stagingServer.address() as AddressInfo).port}`;
+  const localUrl = `http://127.0.0.1:${(localServer.address() as AddressInfo).port}`;
+
+  try {
+    const [stagingCookie, localCookie] = await Promise.all([loginAsJoost(stagingUrl), loginAsJoost(localUrl)]);
+
+    // 1. Staging /api/faqs -> 34 total / 34 servable / 0 conflicts, staging only
+    const stRes = await fetch(`${stagingUrl}/api/faqs`, { headers: { cookie: stagingCookie } });
+    assert.equal(stRes.status, 200);
+    const stJson = (await stRes.json()) as {
+      total_count: number;
+      servable_count: number;
+      conflicts: unknown[];
+      cards: Array<{ card_id: string; locale: string; environment: string; status: string }>;
+    };
+    assert.equal(stJson.total_count, 34);
+    assert.equal(stJson.servable_count, 34);
+    assert.equal(stJson.conflicts.length, 0);
+    assert.equal(stJson.cards.every((c) => c.environment === "staging" && c.status === "approved"), true);
+
+    // Query param spoof (?environment=local) still returns ONLY staging cards
+    const stSpoof = await fetch(`${stagingUrl}/api/faqs?environment=local`, { headers: { cookie: stagingCookie } });
+    assert.equal(stSpoof.status, 200);
+    const stSpoofJson = (await stSpoof.json()) as typeof stJson;
+    assert.equal(stSpoofJson.total_count, 34);
+    assert.equal(stSpoofJson.cards.every((c) => c.environment === "staging"), true);
+
+    // Every single one of the 30 new cards serves cleanly in staging via /api/faqs/serve
+    for (const exp of MIGRATION_0008_EXPECTED) {
+      const serveRes = await fetch(
+        `${stagingUrl}/api/faqs/serve?intent=${encodeURIComponent(exp.intent)}&locale=${encodeURIComponent(exp.locale)}`,
+        { headers: { cookie: stagingCookie } },
+      );
+      assert.equal(serveRes.status, 200);
+      const serveJson = (await serveRes.json()) as {
+        outcome: string;
+        card: { card_id: string; locale: string; environment: string; text: string } | null;
+      };
+      assert.equal(serveJson.outcome, "served", `Expected staging serve for ${exp.intent}/${exp.locale}`);
+      assert.equal(serveJson.card?.card_id, exp.card_id);
+      assert.equal(serveJson.card?.locale, exp.locale);
+      assert.equal(serveJson.card?.environment, "staging");
+      assert.equal(serveJson.card?.text, exp.text);
+    }
+
+    // 2. Local /api/faqs -> untouched 4 total / 1 servable / 1 conflict, local only
+    const locRes = await fetch(`${localUrl}/api/faqs`, { headers: { cookie: localCookie } });
+    assert.equal(locRes.status, 200);
+    const locJson = (await locRes.json()) as typeof stJson;
+    assert.equal(locJson.total_count, 4);
+    assert.equal(locJson.servable_count, 1);
+    assert.equal(locJson.conflicts.length, 1);
+    assert.equal(locJson.cards.every((c) => c.environment === "local"), true);
+
+    // Zero cross-environment leakage: none of the 6 new staging intents or locale extensions serve in local
+    for (const [intent, locale] of [
+      ["pay_day", "en"],
+      ["vakantiegeld", "en"],
+      ["loonheffingskorting", "en"],
+      ["reserveringen", "en"],
+      ["first_day_checklist", "en"],
+      ["bsn_info", "en"],
+      ["payslip_location", "nl"],
+      ["housing_checkin_time", "lv"],
+    ] as const) {
+      const locServeRes = await fetch(
+        `${localUrl}/api/faqs/serve?intent=${encodeURIComponent(intent)}&locale=${encodeURIComponent(locale)}`,
+        { headers: { cookie: localCookie } },
+      );
+      assert.equal(locServeRes.status, 200);
+      const locServeJson = (await locServeRes.json()) as { outcome: string; card: unknown };
+      assert.deepEqual(
+        locServeJson,
+        { outcome: "none", card: null },
+        `Staging card ${intent}/${locale} must NEVER leak into local`,
+      );
+    }
+  } finally {
+    await Promise.all([
+      new Promise<void>((r) => stagingServer.close(() => r())),
+      new Promise<void>((r) => localServer.close(() => r())),
+    ]);
   }
 });

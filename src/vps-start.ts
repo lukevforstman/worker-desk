@@ -65,6 +65,7 @@ import {
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
+  migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateSlice1,
   migrateStage1Lifecycle,
@@ -454,6 +455,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await ensureDeskTables(db);
   await ensureFaqCardsTable(db);
   await migrateFaqCardsStagingSeed(db, "up");
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
 }
 
 async function main(): Promise<void> {
