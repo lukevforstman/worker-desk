@@ -37,7 +37,7 @@ import {
   type MultiEffectReceipt,
   type Stage1CaseIntakeInput,
 } from "../core/cases/lifecycle.ts";
-import type { CaseQueue, CaseSeverity, PersistenceDatabase } from "../core/persistence/database.ts";
+import type { CaseQueue, CaseSeverity, Environment, PersistenceDatabase } from "../core/persistence/database.ts";
 import {
   PersistenceRejected,
   type NormalizedEvent,
@@ -58,6 +58,8 @@ export type FaqIntakeCheckpoint = (stage: "after_faq_effect" | "after_timestamp"
 export interface Stage1InboundSinkDeps {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
+  /** Optional dynamic environment-scoped FAQ loader (e.g. PostgreSQL faq_cards). */
+  loadCards?: (environment: Environment) => Promise<readonly RoutingCard[]>;
   resolveContext: (event: InboundEvent) => RoutingContext | Promise<RoutingContext | undefined> | undefined;
   /** Optional approved first-contact disclosure text (FR-01). When set, prepended once atomically on first reply. */
   firstContactDisclosureText?: string;
@@ -407,11 +409,12 @@ export function createStage1InboundSink(
       : undefined;
 
     const currentNow = now();
+    const activeCards = deps.loadCards ? await deps.loadCards(event.environment) : deps.cards;
     const routed = routeInbound({
       event: toNormalizedEvent(event),
       transcript: transcript?.body ?? "",
       context: effectiveContext,
-      cards: deps.cards,
+      cards: activeCards,
       now: currentNow,
       nextId,
     });
@@ -563,6 +566,7 @@ export function createStage1TelegramIngress(
   const inboundSink = createStage1InboundSink({
     db: deps.db,
     cards: deps.cards,
+    loadCards: deps.loadCards,
     now: deps.now,
     nextId: deps.nextId,
     caseCheckpoint: deps.caseCheckpoint,

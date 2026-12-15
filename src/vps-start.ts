@@ -6,7 +6,6 @@
 // - waha: Demo-only WAHA prototype bridge (preserved intact until Meta cutover).
 // Zero secrets, tokens, or raw phone numbers are ever logged.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -63,6 +62,7 @@ import {
   saveWahaChatRoute,
   saveWahaProviderMessageId,
 } from "./adapter/waha/waha-store.ts";
+import { listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
   migrateSlice1,
@@ -104,6 +104,7 @@ function requiredEnv(name: string): string {
 export interface MetaRuntimeOptions {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
+  loadCards?: (environment: Environment) => Promise<readonly RoutingCard[]>;
   environment: Environment;
   inboxId: string;
   wabaId: string;
@@ -127,6 +128,7 @@ export interface MetaRuntimeOptions {
 export interface TelegramLiveRuntimeOptions {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
+  loadCards?: (environment: Environment) => Promise<readonly RoutingCard[]>;
   environment: Environment;
   inboxId: string;
   providerAccountId: string;
@@ -259,6 +261,7 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
     {
       db: options.db,
       cards: options.cards,
+      loadCards: options.loadCards,
       now,
       caseCheckpoint: options.caseCheckpoint,
       faqCheckpoint: options.faqCheckpoint,
@@ -378,6 +381,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
   const stage1MetaIngress = createStage1MetaIngress(metaConfig, {
     db: options.db,
     cards: options.cards,
+    loadCards: options.loadCards,
     now,
     resolveContext: () => ({
       locale: "en",
@@ -459,12 +463,10 @@ async function main(): Promise<void> {
   const environment: Environment = rawEnv === "local" ? "local" : "staging";
   const staticDir = resolve(process.cwd(), "desk");
 
-  const cards = JSON.parse(
-    readFileSync(new URL("../fixtures/faq-cards.json", import.meta.url), "utf8"),
-  ) as RoutingCard[];
-
   const db = openPersistenceDatabase({ connectionString: databaseUrl });
   await ensureAllBaseMigrations(db);
+  const loadCards = (env: Environment) => listRoutingFaqCards(db, env);
+  const cards = await loadCards(environment);
 
   if (transport === "meta") {
     await ensureMetaRoutesTable(db);
@@ -508,6 +510,7 @@ async function main(): Promise<void> {
       const tgBuilt = buildTelegramLiveComponents({
         db,
         cards,
+        loadCards,
         environment,
         inboxId,
         providerAccountId: wabaId,
@@ -526,6 +529,7 @@ async function main(): Promise<void> {
     const { deskServer, webhookServer } = buildMetaTransportRuntime({
       db,
       cards,
+      loadCards,
       environment,
       inboxId,
       wabaId,
@@ -592,6 +596,7 @@ async function main(): Promise<void> {
   const inboundSink = createStage1InboundSink({
     db,
     cards,
+    loadCards,
     resolveContext: () => ({
       locale: "en",
       automation: "auto",
@@ -645,6 +650,7 @@ async function main(): Promise<void> {
     const tgBuilt = buildTelegramLiveComponents({
       db,
       cards,
+      loadCards,
       environment,
       inboxId,
       providerAccountId,
