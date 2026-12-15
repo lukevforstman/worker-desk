@@ -2,12 +2,13 @@
 // Executes the real desk/desk.js bundle in a minimal DOM sandbox and asserts:
 //   (a) each live case lands in exactly the right column (Resolved > Waiting > Mine > Unassigned) and in no other
 //   (b) empty columns are hidden (never shown as 0)
-//   (c) an unassigned card shows a Claim button, one click claims + opens + unlocks reply, and zero raw IDs appear on cards
-//   (d) details (worker profile, triage, tasks, outcome, history) start collapsed behind one "Details" section
+//   (c) an unassigned card shows a "Take case" button, one click claims + opens + unlocks reply, and zero raw IDs appear on cards
+//   (d) no case opens by itself; an open case shows details (worker, case, to-do, history) in their own pane, never a capped <details>
 //   (e) with window closed and zero approved templates, no template box renders and the plain-words line shows
 //   (f) with one approved template, the template box renders with an enabled send button (unapproved hidden)
 //   (g) sidebar shows only Board / FAQs (no 11 Triage views, no 6 queues, no Task Desk, no duplicated top-bar counts),
 //       opening FAQs replaces the board completely, Back returns to the board, and plain words EN + NL contain no raw jargon.
+//   (h) composer safety: reply and internal note keep separate drafts per case, and a BSN/IBAN look-alike blocks sending.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -246,6 +247,10 @@ async function mountBoard(specs: CaseSpec[]) {
   const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
   const mutableSpecs = specs.map((s) => ({ ...s }));
   const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
+  // Case-detail responses can be held back to simulate a slow network for one case.
+  const heldDetails = new Map<string, Promise<void>>();
+  let confirmAnswer = false;
+  const confirmPrompts: string[] = [];
 
   const elements = new Map<string, StubElement>();
   let activeElement: StubElement | null = null;
@@ -350,6 +355,8 @@ async function mountBoard(specs: CaseSpec[]) {
       payload = { ok: true };
     } else if (url.startsWith("/api/cases/") && method === "GET") {
       const id = decodeURIComponent(url.slice("/api/cases/".length));
+      const hold = heldDetails.get(id);
+      if (hold) await hold;
       const target = mutableSpecs.find((s) => s.case_id === id);
       payload = target ? buildCaseData(target).detail : null;
     } else if (url === "/api/faqs") {
@@ -372,6 +379,10 @@ async function mountBoard(specs: CaseSpec[]) {
     },
     document: documentStub,
     fetch: fetchStub,
+    confirm: (msg: string) => {
+      confirmPrompts.push(msg);
+      return confirmAnswer;
+    },
     setInterval: () => 0,
     clearInterval: () => {},
     setTimeout,
@@ -400,6 +411,78 @@ async function mountBoard(specs: CaseSpec[]) {
 
   return {
     apiCalls,
+    confirmPrompts,
+    setConfirmAnswer: (v: boolean) => {
+      confirmAnswer = v;
+    },
+    holdDetail: (caseId: string) => {
+      let release!: () => void;
+      heldDetails.set(caseId, new Promise<void>((r) => { release = r; }));
+      return async () => {
+        heldDetails.delete(caseId);
+        release();
+        await flushMicrotasks();
+      };
+    },
+    startOpenCase: (caseId: string) => {
+      getOrCreate("#dkList").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-id]" ? { dataset: { id: caseId } } : null) },
+      });
+    },
+    // Simulates text that reached the textarea without an "input" event (paste, autofill), then Ctrl+Enter.
+    pressCtrlEnter: async (value: string, draftFor: { case: string; mode: "reply" | "note" }) => {
+      const ta = getOrCreate("#dkDraft");
+      ta.value = value;
+      ta.dataset = { case: draftFor.case, mode: draftFor.mode };
+      ta.onkeydown?.({ ctrlKey: true, key: "Enter", preventDefault() {} });
+      await flushMicrotasks();
+    },
+    clickRetry: async (caseId: string, replyId: string, body: string) => {
+      getOrCreate("#dkCase").onclick?.({
+        target: {
+          closest: (sel: string) => (sel === "[data-retry]" ? { dataset: { retry: replyId, case: caseId, body } } : null),
+        },
+      });
+      await flushMicrotasks();
+    },
+    submitTask: async (title: string) => {
+      getOrCreate("#dkTaskTitle").value = title;
+      getOrCreate("#dkTaskDue").value = "2026-12-20T10:00";
+      await getOrCreate("#dkCase").onsubmit?.({ target: { id: "dkTaskForm" }, preventDefault() {} });
+      await flushMicrotasks();
+    },
+    getBanner: () => getOrCreate("#dkBanner"),
+    getAppClasses: () => getOrCreate("#dkApp").classes,
+    openCase: async (caseId: string) => {
+      getOrCreate("#dkList").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-id]" ? { dataset: { id: caseId } } : null) },
+      });
+      await flushMicrotasks();
+    },
+    closeCase: async () => {
+      getOrCreate("#dkCase").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-act]" ? { dataset: { act: "back" } } : null) },
+      });
+      await flushMicrotasks();
+    },
+    typeDraft: (text: string) => {
+      getOrCreate("#dkDraft").oninput?.({ target: { value: text } });
+    },
+    setComposerMode: (mode: "reply" | "note") => {
+      getOrCreate("#dkCase").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-cmode]" ? { dataset: { cmode: mode } } : null) },
+      });
+    },
+    submitComposer: async () => {
+      await getOrCreate("#dkCase").onsubmit?.({ target: { id: "dkComp" }, preventDefault() {} });
+      await flushMicrotasks();
+    },
+    clickPiiOverride: async () => {
+      getOrCreate("#dkCase").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-pii-override]" ? { dataset: { piiOverride: "bsn" } } : null) },
+      });
+      await flushMicrotasks();
+    },
     getSideHtml: () => getOrCreate("#dkSide").innerHTML,
     getTodayBar: () => getOrCreate("#dkToday"),
     getListHtml: () => getOrCreate("#dkList").innerHTML,
@@ -571,7 +654,7 @@ test("Probe (a) & (b): each live case lands in exactly one column (Resolved > Wa
   assert.deepEqual(searchedCols.mine?.cardIds, ["33333333-3333-4333-8333-333333333333"]);
 });
 
-test("Probe (c) & (d): unassigned card shows Claim button, zero raw IDs on card, one-click Claim unlocks reply, and Details starts collapsed", async () => {
+test("Probe (c) & (d): unassigned card shows Take case button, zero raw IDs on card, one-click Take case unlocks reply, and Details sit in their own pane", async () => {
   const uuid = "a1b2c3d4-e5f6-4a7b-8c9d-0123456789ab";
   const mounted = await mountBoard([
     {
@@ -596,11 +679,11 @@ test("Probe (c) & (d): unassigned card shows Claim button, zero raw IDs on card,
   const cardHtml = cols.unassigned!.html;
   const cardVisible = visibleText(cardHtml);
 
-  // Claim button present on unassigned card
+  // Take case button present on unassigned card
   assert.equal(cardHtml.includes(`data-card-claim="${uuid}"`), true);
-  assert.equal(cardVisible.includes("Claim"), true);
+  assert.equal(cardVisible.includes("Take case"), true);
   assert.equal(cardVisible.includes("Telegram"), true);
-  assert.equal(cardVisible.includes("No 24h limit"), true);
+  assert.equal(cardVisible.includes("No time limit"), true);
   assert.equal(cardVisible.includes("Urgent"), true);
   assert.equal(cardVisible.includes("Need help with pickup point"), true);
 
@@ -611,10 +694,19 @@ test("Probe (c) & (d): unassigned card shows Claim button, zero raw IDs on card,
   assert.equal(/\bSUP-\d+\b/.test(cardVisible), false, "Card must not show SUP code");
   assert.equal(/\bv[0-9]+\b/.test(cardVisible), false, "Card must not show version v0/v1");
 
-  // Probe (d): Details section starts COLLAPSED (no open attribute on <details id="dkDetails">)
+  // Probe (d): no case opens by itself, so the board starts full width
+  assert.equal(mounted.getCaseHtml(), "", "No case may open automatically");
+  assert.equal(mounted.getAppClasses().has("has-case"), false, "Board must start full width");
+
+  // Opening the card shows details in their own pane (no capped <details> drawer)
+  await mounted.openCase(uuid);
+  assert.equal(mounted.getAppClasses().has("has-case"), true, "Opening a case switches to list | case | details");
   const initialCaseHtml = mounted.getCaseHtml();
-  assert.equal(/<details[^>]*id="dkDetails"[^>]*>/.test(initialCaseHtml), true, "Details section must render");
-  assert.equal(/<details[^>]*id="dkDetails"[^>]*\bopen\b/.test(initialCaseHtml), false, "Details section must start collapsed");
+  assert.equal(/<aside class="dk-dpane" id="dkDetails"/.test(initialCaseHtml), true, "Details pane must render");
+  assert.equal(/<details\b/.test(initialCaseHtml), false, "Case details must not hide in a <details> drawer");
+  for (const label of ["Worker", "Phone", "Messages", "Topic", "Next action", "To do", "History"]) {
+    assert.equal(visibleText(initialCaseHtml).includes(label), true, `Details must show plain label "${label}"`);
+  }
 
   // Unclaimed case has disabled reply textarea before claiming
   assert.equal(/<textarea[^>]*id="dkDraft"[^>]*\bdisabled\b/.test(initialCaseHtml), true, "Reply must stay locked before claim");
@@ -631,7 +723,12 @@ test("Probe (c) & (d): unassigned card shows Claim button, zero raw IDs on card,
 
   const afterCaseHtml = mounted.getCaseHtml();
   assert.equal(/<textarea[^>]*id="dkDraft"[^>]*\bdisabled\b/.test(afterCaseHtml), false, "Reply must unlock immediately after claiming");
-  assert.equal(/<details[^>]*id="dkDetails"[^>]*\bopen\b/.test(afterCaseHtml), false, "Details remains collapsed after opening claimed case");
+  assert.equal(/<aside class="dk-dpane" id="dkDetails"/.test(afterCaseHtml), true, "Details pane stays visible after claiming");
+
+  // Back to the board closes the case again
+  await mounted.closeCase();
+  assert.equal(mounted.getAppClasses().has("has-case"), false, "Back must return to the full-width board");
+  await mounted.openCase(uuid);
 
   // Plain words check on moderator screen: no HUMAN/AUTO versions, no retry_of, no SUP codes, no worker: refs
   const caseVisible = visibleText(afterCaseHtml);
@@ -663,12 +760,13 @@ test("Probe (e) & (f): closed WhatsApp window hides template box when 0 approved
     },
   ]);
 
+  await noApproved.openCase("66666666-6666-4666-8666-666666666666");
   const enClosed = noApproved.getCaseHtml();
   assert.equal(enClosed.includes('class="dk-tpl-box"'), false, "Template box must be hidden when zero approved templates exist");
   assert.equal(enClosed.includes("data-tpl-send="), false, "No disabled template buttons when zero approved templates exist");
   assert.equal(enClosed.includes('id="dkDraft"'), false, "Free-text reply must stay hidden when window is closed");
   assert.equal(
-    enClosed.includes("Window closed. Ask the moderator to approve a template, or send an internal note."),
+    enClosed.includes("Reply window closed. There is no approved template yet, so you can only add an internal note."),
     true,
     "Plain-words closed-window notice must render in EN",
   );
@@ -677,7 +775,7 @@ test("Probe (e) & (f): closed WhatsApp window hides template box when 0 approved
   const nlClosed = noApproved.getCaseHtml();
   assert.equal(nlClosed.includes('class="dk-tpl-box"'), false);
   assert.equal(
-    nlClosed.includes("Venster gesloten. Vraag de moderator een sjabloon goed te keuren, of plaats een interne notitie."),
+    nlClosed.includes("Antwoordtijd voorbij. Er is nog geen goedgekeurd sjabloon, dus je kunt alleen een interne notitie plaatsen."),
     true,
     "Plain-words closed-window notice must render in NL",
   );
@@ -703,6 +801,7 @@ test("Probe (e) & (f): closed WhatsApp window hides template box when 0 approved
     },
   ]);
 
+  await oneApproved.openCase("77777777-7777-4777-8777-777777777777");
   const approvedHtml = oneApproved.getCaseHtml();
   assert.equal(approvedHtml.includes('class="dk-tpl-box"'), true, "Template box must render when >=1 approved template exists");
   assert.equal(approvedHtml.includes("approved_followup"), true);
@@ -747,7 +846,7 @@ test("Sidebar simplification & one-mode-at-a-time: Board/FAQs only, no Triage vi
   assert.equal(mounted.getListHtml().includes('id="dkBoard"'), true, "Back must return to the board");
 });
 
-test("Codex Blocker 1 probe: 6 cases incl. peer-claimed render all 6 cards, peer sits in 'Claimed by others' (EN/NL) and is searchable", async () => {
+test("Codex Blocker 1 probe: 6 cases incl. peer-claimed render all 6 cards, peer sits in 'Others have it' (EN/NL) and is searchable", async () => {
   const mounted = await mountBoard([
     {
       case_id: "c1000000-0000-4000-8000-000000000001",
@@ -820,13 +919,14 @@ test("Codex Blocker 1 probe: 6 cases incl. peer-claimed render all 6 cards, peer
   assert.equal(new Set(allIds).size, 6);
   assert.deepEqual(cols.claimed_by_others?.cardIds, ["c1000000-0000-4000-8000-000000000003"]);
   assert.equal(cols.claimed_by_others?.count, 1);
-  assert.equal(visibleText(cols.claimed_by_others!.html).includes("Claimed by others"), true);
+  assert.equal(visibleText(cols.claimed_by_others!.html).includes("Others have it"), true);
+  assert.equal(visibleText(cols.claimed_by_others!.html).includes("With Dorine"), true, "Peer card must say who has it");
   assert.equal(cols.claimed_by_others!.html.includes("data-card-claim="), false, "Peer-claimed card must not show Claim button");
 
   // NL column label
   mounted.setLang("nl");
   const nlCols = extractColumns(mounted.getListHtml());
-  assert.equal(visibleText(nlCols.claimed_by_others!.html).includes("Opgepakt door anderen"), true);
+  assert.equal(visibleText(nlCols.claimed_by_others!.html).includes("Bij collega"), true);
 
   // Search by peer case summary finds it in claimed_by_others
   mounted.setSearch("peer housing heating");
@@ -952,4 +1052,210 @@ test("Codex Blocker 3 probe: typing 'am' one character at a time preserves full 
   // Board filtered down to matching card
   const cols = extractColumns(mounted.getListHtml());
   assert.deepEqual(cols.unassigned?.cardIds, ["e1000000-0000-4000-8000-000000000001"]);
+});
+
+function mineSpec(caseId: string, name: string): CaseSpec {
+  return {
+    case_id: caseId,
+    conversation_id: `conv_wa_${caseId.slice(0, 4)}`,
+    channel: "WhatsApp",
+    worker_ref: `worker:waha_${caseId.slice(0, 4)}`,
+    display_name: name,
+    state: "claimed",
+    assignee: "staff-joost",
+    waiting_on: "none",
+    summary: `Question from ${name}`,
+  };
+}
+
+function draftOf(caseHtml: string): string {
+  const m = caseHtml.match(/<textarea[^>]*id="dkDraft"[^>]*>([\s\S]*?)<\/textarea>/);
+  assert.ok(m, "Expected #dkDraft textarea");
+  return m[1]!;
+}
+
+test("Probe (h1): reply and internal note keep separate drafts per case; a note can never be sent as a reply", async () => {
+  const caseA = "f1000000-0000-4000-8000-00000000000a";
+  const caseB = "f1000000-0000-4000-8000-00000000000b";
+  const mounted = await mountBoard([mineSpec(caseA, "Anna Draft"), mineSpec(caseB, "Bram Draft")]);
+  const note = "Internal: worker sounded upset, check payslip first";
+
+  await mounted.openCase(caseA);
+  mounted.setComposerMode("note");
+  let html = mounted.getCaseHtml();
+  assert.equal(visibleText(html).includes("Only staff see this"), true, "Note frame must say only staff see it");
+  assert.match(html, /<button[^>]*id="dkSendBtn"[^>]*>Save note<\/button>/);
+  mounted.typeDraft(note);
+
+  // Switching to Reply must NOT carry the note text along
+  mounted.setComposerMode("reply");
+  html = mounted.getCaseHtml();
+  assert.equal(draftOf(html), "", "Reply draft must stay empty after typing a note");
+  assert.equal(html.includes(note), false, "Note text must not appear anywhere in reply mode");
+  assert.equal(visibleText(html).includes("Worker sees this · WhatsApp"), true, "Reply frame must name the worker and channel");
+  assert.match(html, /<button[^>]*id="dkSendBtn"[^>]*>Send to worker<\/button>/);
+
+  // Another case never shows this case's draft
+  await mounted.openCase(caseB);
+  html = mounted.getCaseHtml();
+  assert.equal(html.includes(note), false, "Draft must not follow you to another case");
+  assert.equal(draftOf(html), "");
+
+  // Back on case A: it remembers the last mode (Reply, still empty) and the note is kept in Note mode
+  await mounted.openCase(caseA);
+  html = mounted.getCaseHtml();
+  assert.equal(visibleText(html).includes("Worker sees this"), true, "Case A must come back in its last mode");
+  assert.equal(draftOf(html), "");
+  mounted.setComposerMode("note");
+  html = mounted.getCaseHtml();
+  assert.equal(visibleText(html).includes("Only staff see this"), true);
+  assert.equal(draftOf(html), note, "The note must still be there in Note mode");
+
+  // Saving the note posts to /notes only, then clears the note draft
+  await mounted.submitComposer();
+  const notePost = mounted.apiCalls.find((c) => c.url === `/api/cases/${caseA}/notes` && c.method === "POST");
+  assert.ok(notePost, "Note must be saved through /notes");
+  assert.deepEqual(notePost.body, { body: note });
+  assert.equal(mounted.apiCalls.some((c) => c.url.endsWith("/replies")), false, "A note must never call /replies");
+  assert.equal(draftOf(mounted.getCaseHtml()), "", "Note draft clears after a successful save");
+});
+
+test("Probe (h2): IBAN always blocks sending; a BSN look-alike blocks until the moderator confirms it is not a BSN", async () => {
+  const caseA = "f2000000-0000-4000-8000-00000000000a";
+  const mounted = await mountBoard([mineSpec(caseA, "Clara Privacy")]);
+  await mounted.openCase(caseA);
+  const replyCalls = () => mounted.apiCalls.filter((c) => c.url === `/api/cases/${caseA}/replies` && c.method === "POST");
+
+  mounted.typeDraft("Your bank is NL91 ABNA 0417 1643 00, right?");
+  await mounted.submitComposer();
+  let html = mounted.getCaseHtml();
+  assert.equal(replyCalls().length, 0, "IBAN must block the reply");
+  assert.equal(visibleText(html).includes("This looks like an IBAN"), true);
+  assert.equal(html.includes("data-pii-override"), false, "IBAN has no override");
+
+  mounted.typeDraft("Is your number 111 222 333?");
+  await mounted.submitComposer();
+  html = mounted.getCaseHtml();
+  assert.equal(replyCalls().length, 0, "BSN look-alike must block the reply");
+  assert.equal(visibleText(html).includes("This looks like a BSN"), true);
+  assert.equal(html.includes("data-pii-override"), true, "BSN warning offers a confirm button");
+
+  await mounted.clickPiiOverride();
+  assert.equal(replyCalls().length, 1, "Confirmed 'not a BSN' sends once");
+  assert.equal((replyCalls()[0]!.body as { body: string }).body, "Is your number 111 222 333?");
+
+  // Ordinary text with a 10-digit phone number is not blocked
+  mounted.typeDraft("Call us on 0612345678 tomorrow");
+  await mounted.submitComposer();
+  assert.equal(replyCalls().length, 2, "Plain text with a phone number sends normally");
+});
+
+test("Probe (i): NL mode shows Dutch words in board, composer and details (no English fallbacks)", async () => {
+  const caseA = "f3000000-0000-4000-8000-00000000000a";
+  const mounted = await mountBoard([mineSpec(caseA, "Daan Taal")]);
+  mounted.setLang("nl");
+  await mounted.openCase(caseA);
+  const listText = visibleText(mounted.getListHtml());
+  const caseText = visibleText(mounted.getCaseHtml());
+  assert.equal(listText.includes("Van mij"), true);
+  for (const nl of ["Antwoord aan medewerker", "Interne notitie", "Medewerker ziet dit · WhatsApp", "Stuur naar medewerker", "Telefoon", "Onderwerp", "Volgende actie", "Te doen", "Geschiedenis"]) {
+    assert.equal(caseText.includes(nl), true, `NL case view must show "${nl}"`);
+  }
+  for (const en of ["Phone", "Next action", "Send to worker", "Worker sees this", "Follow-up note"]) {
+    assert.equal(caseText.includes(en), false, `NL case view must not show English "${en}"`);
+  }
+});
+
+test("Probe (h3): a slow case response never replaces the case that is open now, and a send goes only to the open case", async () => {
+  const caseA = "f4000000-0000-4000-8000-00000000000a";
+  const caseB = "f4000000-0000-4000-8000-00000000000b";
+  const mounted = await mountBoard([mineSpec(caseA, "Anna Slow"), mineSpec(caseB, "Bram Fast")]);
+  const posts = () => mounted.apiCalls.filter((c) => c.method === "POST" && /\/(replies|notes)$/.test(c.url));
+
+  // Click A (slow), then B before A answers; A's late answer must be dropped.
+  const releaseA = mounted.holdDetail(caseA);
+  mounted.startOpenCase(caseA);
+  await flushMicrotasks();
+  await mounted.openCase(caseB);
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Bram Fast"), true, "B is open");
+  await releaseA();
+  let text = visibleText(mounted.getCaseHtml());
+  assert.equal(text.includes("Bram Fast"), true, "B stays open after A's late answer");
+  assert.equal(text.includes("Anna Slow"), false, "A's late answer must not show");
+
+  // While B is loading, the composer of the previous case must not send anywhere.
+  await mounted.openCase(caseA);
+  mounted.typeDraft("Reply meant for Anna");
+  const releaseB = mounted.holdDetail(caseB);
+  mounted.startOpenCase(caseB);
+  await flushMicrotasks();
+  await mounted.submitComposer();
+  await mounted.pressCtrlEnter("Reply meant for Anna", { case: caseA, mode: "reply" });
+  assert.equal(posts().length, 0, "Nothing is sent while the newly opened case is still loading");
+  await releaseB();
+
+  // Once B is open, a send goes to B only, with B's own draft.
+  mounted.typeDraft("Reply for Bram");
+  await mounted.submitComposer();
+  assert.deepEqual(posts().map((c) => c.url), [`/api/cases/${caseB}/replies`]);
+  assert.equal((posts()[0]!.body as { body: string }).body, "Reply for Bram");
+});
+
+test("Probe (h4): IBAN is blocked on every send path (look-alike spaces, Ctrl+Enter, Retry, to-do); BSN on Retry needs a confirm", async () => {
+  const caseA = "f5000000-0000-4000-8000-00000000000a";
+  const caseB = "f5000000-0000-4000-8000-00000000000b";
+  const mounted = await mountBoard([mineSpec(caseA, "Eva Bank"), mineSpec(caseB, "Finn Other")]);
+  await mounted.openCase(caseA);
+  const sends = () => mounted.apiCalls.filter((c) => c.method === "POST" && /\/(replies|notes|tasks)$/.test(c.url));
+  const nbspIban = "Your bank is NL91\u00A0ABNA\u00A00417\u00A01643\u00A000?";
+
+  // Non-breaking / narrow / zero-width spaces cannot hide an IBAN, in reply or in note mode.
+  for (const variant of [
+    nbspIban,
+    "NL91\u202FABNA\u202F0417\u202F1643\u202F00",
+    "NL91\u200BABNA\u200B0417\u200B1643\u200B00",
+    "nl91-abna-0417-1643-00",
+  ]) {
+    mounted.typeDraft(variant);
+    await mounted.submitComposer();
+  }
+  mounted.setComposerMode("note");
+  mounted.typeDraft(nbspIban);
+  await mounted.submitComposer();
+  assert.equal(sends().length, 0, "IBAN variants must never be sent");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("This looks like an IBAN"), true);
+  mounted.setComposerMode("reply");
+
+  // Ctrl+Enter reads the live textarea, even when no input event fired (paste/autofill).
+  mounted.typeDraft("Hello");
+  await mounted.pressCtrlEnter(nbspIban, { case: caseA, mode: "reply" });
+  assert.equal(sends().length, 0, "Ctrl+Enter must check what is in the textarea now");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("This looks like an IBAN"), true);
+
+  // Retry: IBAN blocks with a banner; BSN needs a confirm; another case's retry button is ignored.
+  await mounted.clickRetry(caseA, "r-1", nbspIban);
+  assert.equal(sends().length, 0, "Retry must not resend an IBAN");
+  assert.equal(mounted.getBanner().innerHTML.includes("This looks like an IBAN"), true);
+  mounted.setConfirmAnswer(false);
+  await mounted.clickRetry(caseA, "r-2", "Is your number 111\u00A0222\u00A0333?");
+  assert.equal(sends().length, 0, "Retry of a BSN look-alike waits for a confirm");
+  assert.equal(mounted.confirmPrompts.length, 1);
+  mounted.setConfirmAnswer(true);
+  await mounted.clickRetry(caseA, "r-2", "Is your number 111 222 333?");
+  assert.equal(sends().length, 1, "Confirmed BSN retry is sent once");
+  assert.deepEqual(sends()[0]!.body, { body: "Is your number 111 222 333?", retry_of: "r-2" });
+  assert.equal(sends()[0]!.url, `/api/cases/${caseA}/replies`);
+  await mounted.clickRetry(caseB, "r-3", "Plain retry");
+  assert.equal(sends().length, 1, "A retry button from another case must not send");
+
+  // To-do title is checked too.
+  await mounted.submitTask(`Check ${nbspIban}`);
+  assert.equal(sends().length, 1, "A to-do with an IBAN must not be saved");
+  await mounted.submitTask("Call back about payslip");
+  assert.equal(sends().at(-1)!.url, `/api/cases/${caseA}/tasks`, "Plain to-do saves normally");
+
+  // Plain Ctrl+Enter still works and sends exactly what is in the textarea.
+  await mounted.pressCtrlEnter("See you Monday", { case: caseA, mode: "reply" });
+  assert.equal(sends().at(-1)!.url, `/api/cases/${caseA}/replies`);
+  assert.equal((sends().at(-1)!.body as { body: string }).body, "See you Monday");
 });

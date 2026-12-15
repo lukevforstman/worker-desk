@@ -37,8 +37,9 @@
           <kbd>Ctrl K</kbd>
         </button>
       </div>
-      <div class="dk-top-r">
-        <button type="button" class="dk-ks" id="dkKillSwitch" title="Automatic replies"></button>
+      <button type="button" class="dk-icon-btn dk-menu-btn" id="dkMenuBtn" aria-expanded="false" aria-controls="dkTopR" aria-label="Menu">☰</button>
+      <div class="dk-top-r" id="dkTopR">
+        <button type="button" class="dk-ks" id="dkKillSwitch" title="Automatic answers from the bot"></button>
         <button type="button" class="dk-duty" id="dkDuty" role="switch" aria-checked="true">
           <i aria-hidden="true"></i><span id="dkDutyLbl">On duty</span>
         </button>
@@ -52,18 +53,18 @@
       </div>
     </header>
 
+    <nav class="dk-side" id="dkSide" aria-label="Desk navigation"></nav>
     <div class="dk-today" id="dkToday" aria-live="polite" hidden></div>
     <div class="dk-banner" id="dkBanner" role="alert" hidden></div>
 
     <div class="dk-main" id="dkMain">
-      <nav class="dk-side" id="dkSide" aria-label="Desk navigation"></nav>
-      <section class="dk-list" id="dkList" aria-label="Moderator board"></section>
+      <section class="dk-list" id="dkList" aria-label="Board"></section>
       <section class="dk-case" id="dkCase" aria-live="polite"></section>
     </div>
 
     <nav class="dk-phone-tabs" id="dkPhoneTabs" aria-label="Mobile navigation">
-      <button type="button" data-ptab="board" aria-current="page">Board</button>
-      <button type="button" data-ptab="faqs">FAQs</button>
+      <button type="button" data-ptab="board" aria-current="page" data-i18n="modeBoard">Board</button>
+      <button type="button" data-ptab="faqs" data-i18n="modeFaqs">FAQ answers</button>
     </nav>
   </div>
 

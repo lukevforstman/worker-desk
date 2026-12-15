@@ -64,17 +64,17 @@ Expected response: `{"ok":true,"result":true,"description":"Webhook was set"}`.
 ---
 
 ## Step 4 — First-Contact Disclosure & STOP Opt-Out Behaviour
-1. **First message:** On the first 1:1 text message from any user, the bot automatically replies first with the canonical disclosure (EN or NL based on Telegram language setting), creates the Staff Desk case, and marks **`Disclosure sent`** against the opaque `worker_ref` (visible to staff on the case).
+1. **First message:** On the first 1:1 text message from any user, the bot automatically replies first with the canonical disclosure (EN or NL based on Telegram language setting), creates the Staff Desk case, and marks **`Intro sent`** against the opaque `worker_ref` (visible to staff on the case).
    - **EN:** *"Hello, this is Flextalent4U Worker Help — a test channel. Your messages go to our staff team, who will reply here. We only use your messages to help with your question. You can stop any time by sending STOP."*
    - **NL:** *"Hallo, dit is Flextalent4U Worker Help — een testkanaal. Je berichten gaan naar ons team, dat hier antwoordt. We gebruiken je berichten alleen om je vraag te beantwoorden. Stoppen kan altijd met STOP."*
 2. **Staff reply:** Staff see the **`Telegram`** channel badge on both the case list and case detail, claim the case, and reply directly (Telegram has no 24-hour reply window and no WhatsApp templates).
-3. **Opt-out (`STOP` or `/stop`):** If a user sends `STOP` or `/stop`, the bot sends one confirmation reply, records `opted_out` against the opaque `worker_ref` (staff see **`OPTED OUT`** on the case), creates no new case, and ignores all further messages from that user.
+3. **Opt-out (`STOP` or `/stop`):** If a user sends `STOP` or `/stop`, the bot sends one confirmation reply, records `opted_out` against the opaque `worker_ref` (staff see **`Doesn't want messages`** on the case), creates no new case, and ignores all further messages from that user.
 
 ---
 
 ## Step 5 — One-Message Live Verification Test
 1. Share the bot `@handle` privately with your first test phone.
-2. Send one test message in a 1:1 chat. Confirm the disclosure arrives first and a **`Telegram`**-badged case appears in Staff Desk with **`Disclosure sent`**.
+2. Send one test message in a 1:1 chat. Confirm the disclosure arrives first and a **`Telegram`**-badged case appears in Staff Desk with **`Intro sent`**.
 3. Claim the case in Staff Desk and send one reply. Confirm it arrives in Telegram and shows `ACCEPTED` in the timeline.
 
 ---
