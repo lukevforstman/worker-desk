@@ -1547,18 +1547,24 @@ test("Probe (j7): promoting a draft to Live is checked against other live answer
 test("Probe (j8): an English answer with an ID-shaped code is never promised to workers and is not saved as Live", async () => {
   // Fictional codes only. The router (containsSensitiveIdentifier in route.ts) never sends text that matches.
   const clean = { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "en", status: "approved" as const, text: PAY_EN.text, fallback_queue: "payroll", synthetic: true };
-  const stored = { card_id: "FAQ-FIRST-DAY", intent: "first_day_checklist", locale: "en", status: "approved" as const, text: "Quote reference QZ7654321 at the gate.", fallback_queue: "operations", synthetic: true };
+  const stored = { card_id: "FAQ-FIRST-DAY", intent: "first_day_checklist", locale: "en", status: "approved" as const, text: "Your gate code is QZ7654321.", fallback_queue: "operations", synthetic: true };
   const mounted = await mountBoard([], { faqCards: [clean, stored] });
   await mounted.clickMode("faqs");
   assert.equal(visibleText(mounted.getListHtml()).includes("2 of 2 live · bot sends 1 · 2 topics"), true, "Counts follow the router guard");
 
   await mounted.openFaq("FAQ-PAY-DAY::en");
-  for (const text of ["Quote code AB1234567 when you ask.", "Call desk line 123456789.", "Use number 123 456 789."]) {
+  // AB1234567: the server would save it, the router never sends it. 9 digits: the server refuses the save itself.
+  const cases: Array<[string, string]> = [
+    ["Your reference is AB1234567.", "The bot never sends a text with a code or number shaped like an ID"],
+    ["Call desk line 123456789.", "The server refuses this save"],
+    ["Use number 123 456 789.", "The server refuses this save"],
+  ];
+  for (const [text, reason] of cases) {
     for (const status of ["approved", "draft"]) {
       await mounted.submitFaq({ ...PAY_EN, text, status });
       const html = mounted.getCaseHtml();
       const seen = visibleText(html);
-      assert.equal(seen.includes("The bot never sends a text with a code or number shaped like an ID"), true, `${text} / ${status}`);
+      assert.equal(seen.includes(reason), true, `${text} / ${status}`);
       assert.equal(seen.includes("straight away"), false, "No delivery promise for ID-shaped text");
       assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
       await mounted.confirmFaq();
@@ -1580,4 +1586,40 @@ test("Probe (j8): an English answer with an ID-shaped code is never promised to 
   assert.equal(visibleText(mounted.getCaseHtml()).includes("Workers do not get this text: it is not Live."), true);
   await mounted.confirmFaq();
   assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 2);
+});
+
+test("Probe (j9): a stored answer with a 9-digit number (compact or grouped) explains before Confirm how to retire it", async () => {
+  // Fictional numbers. The server's save check refuses any save while the text has 9 digits, Retired too (400).
+  const base = { intent: "first_day_checklist", locale: "en", status: "approved" as const, fallback_queue: "operations", synthetic: true };
+  const compact = { ...base, card_id: "FAQ-FIRST-DAY", text: "Call the site desk on 123456789 before you start." };
+  const grouped = { ...base, card_id: "FAQ-HOUSE-IN", intent: "housing_checkin_time", text: "Check-in desk: 123 456 789, from 15:00." };
+  const mounted = await mountBoard([], { faqCards: [compact, grouped] });
+  await mounted.clickMode("faqs");
+  const owner = { policy_owner: "SYNTH-OWNER-OPS", approved_by: "SYNTH-OWNER-OPS", review_by: "2099-12-31", fallback_queue: "operations" };
+  let puts = 0;
+  for (const card of [compact, grouped]) {
+    await mounted.openFaq(`${card.card_id}::en`);
+    assert.equal(visibleText(mounted.getCaseHtml()).includes("Every save of this answer is refused while it is there, Retired too. To retire or change it, remove that number from the text in the same save."), true, card.card_id);
+
+    // Retire with the text unchanged: blocked before Confirm with the plain reason, no PUT (the server would answer 400)
+    await mounted.submitFaq({ ...owner, text: card.text, status: "retired" });
+    let html = mounted.getCaseHtml();
+    assert.equal(visibleText(html).includes("Remove that number from the text in this same save, then check again."), true, card.card_id);
+    assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+    await mounted.confirmFaq();
+    assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, puts, "No PUT while the number is in the text");
+
+    // Same save with the number removed: allowed, and honest about workers
+    mounted.keepEditingFaq();
+    const cleaned = card.text.replace(/ on 123456789| 123 456 789,/, "");
+    await mounted.submitFaq({ ...owner, text: cleaned, status: "retired" });
+    html = mounted.getCaseHtml();
+    assert.equal(visibleText(html).includes("The server refuses this save"), false);
+    assert.doesNotMatch(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+    await mounted.confirmFaq();
+    puts += 1;
+    const put = mounted.apiCalls.filter((c) => c.method === "PUT")[puts - 1] as { body?: { status?: string; text?: string } } | undefined;
+    assert.equal(put?.body?.status, "retired");
+    assert.equal(put?.body?.text, cleaned);
+  }
 });

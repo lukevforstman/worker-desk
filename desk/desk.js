@@ -54,6 +54,8 @@
       faqEffectSameText: "Workers keep getting the same text.",
       faqEffectClash: "Another live answer already covers “{topic}” in {lang}, so this one cannot be saved as Live. Retire the other answer first, or save this one as Draft or Retired.",
       faqEffectIdBlock: "The bot never sends a text with a code or number shaped like an ID (such as 2 letters and 7 digits, or 9 digits). Saved like this, workers who ask about “{topic}” would not get this answer. Remove the code or number first. The desk does not save this change.",
+      faqEffectServerBlock: "The server refuses this save: the text still has a number shaped like a BSN or bank account (9 digits, with or without spaces or dashes, or an IBAN shape). This also applies to Retired and Draft. Remove that number from the text in this same save, then check again.",
+      faqServerNumNote: "This text has a number the server will not save (9 digits, with or without spaces or dashes, or a bank-account shape). Every save of this answer is refused while it is there, Retired too. To retire or change it, remove that number from the text in the same save.",
       faqBotYes: "The bot sends this answer to workers.",
       faqBotNo: "The bot does not send this answer: {reason}.",
       faqWhyNot: {
@@ -230,6 +232,8 @@
       faqEffectSameText: "Medewerkers krijgen dezelfde tekst als nu.",
       faqEffectClash: "Er is al een ander live antwoord voor “{topic}” in het {lang}, dus dit antwoord kan niet als Live worden opgeslagen. Neem eerst het andere antwoord uit gebruik, of sla dit op als Concept of Uit gebruik.",
       faqEffectIdBlock: "De bot stuurt nooit een tekst met een code of nummer in de vorm van een ID (zoals 2 letters en 7 cijfers, of 9 cijfers). Zo opgeslagen krijgen medewerkers die vragen naar “{topic}” dit antwoord niet. Haal de code of het nummer eerst weg. De desk slaat deze wijziging niet op.",
+      faqEffectServerBlock: "De server weigert deze wijziging: de tekst bevat nog een nummer in de vorm van een BSN of bankrekening (9 cijfers, met of zonder spaties of streepjes, of een IBAN-vorm). Dat geldt ook voor Uit gebruik en Concept. Haal dat nummer in dezelfde wijziging uit de tekst en controleer opnieuw.",
+      faqServerNumNote: "Deze tekst bevat een nummer dat de server niet opslaat (9 cijfers, met of zonder spaties of streepjes, of een bankrekeningvorm). Zolang het erin staat, wordt elke wijziging van dit antwoord geweigerd, ook Uit gebruik. Haal het nummer in dezelfde wijziging uit de tekst om het antwoord uit gebruik te nemen of aan te passen.",
       faqBotYes: "De bot stuurt dit antwoord naar medewerkers.",
       faqBotNo: "De bot stuurt dit antwoord niet: {reason}.",
       faqWhyNot: {
@@ -1028,6 +1032,28 @@
       /\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{3,4}\b/iu.test(value) ||
       /\b[A-Z]{2}\d{7}\b/iu.test(value);
   }
+  // Exact copy of the number rules in validateFaqGdpr (src/core/cases/faq-store.ts), with its normalizeForGdpr: the
+  // server refuses EVERY save (also Retired or Draft) while the text matches, because the PUT always carries the text.
+  // Keep in step with faq-store.ts.
+  const ND_RE = /\p{Nd}/gu;
+  const ND_ONE = /^\p{Nd}$/u;
+  function ndToAscii(ch) {
+    let cp = ch.codePointAt(0), n = 0;
+    while (cp > 0 && ND_ONE.test(String.fromCodePoint(cp - 1))) { cp -= 1; n += 1; }
+    return String(n % 10);
+  }
+  function serverRefusesNumber(text) {
+    const normalized = String(text ?? "")
+      .normalize("NFKC")
+      .replace(ND_RE, ndToAscii)
+      .replace(/[\u2010-\u2015\u2212]/g, "-")
+      .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
+      .trim();
+    if (!normalized) return false;
+    const candidates = normalized.includes("_") ? [normalized, normalized.replace(/_/g, " ")] : [normalized];
+    return candidates.some((v) => /(?<!\d)(?:\d[-.\s]?){9}(?!\d)/.test(v) ||
+      /\b[A-Z]{2}\s?\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}\b/i.test(v));
+  }
   function faqWhyNotSent(card, allCards, today = new Date().toISOString().slice(0, 10)) {
     if (!BOT_LOCALES.includes(card.locale)) return "lang";
     if (card.status !== "approved") return "status";
@@ -1257,6 +1283,7 @@
           ${siblings.map((c) => faqLangChip(c, key, topic, siblings).replace('class="dk-flang', 'class="dk-flang dk-flang-lg')).join("")}
         </div>` : ""}
         <p class="dk-fbot ${whyNot ? "is-off" : "is-on"}" id="dkFaqBot">${esc(whyNot ? fmt(L().faqBotNo, { reason: faqWhyText(whyNot) }) : L().faqBotYes)}</p>
+        ${serverRefusesNumber(sel.text) ? `<p class="dk-fbot is-off" id="dkFaqServerNum" role="note">${esc(L().faqServerNumNote)}</p>` : ""}
         <span class="dk-note">${esc(L().faqServeNote)}${sel.synthetic ? ` ${esc(L().faqSynthOne)}` : ""}</span>
       </div>
       <div class="dk-faq-wrap">
@@ -1348,12 +1375,14 @@
   // What changes for workers, in plain words, judged with the same rules the bot uses (faqWhyNotSent).
   // A new ID-shaped text, or one going Live, is never sent by the bot: the desk refuses it instead of saving an
   // answer that silently does nothing. Retiring or drafting an old card with its text unchanged stays possible.
-  const faqIdBlocked = (sel, after) => routerIdShaped(after.text) && (after.status === "approved" || after.text !== sel.text);
+  const faqIdBlocked = (sel, after) => serverRefusesNumber(after.text) ||
+    (routerIdShaped(after.text) && (after.status === "approved" || after.text !== sel.text));
 
   function faqEffects(sel, after) {
     const cards = state.faqData?.cards || [];
     const topic = faqTopicLabel(sel.intent);
     const lang = langName(sel.locale);
+    if (serverRefusesNumber(after.text)) return [L().faqEffectServerBlock];
     if (after.status === "approved" && faqLivePeers(sel, cards).length) return [fmt(L().faqEffectClash, { topic, lang })];
     if (faqIdBlocked(sel, after)) return [fmt(L().faqEffectIdBlock, { topic })];
     const afterCard = { ...sel, ...after, approved_by: after.approved_by || null, conflict: false };
@@ -2134,7 +2163,8 @@
       const key = faqKeyOf(sel);
       const vals = readFaqForm();
       state.faqEdit = { key, vals };
-      if (!piiAllowed(vals.text)) return;
+      // A stored text left unchanged is explained in the check step (how to retire it); new text gets the usual check.
+      if (vals.text !== sel.text && !piiAllowed(vals.text)) return;
       const before = {
         text: sel.text, status: sel.status, fallback_queue: sel.fallback_queue,
         policy_owner: sel.policy_owner || "", approved_by: sel.approved_by || "", review_by: sel.review_by || "",
