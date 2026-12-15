@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Kysely, Transaction } from "kysely";
 import type { Environment, PersistenceDatabase } from "../persistence/database.ts";
 import { containsSensitiveIdentifier } from "../routing/route.ts";
+import { normalizeForGdpr } from "./faq-store.ts";
 
 /** Why no approved card was sent. The planner (src/core/ai/turn-plan.ts) builds the draft; this store keeps it. */
 export type ImprovementReason =
@@ -33,11 +34,41 @@ const REASONS: ReadonlySet<ImprovementReason> = new Set([
 
 export class ImprovementQueueRejected extends Error {}
 
+// Identifier shapes, checked on text normalised like the FAQ GDPR guard (NFKC, every Unicode digit to ASCII, dashes):
+// - 9 or more digits with at most one separator between them: BSN in any grouping, phone numbers, account numbers;
+// - IBAN-like: 2 letters + 2 digits, then 3 to 8 groups of 1-4 letters/digits, with 10 or more digits in all;
+// - passport / ID-document-like: 2 letters, an optional separator, 6 letters/digits and a digit, with 4 or more digits.
+// Dates (15-12-2026), times, week numbers and card codes (A4) stay below these lines.
+const DIGIT_RUN = /(?:\d[\s.\-/()+]?){8}\d/u;
+const IBAN_LIKE = /\b[A-Z]{2}\d{2}(?:[\s.\-]?[A-Z0-9]{1,4}){3,8}\b/giu;
+const DOCUMENT_LIKE = /\b[A-Z]{2}[\s-]?[A-Z0-9]{6}\d\b/giu;
+const digits = (m: string) => (m.match(/\d/gu) ?? []).length;
+
+export function identifierShaped(raw: string): boolean {
+  const text = normalizeForGdpr(raw);
+  if (containsSensitiveIdentifier(text) || DIGIT_RUN.test(text)) return true;
+  for (const m of text.matchAll(IBAN_LIKE)) if (digits(m[0]) >= 10) return true;
+  for (const m of text.matchAll(DOCUMENT_LIKE)) if (digits(m[0]) >= 4) return true;
+  return false;
+}
+
+// System IDs (UUIDs, sha256-derived conversation IDs) are full of digits by design: those parts are set aside, and
+// whatever is left must not carry an identifier (for example a conversation ID built from a phone number).
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
+const HEX_DIGEST = /[0-9a-f]{24,64}/giu;
+
+function systemIdOk(id: unknown): id is string {
+  if (typeof id !== "string" || !/^[A-Za-z0-9_:-]{1,160}$/u.test(id)) return false;
+  const rest = id.replace(UUID, "-").replace(HEX_DIGEST, (m) => (/[a-f]/iu.test(m) ? "-" : m));
+  return !identifierShaped(rest);
+}
+
 export interface ImprovementQueueInput {
   environment: Environment;
   conversation_id: string;
   source_event_id: string;
-  case_id: string | null;
+  /** Required: every entry belongs to the case that took the question. */
+  case_id: string;
   draft: ImprovementDraft;
 }
 
@@ -46,7 +77,7 @@ export interface ImprovementEntry {
   environment: Environment;
   conversation_id: string;
   source_event_id: string;
-  case_id: string | null;
+  case_id: string;
   question: string;
   language: string;
   near_miss_card_id: string | null;
@@ -60,14 +91,21 @@ export async function recordImprovement(
   input: ImprovementQueueInput,
   nextId: () => string = randomUUID,
 ): Promise<{ status: "recorded" | "replay"; entry_id: string }> {
+  // Every field is checked before anything is written.
   const { draft } = input;
-  const question = draft.question.trim();
+  if (typeof input.case_id !== "string" || !input.case_id.trim()) throw new ImprovementQueueRejected("an entry needs its case");
+  for (const [field, id] of [["case_id", input.case_id], ["conversation_id", input.conversation_id], ["source_event_id", input.source_event_id]] as const) {
+    if (!systemIdOk(id)) throw new ImprovementQueueRejected(`${field} is not a system ID`);
+  }
+  const question = typeof draft.question === "string" ? draft.question.trim() : "";
   if (!question || Array.from(question).length > 4096) throw new ImprovementQueueRejected("question must be 1 to 4096 characters");
-  // Defence in depth: the planner never sends identifiers here, and the store refuses them as well.
-  if (containsSensitiveIdentifier(question)) throw new ImprovementQueueRejected("question contains an identifier-shaped value");
+  if (identifierShaped(draft.question)) throw new ImprovementQueueRejected("question contains an identifier-shaped value");
   if (!REASONS.has(draft.reason)) throw new ImprovementQueueRejected("unknown reason");
-  if (!/^[a-z]{2}$/.test(draft.language) && draft.language !== "unknown") throw new ImprovementQueueRejected("bad language");
-  if (draft.near_miss_card_id !== null && !/^FAQ-[A-Z0-9-]+$/.test(draft.near_miss_card_id)) {
+  if (typeof draft.language !== "string" || (!/^[a-z]{2}$/u.test(draft.language) && draft.language !== "unknown")) {
+    throw new ImprovementQueueRejected("bad language");
+  }
+  if (draft.near_miss_card_id !== null &&
+    (typeof draft.near_miss_card_id !== "string" || !/^FAQ-[A-Z0-9-]+$/u.test(draft.near_miss_card_id) || identifierShaped(draft.near_miss_card_id))) {
     throw new ImprovementQueueRejected("bad near-miss card id");
   }
 

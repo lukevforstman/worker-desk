@@ -236,7 +236,7 @@ export interface PersistenceDatabase {
     environment: Environment;
     conversation_id: string;
     source_event_id: string;
-    case_id: string | null;
+    case_id: string;
     question: string;
     language: string;
     near_miss_card_id: string | null;
