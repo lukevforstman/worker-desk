@@ -5,7 +5,7 @@
 //   - Case Lifecycle (wait/resume/release/resolve/reopen): src/core/cases/lifecycle.ts (D8, D9)
 //   - Explicit Handback: src/core/cases/handback.ts (D3)
 //   - Durable Outbox: src/integration/outbound-dispatch.ts (D4)
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import {
   getAutomationControl,
@@ -81,10 +81,13 @@ export const FROZEN_OUTCOME_CODES: readonly OutcomeCode[] = [
   "duplicate",
 ];
 
+export type DeskRole = "staff" | "admin";
+
 export interface StaffAccount {
   username: string;
   actor: string;
   displayName: string;
+  role: DeskRole;
   roleEn: string;
   roleNl: string;
   allowedQueues: readonly CaseQueue[];
@@ -92,13 +95,20 @@ export interface StaffAccount {
   canManageKillSwitch: boolean;
 }
 
+export interface DeskAdminCredentials {
+  readonly account: StaffAccount;
+  readonly password: string;
+}
+
 // Synthetic Stage 1 staff directory (D7: simple login username === password for Stage 1 only;
 // NOT final invite-only + MFA + recovery A8e-f).
+// Every staff account has role: "staff". canManageKillSwitch is separate and NEVER grants admin.
 export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
   joost: {
     username: "joost",
     actor: "staff-joost",
     displayName: "Joost",
+    role: "staff",
     roleEn: "Operations & Payroll Lead",
     roleNl: "Teamleider Uitvoering & Salaris",
     allowedQueues: ["intake", "operations", "payroll", "safety"],
@@ -109,6 +119,7 @@ export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
     username: "elvijs",
     actor: "staff-elvijs",
     displayName: "Elvijs",
+    role: "staff",
     roleEn: "Intake & Operations Coordinator",
     roleNl: "Coördinator Intake & Uitvoering",
     allowedQueues: ["intake", "operations"],
@@ -119,6 +130,7 @@ export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
     username: "dorine",
     actor: "staff-dorine",
     displayName: "Dorine",
+    role: "staff",
     roleEn: "Welfare & Intake Specialist",
     roleNl: "Welzijn & Intake Specialist",
     allowedQueues: ["intake", "operations", "restricted_welfare"],
@@ -126,6 +138,60 @@ export const STAFF_DIRECTORY: Readonly<Record<string, StaffAccount>> = {
     canManageKillSwitch: false,
   },
 };
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a, "utf8").digest();
+  const hashB = createHash("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(hashA, hashB);
+}
+
+/**
+ * Loads the single dedicated admin account strictly from environment variables:
+ *   - DESK_ADMIN_USERNAME
+ *   - DESK_ADMIN_PASSWORD
+ *
+ * Fail-closed: if either variable is missing/blank, or if DESK_ADMIN_USERNAME collides
+ * with a staff account in STAFF_DIRECTORY, returns null (no admin account exists; NO
+ * default or fallback credentials ever).
+ */
+export function loadDeskAdminCredentials(env: NodeJS.ProcessEnv = process.env): DeskAdminCredentials | null {
+  const rawUser = typeof env.DESK_ADMIN_USERNAME === "string" ? env.DESK_ADMIN_USERNAME.trim().toLowerCase() : "";
+  const rawPass = typeof env.DESK_ADMIN_PASSWORD === "string" ? env.DESK_ADMIN_PASSWORD : "";
+  if (!rawUser || !rawPass.trim()) return null;
+  if (Object.prototype.hasOwnProperty.call(STAFF_DIRECTORY, rawUser)) return null;
+
+  return {
+    account: {
+      username: rawUser,
+      actor: "desk-admin",
+      displayName: "Admin",
+      role: "admin",
+      roleEn: "System Administrator",
+      roleNl: "Systeembeheerder",
+      allowedQueues: [],
+      languages: ["en", "nl"],
+      canManageKillSwitch: false,
+    },
+    password: rawPass,
+  };
+}
+
+/**
+ * Constant-time credential verification for the dedicated env-configured admin account.
+ * Returns the StaffAccount (role: "admin", without password) on match, or null otherwise.
+ */
+export function verifyDeskAdminLogin(
+  usernameRaw: string,
+  passwordRaw: string,
+  adminCreds: DeskAdminCredentials | null,
+): StaffAccount | null {
+  if (!adminCreds) return null;
+  const username = usernameRaw.trim().toLowerCase();
+  if (!username || !passwordRaw) return null;
+  const userOk = timingSafeStringEqual(username, adminCreds.account.username);
+  const passOk = timingSafeStringEqual(passwordRaw, adminCreds.password);
+  return userOk && passOk ? adminCreds.account : null;
+}
 
 export interface DeskTranscriptRow {
   text_ref: string;
