@@ -1443,9 +1443,10 @@ test("Probe (j3): saving an FAQ answer needs a check step; nothing is sent until
   assert.deepEqual(puts()[0]!.body, { ...PAY_EN, text: newText }, "Same PUT body as before: no API change");
 
   // Retiring a sent answer: the bot stops sending it (no team promise)
-  await mounted.openFaq("FAQ-BSN::en");
-  await mounted.submitFaq({ ...PAY_EN, text: "Your BSN is your Dutch citizen service number.", fallback_queue: "operations", status: "retired" });
-  assert.equal(visibleText(mounted.getCaseHtml()).includes("The bot stops sending this answer (it is not Live). Workers who ask about “BSN number” then go to the staff queue."), true);
+  mounted.keepEditingFaq();
+  await mounted.openFaq("FAQ-PAY-DAY::en");
+  await mounted.submitFaq({ ...PAY_EN, status: "retired" });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("The bot stops sending this answer (it is not Live). Workers who ask about “Pay day” then go to the staff queue."), true);
 
   // An IBAN in an answer is blocked before the check step
   await mounted.openFaq("FAQ-PAY-DAY::nl");
@@ -1599,12 +1600,12 @@ test("Probe (j9): a stored answer with a 9-digit number (compact or grouped) exp
   let puts = 0;
   for (const card of [compact, grouped]) {
     await mounted.openFaq(`${card.card_id}::en`);
-    assert.equal(visibleText(mounted.getCaseHtml()).includes("Every save of this answer is refused while it is there, Retired too. To retire or change it, remove that number from the text in the same save."), true, card.card_id);
+    assert.equal(visibleText(mounted.getCaseHtml()).includes("Every save of this answer is refused while it is there, Retired too. To retire or change it, remove it from the text in the same save."), true, card.card_id);
 
     // Retire with the text unchanged: blocked before Confirm with the plain reason, no PUT (the server would answer 400)
     await mounted.submitFaq({ ...owner, text: card.text, status: "retired" });
     let html = mounted.getCaseHtml();
-    assert.equal(visibleText(html).includes("Remove that number from the text in this same save, then check again."), true, card.card_id);
+    assert.equal(visibleText(html).includes("The server refuses this save: the text contains a BSN reference or a BSN-like number. This also applies to Retired and Draft. Remove it from the text in this same save, then check again."), true, card.card_id);
     assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
     await mounted.confirmFaq();
     assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, puts, "No PUT while the number is in the text");
@@ -1622,4 +1623,64 @@ test("Probe (j9): a stored answer with a 9-digit number (compact or grouped) exp
     assert.equal(put?.body?.status, "retired");
     assert.equal(put?.body?.text, cleaned);
   }
+});
+
+test("Probe (j10): the desk warns before Confirm exactly when the server's save check would refuse the card", async () => {
+  const { validateFaqGdpr } = await import("../core/cases/faq-store.ts");
+  const serverRefuses = (card: { card_id: string; intent: string; text: string }) => {
+    try { validateFaqGdpr({ ...card, sup_id: "SUP-01", locale: "en", aliases: [], policy_owner: "SYNTH-OWNER-PAYROLL", approved_by: "SYNTH-OWNER-PAYROLL", source_ref: null }); return false; }
+    catch { return true; }
+  };
+  // Fictional texts. Each is checked by the real server function and by the desk; the two must agree.
+  const texts = [
+    "Most agencies pay every week or every four weeks.", "Pay day is day 25 of each month.", "Check-in is from 15:00 at the gate.",
+    "Your BSN is on your residence letter.", "Call 123456789 for help.", "Use number 123 456 789.", "Your reference is AB1234567.",
+    "Pay to NL91 ABNA 0417 1643 00.", "Never share your IBAN here.", "Write your date of birth.", "Born on 12 March 1990.",
+    "Form date 1990-03-12.", "Keys at 1234 AB.", "Go to Kerkstraat 12.", "Meet at 12 Main Street.", "If you have the flu, stay home.",
+    "I have a cold today.", "Send a photo of your payslip.", "Upload a copy of your passport.", "What made you sick?",
+    "Welke klachten heb je?", "Call ١٢٣٤٥٦٧٨٩ now.", "Code １２３４５６７８９.", "Ask your planner if you are not sure.",
+  ];
+  const ids = [
+    { card_id: "FAQ-PAY-DAY", intent: "pay_day" }, { card_id: "FAQ-BSN", intent: "bsn_info" },
+    { card_id: "FAQ-BANK", intent: "collect_iban_details" },
+  ];
+  let refusedSeen = 0, okSeen = 0;
+  for (const id of ids) {
+    for (const text of texts) {
+      const card = { ...id, locale: "en", status: "approved" as const, text, fallback_queue: "payroll", synthetic: true };
+      const mounted = await mountBoard([], { faqCards: [card] });
+      await mounted.clickMode("faqs");
+      await mounted.openFaq(`${id.card_id}::en`);
+      const expected = serverRefuses({ ...id, text });
+      const shown = mounted.getCaseHtml().includes('id="dkFaqGdpr"');
+      assert.equal(shown, expected, `${id.card_id} / ${text}: server refuses=${expected}, desk warns=${shown}`);
+      if (expected) refusedSeen += 1; else okSeen += 1;
+    }
+  }
+  assert.ok(refusedSeen > 20 && okSeen >= 4, `The corpus covers both outcomes (refused ${refusedSeen}, accepted ${okSeen})`);
+
+  // The seeded BSN topic: warned up front, every save blocked before Confirm (the server would answer 400)
+  const bsn = { card_id: "FAQ-BSN", intent: "bsn_info", locale: "en", status: "approved" as const, text: "Ask your planner where to find your citizen service number.", fallback_queue: "operations", synthetic: true };
+  const mounted = await mountBoard([], { faqCards: [bsn] });
+  await mounted.clickMode("faqs");
+  await mounted.openFaq("FAQ-BSN::en");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("This answer cannot be saved from the desk: the server refuses its answer ID because it contains a BSN reference or a BSN-like number. Every save is refused, Retired too."), true);
+  for (const status of ["approved", "retired"]) {
+    await mounted.submitFaq({ ...PAY_EN, text: bsn.text + " Thank you.", status, fallback_queue: "operations" });
+    const html = mounted.getCaseHtml();
+    assert.equal(visibleText(html).includes("straight away"), false, "No delivery promise for a save the server refuses");
+    assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+    await mounted.confirmFaq();
+    mounted.keepEditingFaq();
+  }
+  assert.equal(mounted.apiCalls.some((c) => c.method === "PUT"), false);
+
+  // A number as approver is refused by the server too
+  const pay = await mountBoard([], { faqCards: [{ ...bsn, card_id: "FAQ-PAY-DAY", intent: "pay_day", text: PAY_EN.text }] });
+  await pay.clickMode("faqs");
+  await pay.openFaq("FAQ-PAY-DAY::en");
+  await pay.submitFaq({ ...PAY_EN, approved_by: "1234567" });
+  assert.equal(visibleText(pay.getCaseHtml()).includes("The server refuses this save: Approved by must be a role or name, not a number."), true);
+  await pay.confirmFaq();
+  assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
 });
