@@ -52,15 +52,20 @@ async function main(): Promise<void> {
   const timeoutMs = Number.parseInt(process.env.OLLAMA_TIMEOUT_MS ?? "", 10) || 8000;
   assertLoopbackUrl(baseUrl);
 
-  // 1. Is Ollama there, and is the model installed?
+  // 1. Is Ollama there, and is the model installed? Same rule as the provider: never follow a redirect.
+  const getLocal = async (path: string): Promise<unknown> => {
+    const res = await fetch(new URL(path, baseUrl), { redirect: "manual", signal: AbortSignal.timeout(3000) });
+    if (!res.ok || res.redirected) throw new Error(`status ${res.status}`);
+    return res.json();
+  };
   let versionText = "unknown";
   try {
-    const tags = (await (await fetch(new URL("/api/tags", baseUrl), { signal: AbortSignal.timeout(3000) })).json()) as { models?: Array<{ name: string }> };
+    const tags = (await getLocal("/api/tags")) as { models?: Array<{ name: string }> };
     if (!tags.models?.some((m) => m.name === model)) {
       console.error(`Model ${model} is not installed in Ollama. Run: ollama pull ${model}`);
       process.exit(2);
     }
-    const v = (await (await fetch(new URL("/api/version", baseUrl), { signal: AbortSignal.timeout(3000) })).json()) as { version?: string };
+    const v = (await getLocal("/api/version")) as { version?: string };
     versionText = v.version ?? "unknown";
   } catch {
     console.error(`Ollama is not reachable at ${baseUrl}. Start Ollama and run again. No results were produced.`);
