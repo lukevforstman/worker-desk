@@ -53,13 +53,15 @@
       faqEffectNotSent: "Workers do not get this text: {reason}.",
       faqEffectSameText: "Workers keep getting the same text.",
       faqEffectClash: "Another live answer already covers “{topic}” in {lang}, so this one cannot be saved as Live. Retire the other answer first, or save this one as Draft or Retired.",
+      faqEffectIdBlock: "The bot never sends a text with a code or number shaped like an ID (such as 2 letters and 7 digits, or 9 digits). Saved like this, workers who ask about “{topic}” would not get this answer. Remove the code or number first. The desk does not save this change.",
       faqBotYes: "The bot sends this answer to workers.",
       faqBotNo: "The bot does not send this answer: {reason}.",
       faqWhyNot: {
         lang: "the bot only sends English answers for now", status: "it is not Live",
         real: "only test answers are sent during this trial", approver: "no approver is filled in",
         dates: "today is outside its valid dates", clash: "another live answer covers the same topic and language",
-        id: "its answer ID has an unexpected format", text: "the text is too long or contains an ID number",
+        id: "its answer ID has an unexpected format", long: "the text is empty or longer than 1000 characters",
+        identifier: "the text contains a code or number shaped like an ID (such as 2 letters and 7 digits, or 9 digits), and the bot never sends that",
       },
       faqTopics: {
         bsn_info: "BSN number", first_day_checklist: "First day checklist", housing_checkin_time: "Housing check-in time",
@@ -227,13 +229,15 @@
       faqEffectNotSent: "Medewerkers krijgen deze tekst niet: {reason}.",
       faqEffectSameText: "Medewerkers krijgen dezelfde tekst als nu.",
       faqEffectClash: "Er is al een ander live antwoord voor “{topic}” in het {lang}, dus dit antwoord kan niet als Live worden opgeslagen. Neem eerst het andere antwoord uit gebruik, of sla dit op als Concept of Uit gebruik.",
+      faqEffectIdBlock: "De bot stuurt nooit een tekst met een code of nummer in de vorm van een ID (zoals 2 letters en 7 cijfers, of 9 cijfers). Zo opgeslagen krijgen medewerkers die vragen naar “{topic}” dit antwoord niet. Haal de code of het nummer eerst weg. De desk slaat deze wijziging niet op.",
       faqBotYes: "De bot stuurt dit antwoord naar medewerkers.",
       faqBotNo: "De bot stuurt dit antwoord niet: {reason}.",
       faqWhyNot: {
         lang: "de bot stuurt voorlopig alleen Engelse antwoorden", status: "het staat niet op Live",
         real: "tijdens deze proef worden alleen testantwoorden verstuurd", approver: "er is geen goedkeurder ingevuld",
         dates: "vandaag valt buiten de geldige datums", clash: "een ander live antwoord gaat over hetzelfde onderwerp en dezelfde taal",
-        id: "het antwoord-ID heeft een onverwachte vorm", text: "de tekst is te lang of bevat een identificatienummer",
+        id: "het antwoord-ID heeft een onverwachte vorm", long: "de tekst is leeg of langer dan 1000 tekens",
+        identifier: "de tekst bevat een code of nummer in de vorm van een ID (zoals 2 letters en 7 cijfers, of 9 cijfers), en zo'n tekst stuurt de bot nooit",
       },
       faqTopics: {
         bsn_info: "BSN-nummer", first_day_checklist: "Checklist eerste werkdag", housing_checkin_time: "Inchecktijd huisvesting",
@@ -1012,6 +1016,18 @@
   // locale "en"): the bot sends a card only if it is the one approved, current, synthetic card for its topic in
   // English. Returns null when the bot sends it, else the reason code it does not. Keep in step with route.ts.
   const BOT_LOCALES = ["en"];
+  // Exact copy of containsSensitiveIdentifier in src/core/routing/route.ts: the bot never sends a card whose text
+  // matches. Broader than piiKind (which checks real IBANs and BSNs): any 9 digits, 3-3-3 groups, IBAN shapes and
+  // 2 letters + 7 digits. Keep in step with route.ts.
+  function routerIdShaped(text) {
+    const value = String(text ?? "").normalize("NFKC");
+    return /\b\d{9}\b/u.test(value) ||
+      /\b\d{3}([ .-])\d{3}\1\d{3}\b/u.test(value) ||
+      /\bNL\d{2}\s*[A-Z]{4}(?:\s*\d){10}\b/iu.test(value) ||
+      /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/iu.test(value) ||
+      /\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{3,4}\b/iu.test(value) ||
+      /\b[A-Z]{2}\d{7}\b/iu.test(value);
+  }
   function faqWhyNotSent(card, allCards, today = new Date().toISOString().slice(0, 10)) {
     if (!BOT_LOCALES.includes(card.locale)) return "lang";
     if (card.status !== "approved") return "status";
@@ -1021,7 +1037,8 @@
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(until) || from > today || until < today) return "dates";
     if (allCards.some((c) => c !== card && c.card_id !== card.card_id && c.intent === card.intent && c.locale === card.locale && c.status === "approved")) return "clash";
     if (!/^FAQ-[A-Z0-9-]+$/.test(card.card_id) || !Number.isSafeInteger(card.version) || card.version < 1) return "id";
-    if (!String(card.text ?? "").trim() || Array.from(String(card.text)).length > 1000 || piiKind(card.text)) return "text";
+    if (!String(card.text ?? "").trim() || Array.from(String(card.text)).length > 1000) return "long";
+    if (routerIdShaped(card.text)) return "identifier";
     return null;
   }
   const faqWhyText = (code) => L().faqWhyNot?.[code] || code;
@@ -1329,11 +1346,16 @@
   }
 
   // What changes for workers, in plain words, judged with the same rules the bot uses (faqWhyNotSent).
+  // A new ID-shaped text, or one going Live, is never sent by the bot: the desk refuses it instead of saving an
+  // answer that silently does nothing. Retiring or drafting an old card with its text unchanged stays possible.
+  const faqIdBlocked = (sel, after) => routerIdShaped(after.text) && (after.status === "approved" || after.text !== sel.text);
+
   function faqEffects(sel, after) {
     const cards = state.faqData?.cards || [];
     const topic = faqTopicLabel(sel.intent);
     const lang = langName(sel.locale);
     if (after.status === "approved" && faqLivePeers(sel, cards).length) return [fmt(L().faqEffectClash, { topic, lang })];
+    if (faqIdBlocked(sel, after)) return [fmt(L().faqEffectIdBlock, { topic })];
     const afterCard = { ...sel, ...after, approved_by: after.approved_by || null, conflict: false };
     const others = cards.filter((c) => c !== sel);
     const wasSent = !faqWhyNotSent(sel, cards);
@@ -1370,7 +1392,7 @@
         </div>`).join("");
     const confirmLabel = after.status === "approved" ? L().faqConfirmLive : L().faqSaveBtn;
     // The server refuses a second live answer for the same topic and language; say so here instead of failing on save.
-    const blocked = after.status === "approved" && faqLivePeers(sel, state.faqData?.cards || []).length > 0;
+    const blocked = (after.status === "approved" && faqLivePeers(sel, state.faqData?.cards || []).length > 0) || faqIdBlocked(sel, after);
     return `
       <section class="dk-freview" id="dkFaqReview" role="region" aria-labelledby="dkFaqReviewTitle">
         <h4 id="dkFaqReviewTitle">${esc(L().faqReviewTitle)}</h4>
@@ -1399,6 +1421,7 @@
     const sel = state.faqData?.cards?.find((c) => faqKeyOf(c) === state.selectedFaqKey);
     if (!review || !sel || review.key !== faqKeyOf(sel)) return;
     if (review.vals.status === "approved" && faqLivePeers(sel, state.faqData.cards).length) return;
+    if (faqIdBlocked(sel, review.vals)) return;
     if (!piiAllowed(review.vals.text)) return;
     const btn = $("#dkFaqConfirmBtn");
     if (btn) btn.disabled = true;

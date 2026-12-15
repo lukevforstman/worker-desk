@@ -1543,3 +1543,41 @@ test("Probe (j7): promoting a draft to Live is checked against other live answer
   await mounted.confirmFaq();
   assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 1);
 });
+
+test("Probe (j8): an English answer with an ID-shaped code is never promised to workers and is not saved as Live", async () => {
+  // Fictional codes only. The router (containsSensitiveIdentifier in route.ts) never sends text that matches.
+  const clean = { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "en", status: "approved" as const, text: PAY_EN.text, fallback_queue: "payroll", synthetic: true };
+  const stored = { card_id: "FAQ-FIRST-DAY", intent: "first_day_checklist", locale: "en", status: "approved" as const, text: "Quote reference QZ7654321 at the gate.", fallback_queue: "operations", synthetic: true };
+  const mounted = await mountBoard([], { faqCards: [clean, stored] });
+  await mounted.clickMode("faqs");
+  assert.equal(visibleText(mounted.getListHtml()).includes("2 of 2 live · bot sends 1 · 2 topics"), true, "Counts follow the router guard");
+
+  await mounted.openFaq("FAQ-PAY-DAY::en");
+  for (const text of ["Quote code AB1234567 when you ask.", "Call desk line 123456789.", "Use number 123 456 789."]) {
+    for (const status of ["approved", "draft"]) {
+      await mounted.submitFaq({ ...PAY_EN, text, status });
+      const html = mounted.getCaseHtml();
+      const seen = visibleText(html);
+      assert.equal(seen.includes("The bot never sends a text with a code or number shaped like an ID"), true, `${text} / ${status}`);
+      assert.equal(seen.includes("straight away"), false, "No delivery promise for ID-shaped text");
+      assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+      await mounted.confirmFaq();
+      assert.equal(mounted.apiCalls.some((c) => c.method === "PUT"), false, "Blocked before Confirm");
+      mounted.keepEditingFaq();
+    }
+  }
+
+  // Digits that are not ID-shaped still go out straight away
+  await mounted.submitFaq({ ...PAY_EN, text: "Pay day is day 25 of each month." });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Workers who ask about “Pay day” get the new text straight away."), true);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 1);
+
+  // A stored ID-shaped answer is shown as not sent, and can still be retired
+  await mounted.openFaq("FAQ-FIRST-DAY::en");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("The bot does not send this answer: the text contains a code or number shaped like an ID"), true);
+  await mounted.submitFaq({ ...PAY_EN, text: stored.text, status: "retired", policy_owner: "SYNTH-OWNER-PAYROLL" });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Workers do not get this text: it is not Live."), true);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 2);
+});
