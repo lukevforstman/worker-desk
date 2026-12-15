@@ -19,7 +19,7 @@
       searchPlaceholder: "Search worker ref, name, category, notes...", empty: "Nothing waiting here.",
       noCase: "No case open. Pick a case from the list.", claim: "Claim case", release: "Release", wait: "Set waiting",
       resume: "Resume", resolve: "Resolve", reopen: "Reopen", handback: "Handback to auto",
-      replyTab: "Reply on WhatsApp", noteTab: "Internal note (staff only)", sendReply: "Send reply", sending: "Sending...", saveNote: "Save note",
+      replyTab: "Reply on WhatsApp", replyTabTelegram: "Reply on Telegram", noteTab: "Internal note (staff only)", sendReply: "Send reply", sending: "Sending...", saveNote: "Save note",
       claimToReply: "Claim this case to reply. A case has one owner at a time.",
       windowExpired: "24-hour WhatsApp window closed. Free-form reply locked; template-only mode active (unapproved templates blocked). Internal notes still work.",
       history: "History & Audit", outcome: "Outcome", notResolved: "Not resolved yet", back: "Back",
@@ -52,7 +52,7 @@
       searchPlaceholder: "Zoek op medewerker, naam, categorie, notities...", empty: "Niets te doen hier.",
       noCase: "Geen melding open. Kies een melding uit de lijst.", claim: "Oppakken", release: "Vrijgeven", wait: "Op wachten zetten",
       resume: "Hervatten", resolve: "Afronden", reopen: "Heropenen", handback: "Terug naar auto",
-      replyTab: "Antwoord via WhatsApp", noteTab: "Interne notitie (alleen team)", sendReply: "Versturen", sending: "Versturen...", saveNote: "Notitie opslaan",
+      replyTab: "Antwoord via WhatsApp", replyTabTelegram: "Antwoord via Telegram", noteTab: "Interne notitie (alleen team)", sendReply: "Versturen", sending: "Versturen...", saveNote: "Notitie opslaan",
       claimToReply: "Pak deze melding op om te antwoorden. Een melding heeft altijd één eigenaar.",
       windowExpired: "24-uurs WhatsApp-venster gesloten. Vrije tekst geblokkeerd; alleen goedgekeurde templates. Interne notities werken nog wel.",
       history: "Geschiedenis & Audit", outcome: "Uitkomst", notResolved: "Nog niet afgerond", back: "Terug",
@@ -738,6 +738,7 @@
 
     const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
     const channel = channelOf(k);
+    const replyLabel = k.channel === "Telegram" ? L().replyTabTelegram : L().replyTab;
     const winCls = conv.window_status === "closed" ? "p-closed" : conv.window_status === "closing_soon" ? "p-closing_soon" : "p-open";
     const winLabel = channel === "Telegram" ? "No 24h limit" : formatWindowBadge(conv.window_status, conv.window_remaining_minutes);
 
@@ -800,7 +801,7 @@
           <form class="dk-comp" id="dkComp">
             <div class="dk-comp-row">
               <div class="dk-cacts">
-                <button type="button" class="btn ${state.composerMode === "reply" ? "btn-p" : ""}" data-cmode="reply">${esc(L().replyTab)}</button>
+                <button type="button" class="btn ${state.composerMode === "reply" ? "btn-p" : ""}" data-cmode="reply">${esc(replyLabel)}</button>
                 <button type="button" class="btn ${state.composerMode === "note" ? "btn-warn" : ""}" data-cmode="note">${esc(L().noteTab)}</button>
               </div>
               ${state.composerMode === "reply" && !isMine && k.state !== "resolved" ? `<small style="color:var(--urgent)">${esc(L().claimToReply)}</small>` : ""}
@@ -819,7 +820,7 @@
                     <button type="button" class="btn" data-tpl-send="${esc(t.template_id)}" ${t.approved && isMine ? "" : "disabled"} title="${t.approved ? "Send approved template" : "Blocked until approved"}">Send template</button>
                   </div>`).join("")}
               </div>` : `
-              <textarea id="dkDraft" ${state.composerMode === "reply" && !canFreeReply ? "disabled" : ""} placeholder="${esc(state.composerMode === "note" ? L().noteTab : L().replyTab)}">${esc(state.draft)}</textarea>
+              <textarea id="dkDraft" ${state.composerMode === "reply" && !canFreeReply ? "disabled" : ""} placeholder="${esc(state.composerMode === "note" ? L().noteTab : replyLabel)}">${esc(state.draft)}</textarea>
               <div class="dk-comp-row">
                 <span style="font-size:12px;color:var(--muted)">Stage 1 · No AI · Double-send protected</span>
                 <button type="submit" id="dkSendBtn" class="btn ${state.composerMode === "note" ? "btn-warn" : "btn-p"}" ${state.sendingReply || (state.composerMode === "reply" && !canFreeReply) ? "disabled" : ""}>${esc(state.sendingReply ? L().sending : (state.composerMode === "note" ? L().saveNote : L().sendReply))}</button>
