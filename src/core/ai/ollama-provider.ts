@@ -1,5 +1,7 @@
 // Stage 2 local-first model provider (ADR-002, owner decisions 2026-12-15): Luke's local Qwen through Ollama.
 // - Loopback only: any non-loopback OLLAMA_BASE_URL is refused, so this provider can never reach a remote host.
+// - Never follows redirects: a 3xx (307/308 would resend the worker text) fails closed, and nothing is forwarded.
+//   The host is checked again before each call and against the final response URL.
 // - Deterministic request: temperature 0, fixed seed, Qwen3 thinking off, JSON-schema constrained output.
 // - Fails closed: timeout, HTTP error, bad JSON or a wrong shape returns null (the guard layer then makes a case).
 // - Logs only provider, model, outcome and latency. Never the worker text, the prompt or the model reply.
@@ -9,7 +11,7 @@ import { SUPPORTED_WORKER_LANGUAGES, type ModelProposal, type ModelProposalInput
 export interface OllamaLogEntry {
   provider: "ollama";
   model: string;
-  outcome: "ok" | "timeout" | "http_error" | "network_error" | "bad_json" | "bad_shape";
+  outcome: "ok" | "timeout" | "redirect" | "http_error" | "network_error" | "bad_json" | "bad_shape";
   latency_ms: number;
 }
 
@@ -152,10 +154,18 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
       const started = Date.now();
       const done = (outcome: OllamaLogEntry["outcome"]) =>
         log({ provider: "ollama", model: config.model, outcome, latency_ms: Date.now() - started });
+      // Re-check the host on every call, not only at construction.
+      try {
+        assertLoopbackUrl(endpoint);
+      } catch {
+        done("network_error");
+        return null;
+      }
       let res: Response;
       try {
         res = await doFetch(endpoint, {
           method: "POST",
+          redirect: "manual",
           headers: { "content-type": "application/json" },
           signal: AbortSignal.timeout(timeoutMs),
           body: JSON.stringify({
@@ -174,7 +184,20 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
         done(err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError") ? "timeout" : "network_error");
         return null;
       }
+      const finalHost = (() => {
+        try {
+          return res.url ? new URL(res.url).hostname : base.hostname;
+        } catch {
+          return "";
+        }
+      })();
+      if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect" || res.redirected || !LOOPBACK_HOSTS.has(finalHost)) {
+        await res.body?.cancel().catch(() => {});
+        done("redirect");
+        return null;
+      }
       if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
         done("http_error");
         return null;
       }

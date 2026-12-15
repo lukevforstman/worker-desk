@@ -129,3 +129,27 @@ test("Ollama provider: never writes worker text, prompt or reply to the console"
   }
   assert.equal(lines.some((l) => l.includes("payslip") || l.includes("portal")), false);
 });
+
+test("Ollama provider: never follows a redirect — 301/302/303/307/308 make a case and forward nothing", async () => {
+  const { evaluateWithModelGuardrails } = await import("./model-provider.ts");
+  // Server B stands in for any other host: it must never receive a request, so no worker text can leave.
+  let bHits = 0;
+  let bBody = "";
+  await withServer((_req, res, body) => { bHits += 1; bBody += body; reply(res, good); }, async (bUrl) => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      await withServer((_req, res) => { res.writeHead(status, { location: `${bUrl}/api/chat` }); res.end(); }, async (aUrl) => {
+        const logs: OllamaLogEntry[] = [];
+        const provider = createOllamaProvider({ baseUrl: aUrl, model: "qwen3:8b", log: (e) => logs.push(e) });
+        assert.equal(await provider.propose(input), null, `status ${status}`);
+        assert.equal(logs[0]!.outcome, "redirect", `status ${status}`);
+        const decision = await evaluateWithModelGuardrails(
+          { raw_worker_text: WORKER_TEXT, automation: "auto", kill_switch_enabled: true, approved_english_cards: [] },
+          provider,
+        );
+        assert.equal(decision.outcome, "fallback_intake", `status ${status}: a redirect becomes a case`);
+      });
+    }
+  });
+  assert.equal(bHits, 0, "The redirect target received a request");
+  assert.equal(bBody.includes("payslip"), false, "Worker text was forwarded");
+});
