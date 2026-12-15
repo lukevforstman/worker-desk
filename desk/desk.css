@@ -230,15 +230,93 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-pill.p-retired { background: var(--sunk); color: var(--muted); }
 .dk-pill.p-conflict { background: var(--urgent-tint); color: var(--urgent); }
 
-/* FAQ answers */
-.dk-rows { flex: 1; overflow-y: auto; }
-.dk-row {
-  width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line);
-  background: var(--surface); color: var(--ink); padding: 12px 16px; cursor: pointer; font: inherit;
-  display: flex; flex-direction: column; gap: 6px;
+/* Filter chips (board chips on phone, FAQ language chips everywhere) */
+.dk-chip {
+  flex-shrink: 0; min-height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
-.dk-row:hover { background: var(--sunk); }
-.dk-row[aria-current="true"] { background: var(--teal-tint); box-shadow: inset 3px 0 0 var(--primary); }
+.dk-chip b { margin-left: 4px; color: var(--muted); font-weight: 600; }
+.dk-chip:hover { border-color: var(--primary); }
+.dk-chip[aria-pressed="true"] { background: var(--teal-tint); border-color: var(--primary); color: var(--teal-text); }
+.dk-chip[aria-pressed="true"] b { color: var(--teal-text); }
+
+/* FAQ answers: compact topic rows grouped by team, one chip per language */
+.dk-rows { flex: 1; overflow-y: auto; }
+.dk-fsum { margin-top: -4px; }
+.dk-flangbar { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+.dk-fsynth {
+  margin: 12px 12px 0; padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--muted);
+  background: var(--sunk); color: var(--ink); font-size: 13px; line-height: 1.4;
+  display: flex; gap: 10px; align-items: flex-start;
+}
+.dk-fsynth svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--teal-text); margin-top: 1px; }
+.dk-frows { padding: 4px 12px 16px; }
+.dk-fsec-h {
+  position: sticky; top: 0; z-index: 1; background: var(--bg);
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 12px 4px 6px; font-family: inherit; font-size: 13px; font-weight: 700; color: var(--muted);
+}
+.dk-fsec-n { font-weight: 600; }
+.dk-ftopic {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px;
+  transition: border-color 150ms ease;
+}
+.dk-ftopic:hover { border-color: var(--primary); }
+.dk-ftopic[aria-current="true"] { background: var(--teal-tint); border-color: var(--primary); }
+.dk-ftopic-main {
+  width: 100%; text-align: left; border: 0; background: transparent; color: var(--ink); font: inherit; cursor: pointer;
+  padding: 10px 12px 4px; display: flex; flex-direction: column; gap: 2px; border-radius: 10px 10px 0 0;
+}
+.dk-ftopic-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.dk-ftopic-prev { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-ftopic-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px 10px; }
+.dk-flangs { display: flex; flex-wrap: wrap; gap: 4px; }
+.dk-flang {
+  min-width: 34px; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid transparent;
+  font: inherit; font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+}
+.dk-flang b { font-weight: 700; letter-spacing: 0.02em; }
+.dk-flang span { font-weight: 500; }
+.dk-flang.s-approved { background: var(--teal-tint); color: var(--teal-text); }
+.dk-ftopic[aria-current="true"] .dk-flang.s-approved { background: var(--surface); }
+.dk-flang.s-draft { background: var(--surface); color: var(--time); border: 1px dashed var(--time); }
+.dk-flang.s-retired { background: var(--sunk); color: var(--muted); text-decoration: line-through; }
+.dk-flang.s-conflict { background: var(--urgent-tint); color: var(--urgent); border-color: var(--urgent); }
+.dk-flang:hover { border-color: var(--primary); }
+.dk-flang[aria-current="true"] { outline: 2px solid var(--primary); outline-offset: 1px; }
+.dk-flang-lg { height: 32px; min-width: 44px; font-size: 13px; }
+.dk-flangs-ed { margin: 2px 0 6px; }
+.dk-fbot { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+.dk-fbot.is-on { color: var(--teal-text); }
+.dk-fbot.is-off { color: var(--time); }
+.dk-fmissing { padding: 8px 4px 0; }
+.dk-ffields { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.dk-ffields:disabled { opacity: 0.6; }
+.dk-fnochange { color: var(--time); }
+.dk-freview {
+  border: 1px solid var(--primary); border-radius: 10px; background: var(--surface);
+  padding: 14px; display: flex; flex-direction: column; gap: 12px;
+}
+.dk-freview h4 { margin: 0; font-family: "Cabin", system-ui, sans-serif; font-size: 16px; }
+.dk-fdiffs { display: flex; flex-direction: column; gap: 10px; }
+.dk-fdiff { display: grid; grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); gap: 4px 12px; font-size: 14px; }
+.dk-fdiff-k { color: var(--muted); font-size: 13px; }
+.dk-fdiff-v { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.dk-fdiff-v s { color: var(--muted); }
+.dk-fdiff-v b { font-weight: 600; }
+.dk-fdiff-text { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.dk-fdiff-text .dk-fdiff-k { grid-column: 1 / -1; }
+.dk-fdiff-old, .dk-fdiff-new { border-radius: 8px; padding: 8px 10px; }
+.dk-fdiff-old { background: var(--sunk); color: var(--muted); }
+.dk-fdiff-new { background: var(--teal-tint); color: var(--ink); }
+.dk-fdiff-old p, .dk-fdiff-new p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dk-fdiff-tag { font-size: 12px; font-weight: 700; }
+.dk-fdiff-new .dk-fdiff-tag { color: var(--teal-text); }
+.dk-feffects { margin: 0; padding-left: 18px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+.dk-feffects li:first-child { font-weight: 600; }
+.dk-feffects.is-blocked { color: var(--urgent); list-style: none; padding: 10px 12px; border-radius: 8px; background: var(--urgent-tint); }
 .dk-r1 { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; flex-wrap: wrap; }
 .dk-faq-conflict-bar {
   background: var(--urgent-tint); color: var(--urgent); border-bottom: 1px solid var(--urgent);
@@ -444,12 +522,12 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 
   .dk-main, .dk-app[data-mode="faqs"] .dk-main { grid-template-columns: minmax(0, 1fr); }
   .dk-chips { display: flex; gap: 8px; overflow-x: auto; padding: 12px 12px 0; }
-  .dk-chip {
-    flex-shrink: 0; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line);
-    background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
-  }
-  .dk-chip b { margin-left: 4px; color: var(--muted); }
-  .dk-chip[aria-pressed="true"] { background: var(--teal-tint); border-color: var(--primary); color: var(--teal-text); }
+  .dk-chip { min-height: 44px; padding: 0 14px; font-size: 14px; }
+  .dk-flang { height: 44px; min-width: 44px; font-size: 13px; }
+  .dk-flangs { gap: 8px; }
+  .dk-fdiff, .dk-fdiff-text { grid-template-columns: minmax(0, 1fr); }
+  .dk-freview .dk-comp-row .btn { flex: 1; }
+  .dk-fback { display: none; } /* the bottom Board tab does the same on phone */
   .dk-board { grid-template-columns: minmax(0, 1fr); padding: 12px; gap: 16px; }
   .dk-col { background: transparent; border: 0; border-radius: 0; }
   .dk-col-hdr { padding: 4px 4px 8px; }
@@ -482,6 +560,8 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   .dk-phone-tabs button[aria-current="page"] { color: var(--teal-text); }
 }
 @media (pointer: coarse) {
-  .dk-card-claim, .btn-sm { min-height: 44px; }
+  .dk-card-claim, .btn-sm, .dk-chip { min-height: 44px; }
+  .dk-flang { height: 44px; min-width: 44px; }
+  .dk-flangs { gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

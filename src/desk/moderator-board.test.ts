@@ -243,9 +243,25 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-async function mountBoard(specs: CaseSpec[]) {
+interface FaqCardSpec {
+  card_id: string;
+  intent: string;
+  locale: string;
+  status: "approved" | "draft" | "retired";
+  text: string;
+  fallback_queue: string;
+  synthetic: boolean;
+  version?: number;
+}
+
+async function mountBoard(specs: CaseSpec[], opts: { faqCards?: FaqCardSpec[] } = {}) {
   const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
   const mutableSpecs = specs.map((s) => ({ ...s }));
+  const faqCards = (opts.faqCards ?? []).map((c) => ({
+    environment: "local", sup_id: "SUP-01", aliases: [], policy_owner: "SYNTH-OWNER-PAYROLL", approved_by: "SYNTH-OWNER-PAYROLL",
+    source_ref: "synthetic", effective_from: "2026-01-01", review_by: "2099-12-31", is_current: true, updated_by: "seed", conflict: false,
+    conflicting_card_ids: [], history_count: 1, version: 1, ...c,
+  }));
   const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
   // Case-detail responses can be held back to simulate a slow network for one case.
   const heldDetails = new Map<string, Promise<void>>();
@@ -281,6 +297,12 @@ async function mountBoard(specs: CaseSpec[]) {
       }
       elements.delete("#dkSearch");
       elements.delete("#dkBoardWrap");
+      // The FAQ list header lives in #dkList too: rewriting it destroys the FAQ search box, its chips and rows.
+      const prevFaqSearch = elements.get("#dkFaqSearch");
+      if (prevFaqSearch && activeElement === prevFaqSearch) activeElement = null;
+      for (const sel of ["#dkFaqSearch", "#dkFaqRows", "#dkFaqLangs"]) elements.delete(sel);
+      const faqVal = listHtmlVal.match(/id="dkFaqSearch"[^>]*value="([^"]*)"/);
+      if (faqVal) getOrCreate("#dkFaqSearch").value = faqVal[1]!;
       if (listHtmlVal.includes('id="dkSearch"')) {
         const fresh = makeEl("dkSearch", {}, onFocus);
         const valMatch = listHtmlVal.match(/id="dkSearch"[^>]*value="([^"]*)"/);
@@ -360,7 +382,21 @@ async function mountBoard(specs: CaseSpec[]) {
       const target = mutableSpecs.find((s) => s.case_id === id);
       payload = target ? buildCaseData(target).detail : null;
     } else if (url === "/api/faqs") {
-      payload = { cards: [], conflicts: [], servable_count: 0, total_count: 0 };
+      payload = {
+        cards: faqCards,
+        conflicts: [],
+        servable_count: faqCards.filter((c) => c.status === "approved").length,
+        total_count: faqCards.length,
+      };
+    } else if (url.startsWith("/api/faqs/") && url.endsWith("/history")) {
+      const [, , , cardId, locale] = url.split("/");
+      const c = faqCards.find((x) => x.card_id === decodeURIComponent(cardId!) && x.locale === decodeURIComponent(locale!));
+      payload = { history: c ? [{ ...c, is_current: true }] : [] };
+    } else if (url.startsWith("/api/faqs/") && method === "PUT") {
+      const [, , , cardId, locale] = url.split("/");
+      const c = faqCards.find((x) => x.card_id === decodeURIComponent(cardId!) && x.locale === decodeURIComponent(locale!));
+      if (c) Object.assign(c, parsedBody, { version: c.version + 1 });
+      payload = { ok: true };
     }
 
     return {
@@ -411,6 +447,48 @@ async function mountBoard(specs: CaseSpec[]) {
 
   return {
     apiCalls,
+    getHtml: (sel: string) => getOrCreate(sel).innerHTML,
+    getEl: (sel: string) => getOrCreate(sel),
+    typeFaqSearchChar: (ch: string) => {
+      const box = getOrCreate("#dkFaqSearch");
+      if (activeElement !== box) box.focus();
+      box.value = (box.value || "") + ch;
+      box.oninput?.({ target: box });
+    },
+    clickFaqLang: (code: string) => {
+      getOrCreate("#dkFaqLangs").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-faq-lang]" ? { dataset: { faqLang: code } } : null) },
+      });
+    },
+    openFaq: async (key: string) => {
+      getOrCreate("#dkList").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-faq-key]" ? { dataset: { faqKey: key } } : null) },
+      });
+      await flushMicrotasks();
+    },
+    openFaqTopic: async (key: string) => {
+      getOrCreate("#dkList").onclick?.({
+        target: { closest: (sel: string) => (sel === "[data-faq-open]" ? { dataset: { faqOpen: key } } : null) },
+      });
+      await flushMicrotasks();
+    },
+    // Fills the editor fields the way a browser form holds them, then presses the form's submit button.
+    submitFaq: async (vals: Record<string, string>) => {
+      const ids: Record<string, string> = {
+        text: "#dkFaqText", status: "#dkFaqStatus", fallback_queue: "#dkFaqQueue",
+        policy_owner: "#dkFaqOwner", approved_by: "#dkFaqApprover", review_by: "#dkFaqReviewBy",
+      };
+      for (const [k, v] of Object.entries(vals)) getOrCreate(ids[k]!).value = v;
+      await getOrCreate("#dkCase").onsubmit?.({ target: { id: "dkFaqEditForm" }, preventDefault() {} });
+      await flushMicrotasks();
+    },
+    confirmFaq: async () => {
+      getOrCreate("#dkFaqConfirmBtn").onclick?.({});
+      await flushMicrotasks();
+    },
+    keepEditingFaq: () => {
+      getOrCreate("[data-faq-edit]").onclick?.({});
+    },
     confirmPrompts,
     setConfirmAnswer: (v: boolean) => {
       confirmAnswer = v;
@@ -1258,4 +1336,290 @@ test("Probe (h4): IBAN is blocked on every send path (look-alike spaces, Ctrl+En
   await mounted.pressCtrlEnter("See you Monday", { case: caseA, mode: "reply" });
   assert.equal(sends().at(-1)!.url, `/api/cases/${caseA}/replies`);
   assert.equal((sends().at(-1)!.body as { body: string }).body, "See you Monday");
+});
+
+const FAQ_FIXTURE: FaqCardSpec[] = [
+  { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "en", status: "approved", text: "Most agencies pay every week or every four weeks.", fallback_queue: "payroll", synthetic: true },
+  { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "nl", status: "approved", text: "De meeste bureaus betalen elke week of elke vier weken.", fallback_queue: "payroll", synthetic: true },
+  { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "pl", status: "approved", text: "Większość agencji wypłaca co tydzień.", fallback_queue: "payroll", synthetic: true },
+  { card_id: "FAQ-BSN", intent: "bsn_info", locale: "en", status: "approved", text: "Your BSN is your Dutch citizen service number.", fallback_queue: "operations", synthetic: true },
+  { card_id: "FAQ-BSN", intent: "bsn_info", locale: "nl", status: "approved", text: "Je BSN is je burgerservicenummer.", fallback_queue: "operations", synthetic: true },
+  { card_id: "FAQ-BSN", intent: "bsn_info", locale: "lv", status: "draft", text: "BSN ir jūsu Nīderlandes pilsoņa numurs.", fallback_queue: "operations", synthetic: true },
+  { card_id: "FAQ-HOUSING", intent: "housing_checkin_time", locale: "nl", status: "approved", text: "Inchecken in de huisvesting kan vanaf 15:00.", fallback_queue: "operations", synthetic: false },
+];
+
+const PAY_EN = {
+  text: "Most agencies pay every week or every four weeks.", status: "approved", fallback_queue: "payroll",
+  policy_owner: "SYNTH-OWNER-PAYROLL", approved_by: "SYNTH-OWNER-PAYROLL", review_by: "2099-12-31",
+};
+
+const topicRows = (html: string) => (html.match(/class="dk-ftopic"/g) || []).length;
+
+test("Probe (j1): FAQ search keeps focus and every typed letter (no list rebuild while typing)", async () => {
+  const mounted = await mountBoard([], { faqCards: FAQ_FIXTURE });
+  await mounted.clickMode("faqs");
+  const box = mounted.getEl("#dkFaqSearch");
+  for (const ch of "pay") mounted.typeFaqSearchChar(ch);
+  assert.equal(mounted.getActiveElement(), box, "The search box must keep focus while typing");
+  assert.equal(mounted.getEl("#dkFaqSearch").value, "pay", "Every typed letter must stay in the search box");
+  const rows = visibleText(mounted.getHtml("#dkFaqRows"));
+  assert.equal(rows.includes("Pay day"), true);
+  assert.equal(rows.includes("BSN number"), false, "Rows must filter to the search");
+  for (const ch of "zzz") mounted.typeFaqSearchChar(ch);
+  assert.equal(visibleText(mounted.getHtml("#dkFaqRows")).includes("No answers match “payzzz”."), true);
+});
+
+test("Probe (j2): a fresh FAQ screen starts on English with honest counts; topics are grouped by team; one test-data banner", async () => {
+  const mounted = await mountBoard([], { faqCards: FAQ_FIXTURE });
+  await mounted.clickMode("faqs");
+  const list = mounted.getListHtml();
+  const text = visibleText(list);
+
+  // Fresh session: English filter, the language the bot actually sends
+  assert.match(list, /data-faq-lang="en"\s+aria-pressed="true"[^>]*>EN <b>2<\/b>/, "English is the default filter");
+  assert.match(list, /data-faq-lang="all"\s+aria-pressed="false"[^>]*>All <b>7<\/b>/);
+  assert.equal(topicRows(list), 2, "Only topics with an English answer");
+  assert.equal(text.includes("1 topic(s) have no English answer yet."), true);
+  // Honest counts: 6 answers are Live, but the bot only sends the 2 English ones
+  assert.equal(text.includes("6 of 7 live · bot sends 2 · 3 topics"), true, "Summary separates Live from what the bot sends");
+
+  // Grouping by team, plain topic names, every language of a topic shown with its state in words
+  assert.match(list, /<h3 class="dk-fsec-h"><span>Operations<\/span><span class="dk-fsec-n">1<\/span><\/h3>/);
+  assert.match(list, /<h3 class="dk-fsec-h"><span>Payroll<\/span><span class="dk-fsec-n">1<\/span><\/h3>/);
+  assert.equal(text.includes("BSN number") && !text.includes("Bsn info"), true);
+  assert.match(list, /<b>LV<\/b><span>Draft<\/span>/, "Draft state is written on the chip");
+  assert.match(list, /<b>PL<\/b><span>Live<\/span>/, "Live state is written on the chip");
+  const keys = [...list.matchAll(/data-faq-key="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(keys.length, new Set(keys).size, "Each answer has exactly one key (its language chip)");
+
+  // One banner instead of a "Test data" pill on every row
+  assert.equal(text.includes("6 of 7 answers are test answers"), true);
+  assert.equal(text.includes("Test data"), false);
+
+  // Other filters still work
+  mounted.clickFaqLang("lv");
+  const lvRows = mounted.getHtml("#dkFaqRows");
+  assert.equal(topicRows(lvRows), 1, "Only topics with a Latvian answer");
+  assert.equal(visibleText(lvRows).includes("BSN ir jūsu Nīderlandes pilsoņa numurs."), true, "Preview in the chosen language");
+  assert.match(mounted.getHtml("#dkFaqLangs"), /data-faq-lang="lv"\s+aria-pressed="true"/);
+  mounted.clickFaqLang("all");
+  assert.equal(topicRows(mounted.getHtml("#dkFaqRows")), 3);
+});
+
+test("Probe (j3): saving an FAQ answer needs a check step; nothing is sent until the moderator confirms", async () => {
+  const mounted = await mountBoard([], { faqCards: FAQ_FIXTURE });
+  await mounted.clickMode("faqs");
+  await mounted.openFaq("FAQ-PAY-DAY::en");
+  const puts = () => mounted.apiCalls.filter((c) => c.method === "PUT");
+  let html = mounted.getCaseHtml();
+  assert.equal(visibleText(html).includes("Pay day · English"), true);
+  assert.equal(visibleText(html).includes("The bot sends this answer to workers."), true);
+  assert.match(html, /<button type="submit" class="btn btn-p" id="dkFaqSaveBtn">Check change<\/button>/);
+
+  await mounted.submitFaq(PAY_EN);
+  assert.equal(puts().length, 0);
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Nothing has changed yet."), true);
+
+  const newText = "Most agencies pay every week. Your contract shows your pay day.";
+  await mounted.submitFaq({ ...PAY_EN, text: newText });
+  assert.equal(puts().length, 0, "Check step must not save");
+  html = mounted.getCaseHtml();
+  const text = visibleText(html);
+  assert.equal(text.includes("Check your change before saving"), true);
+  assert.equal(text.includes(PAY_EN.text) && text.includes(newText), true);
+  assert.equal(text.includes("Workers who ask about “Pay day” get the new text straight away."), true);
+  assert.match(html, /<fieldset class="dk-ffields" disabled>/);
+  assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1">Save and go live<\/button>/);
+
+  mounted.keepEditingFaq();
+  html = mounted.getCaseHtml();
+  assert.equal(html.includes('id="dkFaqReview"'), false);
+  assert.equal(html.includes(newText), true, "Typed text survives going back");
+
+  await mounted.submitFaq({ ...PAY_EN, text: newText });
+  await mounted.confirmFaq();
+  assert.equal(puts().length, 1);
+  assert.equal(puts()[0]!.url, "/api/faqs/FAQ-PAY-DAY/en");
+  assert.deepEqual(puts()[0]!.body, { ...PAY_EN, text: newText }, "Same PUT body as before: no API change");
+
+  // Retiring a sent answer: the bot stops sending it (no team promise)
+  await mounted.openFaq("FAQ-BSN::en");
+  await mounted.submitFaq({ ...PAY_EN, text: "Your BSN is your Dutch citizen service number.", fallback_queue: "operations", status: "retired" });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("The bot stops sending this answer (it is not Live). Workers who ask about “BSN number” then go to the staff queue."), true);
+
+  // An IBAN in an answer is blocked before the check step
+  await mounted.openFaq("FAQ-PAY-DAY::nl");
+  await mounted.submitFaq({ ...PAY_EN, text: "Betaling naar NL91 ABNA 0417 1643 00", fallback_queue: "payroll" });
+  assert.equal(mounted.getCaseHtml().includes('id="dkFaqReview"'), false);
+  assert.equal(puts().length, 1);
+});
+
+test("Probe (j4): FAQ screen in NL uses Dutch topic, team, language and banner words", async () => {
+  const mounted = await mountBoard([], { faqCards: FAQ_FIXTURE });
+  mounted.setLang("nl");
+  await mounted.clickMode("faqs");
+  mounted.clickFaqLang("all");
+  const list = visibleText(mounted.getListHtml());
+  const rows = visibleText(mounted.getHtml("#dkFaqRows"));
+  for (const nl of ["Betaaldag", "BSN-nummer", "Salarisadministratie", "Operatie", "Concept"]) assert.equal(rows.includes(nl), true, `NL rows show "${nl}"`);
+  assert.equal(list.includes("6 van 7 antwoorden zijn testantwoorden"), true);
+  assert.equal(list.includes("6 van 7 live · bot stuurt 2 · 3 onderwerpen"), true);
+  assert.equal(rows.includes("De meeste bureaus betalen"), true, "With All, the preview follows the desk language");
+  assert.match(mounted.getHtml("#dkFaqRows"), /data-faq-open="FAQ-PAY-DAY::nl"/);
+  await mounted.openFaqTopic("FAQ-PAY-DAY::nl");
+  const ed = visibleText(mounted.getCaseHtml());
+  assert.equal(ed.includes("Betaaldag · Nederlands"), true);
+  assert.equal(ed.includes("De bot stuurt dit antwoord niet: de bot stuurt voorlopig alleen Engelse antwoorden."), true);
+  assert.match(mounted.getCaseHtml(), />Wijziging controleren<\/button>/);
+});
+
+test("Probe (j5): clash alternatives share one topic row; a live save on either is blocked before Confirm", async () => {
+  const clashA = { card_id: "FAQ-HOUSING-A", intent: "housing_checkin_time", locale: "en", status: "approved" as const, text: "Check-in from 14:00.", fallback_queue: "operations", synthetic: true };
+  const clashB = { ...clashA, card_id: "FAQ-HOUSING-B", text: "Check-in from 17:00." };
+  const mounted = await mountBoard([], {
+    faqCards: [
+      { ...clashA, conflict: true, conflicting_card_ids: ["FAQ-HOUSING-B"] } as FaqCardSpec,
+      { ...clashB, conflict: true, conflicting_card_ids: ["FAQ-HOUSING-A"] } as FaqCardSpec,
+    ],
+  });
+  await mounted.clickMode("faqs");
+  const list = mounted.getListHtml();
+  assert.equal(topicRows(list), 1, "Both alternatives sit in one topic row");
+  assert.equal((list.match(/<b>EN<\/b><span>Clash<\/span>/g) || []).length, 2, "Each alternative chip says Clash");
+  assert.match(list, /aria-label="English, Clash · alternative 2"/);
+  assert.equal(visibleText(list).includes("bot sends 0"), true, "A clash means the bot sends neither");
+
+  await mounted.openFaq("FAQ-HOUSING-A::en");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("another live answer covers the same topic and language"), true);
+  const base = { ...PAY_EN, fallback_queue: "operations" };
+  await mounted.submitFaq({ ...base, text: "Check-in from 14:00 on weekdays." });
+  const html = mounted.getCaseHtml();
+  assert.equal(visibleText(html).includes("cannot be saved as Live"), true);
+  assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.some((c) => c.method === "PUT"), false, "No PUT for a blocked live save");
+
+  mounted.keepEditingFaq();
+  await mounted.submitFaq({ ...base, text: "Check-in from 14:00.", status: "retired" });
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 1, "Retiring one alternative is allowed");
+});
+
+test("Probe (j6): the preview tells the truth for answers the bot does not send (Polish, real data)", async () => {
+  const mounted = await mountBoard([], { faqCards: FAQ_FIXTURE });
+  await mounted.clickMode("faqs");
+  await mounted.openFaq("FAQ-PAY-DAY::pl");
+  let text = visibleText(mounted.getCaseHtml());
+  assert.equal(text.includes("The bot does not send this answer: the bot only sends English answers for now."), true);
+  await mounted.submitFaq({ ...PAY_EN, text: "Większość agencji wypłaca co tydzień lub co cztery tygodnie." });
+  text = visibleText(mounted.getCaseHtml());
+  assert.equal(text.includes("Workers do not get this text: the bot only sends English answers for now."), true);
+  assert.equal(text.includes("straight away"), false, "Never promise a Polish text reaches workers");
+  assert.equal(mounted.apiCalls.some((c) => c.method === "PUT"), false);
+
+  // A real (non-test) answer is not sent during the trial either
+  await mounted.openFaq("FAQ-HOUSING::nl");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("The bot does not send this answer"), true);
+});
+
+test("Probe (j7): promoting a draft to Live is checked against other live answers for the same topic and language", async () => {
+  const live = { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "en", status: "approved" as const, text: "Pay every week.", fallback_queue: "payroll", synthetic: true };
+  const draft = { ...live, card_id: "FAQ-PAY-DAY-NEW", status: "draft" as const, text: "Pay every four weeks." };
+  const mounted = await mountBoard([], { faqCards: [live, draft] });
+  await mounted.clickMode("faqs");
+  await mounted.openFaq("FAQ-PAY-DAY-NEW::en");
+  const base = { ...PAY_EN, text: draft.text, status: "draft" };
+  await mounted.submitFaq({ ...base, status: "approved" });
+  const html = mounted.getCaseHtml();
+  assert.equal(visibleText(html).includes("Another live answer already covers “Pay day” in English, so this one cannot be saved as Live."), true);
+  assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.some((c) => c.method === "PUT"), false, "Promotion is blocked before Confirm");
+
+  // Saving the draft text as a draft is still possible and is honest about workers
+  mounted.keepEditingFaq();
+  await mounted.submitFaq({ ...base, text: "Pay every four weeks, on Friday." });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Workers do not get this text: it is not Live."), true);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 1);
+});
+
+test("Probe (j8): an English answer with an ID-shaped code is never promised to workers and is not saved as Live", async () => {
+  // Fictional codes only. The router (containsSensitiveIdentifier in route.ts) never sends text that matches.
+  const clean = { card_id: "FAQ-PAY-DAY", intent: "pay_day", locale: "en", status: "approved" as const, text: PAY_EN.text, fallback_queue: "payroll", synthetic: true };
+  const stored = { card_id: "FAQ-FIRST-DAY", intent: "first_day_checklist", locale: "en", status: "approved" as const, text: "Your gate code is QZ7654321.", fallback_queue: "operations", synthetic: true };
+  const mounted = await mountBoard([], { faqCards: [clean, stored] });
+  await mounted.clickMode("faqs");
+  assert.equal(visibleText(mounted.getListHtml()).includes("2 of 2 live · bot sends 1 · 2 topics"), true, "Counts follow the router guard");
+
+  await mounted.openFaq("FAQ-PAY-DAY::en");
+  // AB1234567: the server would save it, the router never sends it. 9 digits: the server refuses the save itself.
+  const cases: Array<[string, string]> = [
+    ["Your reference is AB1234567.", "The bot never sends a text with a code or number shaped like an ID"],
+    ["Call desk line 123456789.", "The server refuses this save"],
+    ["Use number 123 456 789.", "The server refuses this save"],
+  ];
+  for (const [text, reason] of cases) {
+    for (const status of ["approved", "draft"]) {
+      await mounted.submitFaq({ ...PAY_EN, text, status });
+      const html = mounted.getCaseHtml();
+      const seen = visibleText(html);
+      assert.equal(seen.includes(reason), true, `${text} / ${status}`);
+      assert.equal(seen.includes("straight away"), false, "No delivery promise for ID-shaped text");
+      assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+      await mounted.confirmFaq();
+      assert.equal(mounted.apiCalls.some((c) => c.method === "PUT"), false, "Blocked before Confirm");
+      mounted.keepEditingFaq();
+    }
+  }
+
+  // Digits that are not ID-shaped still go out straight away
+  await mounted.submitFaq({ ...PAY_EN, text: "Pay day is day 25 of each month." });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Workers who ask about “Pay day” get the new text straight away."), true);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 1);
+
+  // A stored ID-shaped answer is shown as not sent, and can still be retired
+  await mounted.openFaq("FAQ-FIRST-DAY::en");
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("The bot does not send this answer: the text contains a code or number shaped like an ID"), true);
+  await mounted.submitFaq({ ...PAY_EN, text: stored.text, status: "retired", policy_owner: "SYNTH-OWNER-PAYROLL" });
+  assert.equal(visibleText(mounted.getCaseHtml()).includes("Workers do not get this text: it is not Live."), true);
+  await mounted.confirmFaq();
+  assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, 2);
+});
+
+test("Probe (j9): a stored answer with a 9-digit number (compact or grouped) explains before Confirm how to retire it", async () => {
+  // Fictional numbers. The server's save check refuses any save while the text has 9 digits, Retired too (400).
+  const base = { intent: "first_day_checklist", locale: "en", status: "approved" as const, fallback_queue: "operations", synthetic: true };
+  const compact = { ...base, card_id: "FAQ-FIRST-DAY", text: "Call the site desk on 123456789 before you start." };
+  const grouped = { ...base, card_id: "FAQ-HOUSE-IN", intent: "housing_checkin_time", text: "Check-in desk: 123 456 789, from 15:00." };
+  const mounted = await mountBoard([], { faqCards: [compact, grouped] });
+  await mounted.clickMode("faqs");
+  const owner = { policy_owner: "SYNTH-OWNER-OPS", approved_by: "SYNTH-OWNER-OPS", review_by: "2099-12-31", fallback_queue: "operations" };
+  let puts = 0;
+  for (const card of [compact, grouped]) {
+    await mounted.openFaq(`${card.card_id}::en`);
+    assert.equal(visibleText(mounted.getCaseHtml()).includes("Every save of this answer is refused while it is there, Retired too. To retire or change it, remove that number from the text in the same save."), true, card.card_id);
+
+    // Retire with the text unchanged: blocked before Confirm with the plain reason, no PUT (the server would answer 400)
+    await mounted.submitFaq({ ...owner, text: card.text, status: "retired" });
+    let html = mounted.getCaseHtml();
+    assert.equal(visibleText(html).includes("Remove that number from the text in this same save, then check again."), true, card.card_id);
+    assert.match(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+    await mounted.confirmFaq();
+    assert.equal(mounted.apiCalls.filter((c) => c.method === "PUT").length, puts, "No PUT while the number is in the text");
+
+    // Same save with the number removed: allowed, and honest about workers
+    mounted.keepEditingFaq();
+    const cleaned = card.text.replace(/ on 123456789| 123 456 789,/, "");
+    await mounted.submitFaq({ ...owner, text: cleaned, status: "retired" });
+    html = mounted.getCaseHtml();
+    assert.equal(visibleText(html).includes("The server refuses this save"), false);
+    assert.doesNotMatch(html, /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+    await mounted.confirmFaq();
+    puts += 1;
+    const put = mounted.apiCalls.filter((c) => c.method === "PUT")[puts - 1] as { body?: { status?: string; text?: string } } | undefined;
+    assert.equal(put?.body?.status, "retired");
+    assert.equal(put?.body?.text, cleaned);
+  }
 });

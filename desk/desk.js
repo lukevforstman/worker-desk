@@ -25,7 +25,7 @@
       faqStatusLabel: "Status", faqFallbackLabel: "If no answer fits, send to",
       faqOwnerLabel: "Owner (needed to make it live)", faqApproverLabel: "Approved by (needed to make it live)",
       faqCheckByLabel: "Check again before", faqSourceLabel: "Source",
-      faqEditTitle: "Edit answer", faqServeNote: "Only live answers without a clash are sent to workers.",
+      faqEditTitle: "Edit answer", faqServeNote: "Right now the bot only sends live English answers, one per topic. Other languages are kept ready but not sent.",
       faqBumpNote: "Saving a live answer makes version {next} and keeps version {cur} under Earlier versions.",
       faqVersions: "{n} version(s)", faqCurrent: "Current", faqVersion: "Version {v}",
       faqTech: "Technical info", faqTechId: "Answer ID", faqTechCode: "Topic code", faqTechEnv: "Environment",
@@ -35,6 +35,42 @@
       faqImportOffline: "Works offline: nothing is fetched from Notion.", faqImportGo: "Check and import as Draft", close: "Close",
       faqSaved: "Saved {id} ({lang}).", faqImported: "Imported {n} answer(s) as Draft.",
       faqSaveFailed: "Could not save the answer.", faqImportFailed: "Import refused.",
+      faqSummary: "{live} of {answers} live · bot sends {sent} · {topics} topics",
+      faqLangGroup: "Show answers in", faqLangAll: "All",
+      faqSynthAll: "Test answers. These are example texts for the trial, not your company's rules. Workers on the test numbers do get them.",
+      faqSynthSome: "{n} of {t} answers are test answers: example texts for the trial, not your company's rules.",
+      faqSynthOne: "Test answer: example text for the trial, not your company's rules.",
+      faqMissingLang: "{n} topic(s) have no {lang} answer yet.",
+      faqNoMatch: "No answers match “{q}”.",
+      faqLangsOf: "Languages for {topic}", faqAlt: "alternative {n}",
+      faqReviewBtn: "Check change", faqReviewTitle: "Check your change before saving",
+      faqConfirmLive: "Save and go live", faqKeepEditing: "Keep editing",
+      faqNoChanges: "Nothing has changed yet. Edit the answer first.",
+      faqNow: "Now", faqAfter: "After saving", faqEmptyValue: "(empty)",
+      faqEffectLive: "Workers who ask about “{topic}” get the new text straight away.",
+      faqEffectGoLive: "The bot starts sending this answer to workers who ask about “{topic}”.",
+      faqEffectOff: "The bot stops sending this answer ({reason}). Workers who ask about “{topic}” then go to the staff queue.",
+      faqEffectNotSent: "Workers do not get this text: {reason}.",
+      faqEffectSameText: "Workers keep getting the same text.",
+      faqEffectClash: "Another live answer already covers “{topic}” in {lang}, so this one cannot be saved as Live. Retire the other answer first, or save this one as Draft or Retired.",
+      faqEffectIdBlock: "The bot never sends a text with a code or number shaped like an ID (such as 2 letters and 7 digits, or 9 digits). Saved like this, workers who ask about “{topic}” would not get this answer. Remove the code or number first. The desk does not save this change.",
+      faqEffectServerBlock: "The server refuses this save: the text still has a number shaped like a BSN or bank account (9 digits, with or without spaces or dashes, or an IBAN shape). This also applies to Retired and Draft. Remove that number from the text in this same save, then check again.",
+      faqServerNumNote: "This text has a number the server will not save (9 digits, with or without spaces or dashes, or a bank-account shape). Every save of this answer is refused while it is there, Retired too. To retire or change it, remove that number from the text in the same save.",
+      faqBotYes: "The bot sends this answer to workers.",
+      faqBotNo: "The bot does not send this answer: {reason}.",
+      faqWhyNot: {
+        lang: "the bot only sends English answers for now", status: "it is not Live",
+        real: "only test answers are sent during this trial", approver: "no approver is filled in",
+        dates: "today is outside its valid dates", clash: "another live answer covers the same topic and language",
+        id: "its answer ID has an unexpected format", long: "the text is empty or longer than 1000 characters",
+        identifier: "the text contains a code or number shaped like an ID (such as 2 letters and 7 digits, or 9 digits), and the bot never sends that",
+      },
+      faqTopics: {
+        bsn_info: "BSN number", first_day_checklist: "First day checklist", housing_checkin_time: "Housing check-in time",
+        loonheffingskorting: "Payroll tax credit (loonheffingskorting)", pay_day: "Pay day", payslip_location: "Where to find the payslip",
+        reserveringen: "Saved-up pay (reserveringen)", vakantiegeld: "Holiday allowance (vakantiegeld)",
+      },
+      langNames: { en: "English", nl: "Dutch", pl: "Polish", ro: "Romanian", lv: "Latvian", lt: "Lithuanian", bg: "Bulgarian", uk: "Ukrainian", de: "German", es: "Spanish", pt: "Portuguese", hu: "Hungarian", sk: "Slovak", cs: "Czech" },
       queues: { intake: "Intake", operations: "Operations", payroll: "Payroll", safety: "Safety", restricted_welfare: "Welfare (restricted)" },
       backToBoard: "Back to board",
       searchPlaceholder: "Search name, message or topic…", empty: "Nothing here.",
@@ -167,7 +203,7 @@
       faqStatusLabel: "Status", faqFallbackLabel: "Geen passend antwoord? Stuur naar",
       faqOwnerLabel: "Eigenaar (nodig om live te zetten)", faqApproverLabel: "Goedgekeurd door (nodig om live te zetten)",
       faqCheckByLabel: "Opnieuw controleren vóór", faqSourceLabel: "Bron",
-      faqEditTitle: "Antwoord wijzigen", faqServeNote: "Alleen live antwoorden zonder botsing worden naar medewerkers gestuurd.",
+      faqEditTitle: "Antwoord wijzigen", faqServeNote: "Op dit moment stuurt de bot alleen live Engelse antwoorden, één per onderwerp. Andere talen staan klaar maar worden niet verstuurd.",
       faqBumpNote: "Opslaan van een live antwoord maakt versie {next} en bewaart versie {cur} bij Eerdere versies.",
       faqVersions: "{n} versie(s)", faqCurrent: "Huidig", faqVersion: "Versie {v}",
       faqTech: "Technische info", faqTechId: "Antwoord-ID", faqTechCode: "Onderwerpcode", faqTechEnv: "Omgeving",
@@ -177,6 +213,42 @@
       faqImportOffline: "Werkt offline: er wordt niets uit Notion opgehaald.", faqImportGo: "Controleren en importeren als Concept", close: "Sluiten",
       faqSaved: "{id} ({lang}) opgeslagen.", faqImported: "{n} antwoord(en) geïmporteerd als Concept.",
       faqSaveFailed: "Antwoord opslaan is niet gelukt.", faqImportFailed: "Import geweigerd.",
+      faqSummary: "{live} van {answers} live · bot stuurt {sent} · {topics} onderwerpen",
+      faqLangGroup: "Toon antwoorden in", faqLangAll: "Alle",
+      faqSynthAll: "Testantwoorden. Dit zijn voorbeeldteksten voor de proef, geen regels van jullie bedrijf. Medewerkers op de testnummers krijgen ze wel.",
+      faqSynthSome: "{n} van {t} antwoorden zijn testantwoorden: voorbeeldteksten voor de proef, geen regels van jullie bedrijf.",
+      faqSynthOne: "Testantwoord: voorbeeldtekst voor de proef, geen regel van jullie bedrijf.",
+      faqMissingLang: "{n} onderwerp(en) hebben nog geen antwoord in het {lang}.",
+      faqNoMatch: "Geen antwoorden gevonden voor “{q}”.",
+      faqLangsOf: "Talen voor {topic}", faqAlt: "alternatief {n}",
+      faqReviewBtn: "Wijziging controleren", faqReviewTitle: "Controleer je wijziging voor het opslaan",
+      faqConfirmLive: "Opslaan en live zetten", faqKeepEditing: "Verder bewerken",
+      faqNoChanges: "Er is nog niets gewijzigd. Pas eerst het antwoord aan.",
+      faqNow: "Nu", faqAfter: "Na opslaan", faqEmptyValue: "(leeg)",
+      faqEffectLive: "Medewerkers die vragen naar “{topic}”, krijgen meteen de nieuwe tekst.",
+      faqEffectGoLive: "De bot gaat dit antwoord sturen naar medewerkers die vragen naar “{topic}”.",
+      faqEffectOff: "De bot stuurt dit antwoord niet meer ({reason}). Medewerkers die vragen naar “{topic}”, gaan dan naar de wachtrij van het team.",
+      faqEffectNotSent: "Medewerkers krijgen deze tekst niet: {reason}.",
+      faqEffectSameText: "Medewerkers krijgen dezelfde tekst als nu.",
+      faqEffectClash: "Er is al een ander live antwoord voor “{topic}” in het {lang}, dus dit antwoord kan niet als Live worden opgeslagen. Neem eerst het andere antwoord uit gebruik, of sla dit op als Concept of Uit gebruik.",
+      faqEffectIdBlock: "De bot stuurt nooit een tekst met een code of nummer in de vorm van een ID (zoals 2 letters en 7 cijfers, of 9 cijfers). Zo opgeslagen krijgen medewerkers die vragen naar “{topic}” dit antwoord niet. Haal de code of het nummer eerst weg. De desk slaat deze wijziging niet op.",
+      faqEffectServerBlock: "De server weigert deze wijziging: de tekst bevat nog een nummer in de vorm van een BSN of bankrekening (9 cijfers, met of zonder spaties of streepjes, of een IBAN-vorm). Dat geldt ook voor Uit gebruik en Concept. Haal dat nummer in dezelfde wijziging uit de tekst en controleer opnieuw.",
+      faqServerNumNote: "Deze tekst bevat een nummer dat de server niet opslaat (9 cijfers, met of zonder spaties of streepjes, of een bankrekeningvorm). Zolang het erin staat, wordt elke wijziging van dit antwoord geweigerd, ook Uit gebruik. Haal het nummer in dezelfde wijziging uit de tekst om het antwoord uit gebruik te nemen of aan te passen.",
+      faqBotYes: "De bot stuurt dit antwoord naar medewerkers.",
+      faqBotNo: "De bot stuurt dit antwoord niet: {reason}.",
+      faqWhyNot: {
+        lang: "de bot stuurt voorlopig alleen Engelse antwoorden", status: "het staat niet op Live",
+        real: "tijdens deze proef worden alleen testantwoorden verstuurd", approver: "er is geen goedkeurder ingevuld",
+        dates: "vandaag valt buiten de geldige datums", clash: "een ander live antwoord gaat over hetzelfde onderwerp en dezelfde taal",
+        id: "het antwoord-ID heeft een onverwachte vorm", long: "de tekst is leeg of langer dan 1000 tekens",
+        identifier: "de tekst bevat een code of nummer in de vorm van een ID (zoals 2 letters en 7 cijfers, of 9 cijfers), en zo'n tekst stuurt de bot nooit",
+      },
+      faqTopics: {
+        bsn_info: "BSN-nummer", first_day_checklist: "Checklist eerste werkdag", housing_checkin_time: "Inchecktijd huisvesting",
+        loonheffingskorting: "Loonheffingskorting", pay_day: "Betaaldag", payslip_location: "Waar staat de loonstrook",
+        reserveringen: "Reserveringen", vakantiegeld: "Vakantiegeld",
+      },
+      langNames: { en: "Engels", nl: "Nederlands", pl: "Pools", ro: "Roemeens", lv: "Lets", lt: "Litouws", bg: "Bulgaars", uk: "Oekraïens", de: "Duits", es: "Spaans", pt: "Portugees", hu: "Hongaars", sk: "Slowaaks", cs: "Tsjechisch" },
       queues: { intake: "Intake", operations: "Operatie", payroll: "Salarisadministratie", safety: "Veiligheid", restricted_welfare: "Welzijn (beperkt)" },
       backToBoard: "Terug naar bord",
       searchPlaceholder: "Zoek op naam, bericht of onderwerp…", empty: "Niets hier.",
@@ -312,6 +384,10 @@
     menuOpen: false,
     faqData: null,
     faqSearch: "",
+    faqLang: "en", // language filter for the FAQ list: "all" or a locale code; a fresh page starts on English, the language the bot sends
+    faqReview: null, // { key, body, before } while the moderator checks a change before saving
+    faqEdit: null, // { key, vals } keeps typed values when going back from the check step
+    faqNoChange: null, // key of the answer where "Check change" found nothing to save
     selectedFaqKey: null,
     faqHistory: [],
     faqError: "",
@@ -594,9 +670,18 @@
     return `${c.card_id}::${c.locale}`;
   }
 
+  // Same rule as the case view: a slower, older answer list or history never replaces a newer pick.
+  let faqSeq = 0;
   async function refreshFaqs(selectKey) {
-    state.faqData = await api("/api/faqs");
-    if (selectKey !== undefined) state.selectedFaqKey = selectKey;
+    const seq = ++faqSeq;
+    if (selectKey !== undefined && selectKey !== state.selectedFaqKey) {
+      state.selectedFaqKey = selectKey;
+      state.faqReview = null;
+      state.faqEdit = null;
+    }
+    const data = await api("/api/faqs");
+    if (seq !== faqSeq) return;
+    state.faqData = data;
     const all = state.faqData?.cards || [];
     if (state.selectedFaqKey && !all.some((c) => faqKeyOf(c) === state.selectedFaqKey)) {
       state.selectedFaqKey = all[0] ? faqKeyOf(all[0]) : null;
@@ -605,12 +690,13 @@
       state.selectedFaqKey = faqKeyOf(firstConflict || all[0]);
     }
     const sel = all.find((c) => faqKeyOf(c) === state.selectedFaqKey) || null;
+    let history = [];
     if (sel) {
       const h = await api(`/api/faqs/${encodeURIComponent(sel.card_id)}/${encodeURIComponent(sel.locale)}/history`);
-      state.faqHistory = h.history || [];
-    } else {
-      state.faqHistory = [];
+      if (seq !== faqSeq) return;
+      history = h.history || [];
     }
+    state.faqHistory = history;
     render();
   }
 
@@ -920,62 +1006,223 @@
     return labelOf(L().faqStatus, status);
   }
 
+  const FAQ_LANG_ORDER = ["en", "nl", "pl", "ro"];
+  const faqLangRank = (code) => {
+    const i = FAQ_LANG_ORDER.indexOf(code);
+    return i === -1 ? FAQ_LANG_ORDER.length : i;
+  };
+  const sortLangs = (codes) => [...codes].sort((x, y) => faqLangRank(x) - faqLangRank(y) || x.localeCompare(y));
+  const langName = (code) => L().langNames?.[code] || String(code || "").toUpperCase();
+  const faqTopicLabel = (intent) =>
+    L().faqTopics?.[intent] || humanize(intent).replace(/\b(bsn|iban|id|faq|kvk)\b/gi, (w) => w.toUpperCase());
+
+  // Mirror of the reply rules in src/core/routing/route.ts with the staging context (every channel routes with
+  // locale "en"): the bot sends a card only if it is the one approved, current, synthetic card for its topic in
+  // English. Returns null when the bot sends it, else the reason code it does not. Keep in step with route.ts.
+  const BOT_LOCALES = ["en"];
+  // Exact copy of containsSensitiveIdentifier in src/core/routing/route.ts: the bot never sends a card whose text
+  // matches. Broader than piiKind (which checks real IBANs and BSNs): any 9 digits, 3-3-3 groups, IBAN shapes and
+  // 2 letters + 7 digits. Keep in step with route.ts.
+  function routerIdShaped(text) {
+    const value = String(text ?? "").normalize("NFKC");
+    return /\b\d{9}\b/u.test(value) ||
+      /\b\d{3}([ .-])\d{3}\1\d{3}\b/u.test(value) ||
+      /\bNL\d{2}\s*[A-Z]{4}(?:\s*\d){10}\b/iu.test(value) ||
+      /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/iu.test(value) ||
+      /\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{3,4}\b/iu.test(value) ||
+      /\b[A-Z]{2}\d{7}\b/iu.test(value);
+  }
+  // Exact copy of the number rules in validateFaqGdpr (src/core/cases/faq-store.ts), with its normalizeForGdpr: the
+  // server refuses EVERY save (also Retired or Draft) while the text matches, because the PUT always carries the text.
+  // Keep in step with faq-store.ts.
+  const ND_RE = /\p{Nd}/gu;
+  const ND_ONE = /^\p{Nd}$/u;
+  function ndToAscii(ch) {
+    let cp = ch.codePointAt(0), n = 0;
+    while (cp > 0 && ND_ONE.test(String.fromCodePoint(cp - 1))) { cp -= 1; n += 1; }
+    return String(n % 10);
+  }
+  function serverRefusesNumber(text) {
+    const normalized = String(text ?? "")
+      .normalize("NFKC")
+      .replace(ND_RE, ndToAscii)
+      .replace(/[\u2010-\u2015\u2212]/g, "-")
+      .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
+      .trim();
+    if (!normalized) return false;
+    const candidates = normalized.includes("_") ? [normalized, normalized.replace(/_/g, " ")] : [normalized];
+    return candidates.some((v) => /(?<!\d)(?:\d[-.\s]?){9}(?!\d)/.test(v) ||
+      /\b[A-Z]{2}\s?\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}\b/i.test(v));
+  }
+  function faqWhyNotSent(card, allCards, today = new Date().toISOString().slice(0, 10)) {
+    if (!BOT_LOCALES.includes(card.locale)) return "lang";
+    if (card.status !== "approved") return "status";
+    if (!card.synthetic) return "real";
+    if (!String(card.approved_by ?? "").trim()) return "approver";
+    const from = String(card.effective_from ?? ""), until = String(card.review_by ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(until) || from > today || until < today) return "dates";
+    if (allCards.some((c) => c !== card && c.card_id !== card.card_id && c.intent === card.intent && c.locale === card.locale && c.status === "approved")) return "clash";
+    if (!/^FAQ-[A-Z0-9-]+$/.test(card.card_id) || !Number.isSafeInteger(card.version) || card.version < 1) return "id";
+    if (!String(card.text ?? "").trim() || Array.from(String(card.text)).length > 1000) return "long";
+    if (routerIdShaped(card.text)) return "identifier";
+    return null;
+  }
+  const faqWhyText = (code) => L().faqWhyNot?.[code] || code;
+
+  // Other approved cards for the same topic and language: the server refuses a second live one.
+  const faqLivePeers = (card, allCards) =>
+    allCards.filter((c) => c.card_id !== card.card_id && c.intent === card.intent && c.locale === card.locale && c.status === "approved");
+
+  // One entry per topic (intent). Alternatives for the same topic and language (a clash) stay in the same row.
+  function faqTopicGroups(cards) {
+    const byIntent = new Map();
+    for (const c of cards) {
+      if (!byIntent.has(c.intent)) byIntent.set(c.intent, { intent: c.intent, cards: [] });
+      byIntent.get(c.intent).cards.push(c);
+    }
+    const topics = [...byIntent.values()];
+    for (const t of topics) {
+      t.cards.sort((x, y) => faqLangRank(x.locale) - faqLangRank(y.locale) || x.locale.localeCompare(y.locale) || x.card_id.localeCompare(y.card_id));
+      const lead = t.cards.find((c) => c.locale === "en") || t.cards[0];
+      t.queue = lead.fallback_queue;
+      t.label = faqTopicLabel(t.intent);
+      t.key = t.intent;
+    }
+    return topics.sort((x, y) => x.label.localeCompare(y.label, state.lang));
+  }
+
+  // The language shown for a topic: the filter if set, else the desk language, else English, else the first one.
+  function faqPreferredCard(topic) {
+    const by = (code) => topic.cards.find((c) => c.locale === code);
+    if (state.faqLang !== "all") return by(state.faqLang) || null;
+    return by(state.lang) || by("en") || topic.cards[0];
+  }
+
+  function faqMatches(topic, q) {
+    if (!q) return true;
+    const cards = state.faqLang === "all" ? topic.cards : topic.cards.filter((c) => c.locale === state.faqLang);
+    const hay = [topic.label, topic.intent, ...topic.cards.map((c) => c.card_id), COPY.en.faqTopics?.[topic.intent], COPY.nl.faqTopics?.[topic.intent]]
+      .concat(cards.flatMap((c) => [c.text, ...(Array.isArray(c.aliases) ? c.aliases : [])]))
+      .join(" ").toLowerCase();
+    return hay.includes(q);
+  }
+
+  // State word shown on the chip itself, so colour is never the only signal.
+  function faqChipState(c) {
+    return c.conflict ? "conflict" : c.status;
+  }
+  function faqLangChip(c, selectedKey, topicLabel, siblings) {
+    const key = faqKeyOf(c);
+    const stateCode = faqChipState(c);
+    const stateWord = c.conflict ? L().faqClash : faqStatusLabel(c.status);
+    const same = siblings.filter((x) => x.locale === c.locale);
+    const alt = same.length > 1 ? ` · ${fmt(L().faqAlt, { n: same.indexOf(c) + 1 })}` : "";
+    return `<button type="button" class="dk-flang s-${esc(stateCode)}" data-faq-key="${esc(key)}"
+      aria-current="${key === selectedKey}" title="${esc(`${topicLabel} · ${langName(c.locale)} · ${stateWord}${alt} · ${clip(c.text, 80)}`)}"
+      aria-label="${esc(`${langName(c.locale)}, ${stateWord}${alt}`)}"><b>${esc(String(c.locale).toUpperCase())}</b><span>${esc(stateWord)}</span></button>`;
+  }
+
+  function faqRowsHtml() {
+    const fd = state.faqData || { cards: [] };
+    const q = state.faqSearch.trim().toLowerCase();
+    const all = faqTopicGroups(fd.cards);
+    const inLang = state.faqLang === "all" ? all : all.filter((t) => t.cards.some((c) => c.locale === state.faqLang));
+    const shown = inLang.filter((t) => faqMatches(t, q));
+    const selectedTopic = (fd.cards.find((c) => faqKeyOf(c) === state.selectedFaqKey) || {}).intent;
+
+    const sections = QUEUE_CODES.concat([...new Set(shown.map((t) => t.queue))].filter((x) => !QUEUE_CODES.includes(x)))
+      .map((queue) => ({ queue, topics: shown.filter((t) => t.queue === queue) }))
+      .filter((sec) => sec.topics.length);
+
+    const rows = sections.map((sec) => `
+      <section class="dk-fsec" aria-label="${esc(labelOf(L().queues, sec.queue))}">
+        <h3 class="dk-fsec-h"><span>${esc(labelOf(L().queues, sec.queue))}</span><span class="dk-fsec-n">${sec.topics.length}</span></h3>
+        ${sec.topics.map((t) => {
+          const pref = faqPreferredCard(t) || t.cards[0];
+          return `
+            <div class="dk-ftopic" role="listitem" aria-current="${t.intent === selectedTopic}">
+              <button type="button" class="dk-ftopic-main" data-faq-open="${esc(faqKeyOf(pref))}">
+                <span class="dk-ftopic-name">${esc(t.label)}</span>
+                <span class="dk-ftopic-prev">${esc(clip(pref.text, 120))}</span>
+              </button>
+              <div class="dk-ftopic-foot">
+                <span class="dk-flangs" role="group" aria-label="${esc(fmt(L().faqLangsOf, { topic: t.label }))}">
+                  ${t.cards.map((c) => faqLangChip(c, state.selectedFaqKey, t.label, t.cards)).join("")}
+                </span>
+              </div>
+            </div>`;
+        }).join("")}
+      </section>`).join("");
+
+    const missing = state.faqLang === "all" || q ? 0 : all.length - inLang.length;
+    const missingNote = missing
+      ? `<p class="dk-note dk-fmissing">${esc(fmt(L().faqMissingLang, { n: missing, lang: langName(state.faqLang) }))}</p>` : "";
+    if (!shown.length) {
+      return `<div class="dk-empty">${esc(q ? fmt(L().faqNoMatch, { q: state.faqSearch.trim() }) : L().empty)}</div>${missingNote}`;
+    }
+    return rows + missingNote;
+  }
+
+  function faqLangChipsHtml() {
+    const cards = (state.faqData || { cards: [] }).cards;
+    const codes = sortLangs(new Set(cards.map((c) => c.locale)));
+    const chip = (code, label, n, title) => `<button type="button" class="dk-chip" data-faq-lang="${esc(code)}"
+      aria-pressed="${state.faqLang === code}" title="${esc(title)}">${esc(label)} <b>${n}</b></button>`;
+    return chip("all", L().faqLangAll, cards.length, L().faqLangAll)
+      + codes.map((code) => chip(code, String(code).toUpperCase(), cards.filter((c) => c.locale === code).length, langName(code))).join("");
+  }
+
+  // Only the rows are redrawn while typing or filtering, so the search box keeps focus and caret.
+  function renderFaqRows() {
+    const box = $("#dkFaqRows");
+    if (box) box.innerHTML = faqRowsHtml();
+  }
+
   function renderFaqListAndEditor() {
     const fd = state.faqData || { cards: [], conflicts: [], servable_count: 0, total_count: 0 };
-    const q = state.faqSearch.trim().toLowerCase();
-    const list = fd.cards.filter((c) => {
-      if (!q) return true;
-      return [c.card_id, c.intent, humanize(c.intent), c.locale, c.status, faqStatusLabel(c.status), c.text, c.policy_owner || "", c.approved_by || "", c.fallback_queue]
-        .join(" ").toLowerCase().includes(q);
-    });
-
+    if (state.faqLang !== "all" && !fd.cards.some((c) => c.locale === state.faqLang)) state.faqLang = "all";
+    const topicCount = new Set(fd.cards.map((c) => c.intent)).size;
+    const sentCount = fd.cards.filter((c) => !faqWhyNotSent(c, fd.cards)).length;
+    const synth = fd.cards.filter((c) => c.synthetic).length;
+    const synthBanner = synth
+      ? `<div class="dk-fsynth" role="note" id="dkFaqSynth">
+          <svg viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="8.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 9v5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="6.2" r="1" fill="currentColor"/></svg>
+          <span>${esc(synth === fd.cards.length ? L().faqSynthAll : fmt(L().faqSynthSome, { n: synth, t: fd.cards.length }))}</span>
+        </div>`
+      : "";
     const conflictBanner = fd.conflicts.length
       ? `<div class="dk-faq-conflict-bar" role="alert" id="dkFaqConflictBanner">
-          ${fd.conflicts.map((cf) => `<span>${esc(fmt(L().faqClashBanner, { topic: humanize(cf.intent), lang: String(cf.locale || "").toUpperCase() }))}</span>`).join("")}
+          ${fd.conflicts.map((cf) => `<span>${esc(fmt(L().faqClashBanner, { topic: faqTopicLabel(cf.intent), lang: langName(cf.locale) }))}</span>`).join("")}
         </div>`
       : "";
 
     $("#dkList").innerHTML =
-      `<div class="dk-lhead">
+      `<div class="dk-lhead dk-fhead">
         <div class="dk-lhead-top">
           <div class="dk-lhead-title">
-            <button type="button" class="btn btn-sm" data-act="back-to-board">← ${esc(L().backToBoard)}</button>
+            <button type="button" class="btn btn-sm dk-fback" data-act="back-to-board">← ${esc(L().backToBoard)}</button>
             <h2>${esc(L().faqTitle)}</h2>
           </div>
-          <div class="dk-lhead-tools">
-            <span class="dk-pill">${esc(fmt(L().faqLive, { n: fd.servable_count, t: fd.total_count }))}</span>
-            <button type="button" class="btn btn-sm" id="dkFaqImportToggle">${esc(L().faqImportBtn)}</button>
-          </div>
+          <button type="button" class="btn btn-sm" id="dkFaqImportToggle">${esc(L().faqImportBtn)}</button>
         </div>
-        <input type="search" id="dkFaqSearch" value="${esc(state.faqSearch)}" placeholder="${esc(L().faqSearchPlaceholder)}" />
+        <p class="dk-note dk-fsum">${esc(fmt(L().faqSummary, { topics: topicCount, answers: fd.total_count, live: fd.servable_count, sent: sentCount }))}</p>
+        <input type="search" id="dkFaqSearch" value="${esc(state.faqSearch)}" placeholder="${esc(L().faqSearchPlaceholder)}" aria-label="${esc(L().faqSearchPlaceholder)}" />
+        <div class="dk-flangbar" id="dkFaqLangs" role="group" aria-label="${esc(L().faqLangGroup)}">${faqLangChipsHtml()}</div>
       </div>
+      ${synthBanner}
       ${conflictBanner}
-      <div class="dk-rows" role="list">
-        ${list.length
-          ? list.map((c) => {
-              const key = faqKeyOf(c);
-              return `
-                <button type="button" role="listitem" class="dk-row" data-faq-key="${esc(key)}" aria-current="${key === state.selectedFaqKey}">
-                  <span class="dk-r1">
-                    <b>${esc(humanize(c.intent))} · ${esc(String(c.locale || "").toUpperCase())}</b>
-                    <span class="dk-pills">
-                      <span class="dk-pill p-${esc(c.status)}">${esc(faqStatusLabel(c.status))}</span>
-                      ${c.conflict ? `<span class="dk-pill p-conflict">${esc(L().faqClash)}</span>` : ""}
-                      ${c.synthetic ? `<span class="dk-pill">${esc(L().faqTest)}</span>` : ""}
-                    </span>
-                  </span>
-                  <span class="dk-prev">${esc(c.text)}</span>
-                  <span class="dk-meta">
-                    <span>${esc(L().faqTeam)}: ${esc(labelOf(L().queues, c.fallback_queue))}</span>
-                    <span>${esc(L().faqOwner)}: ${esc(c.policy_owner || "—")}</span>
-                    <span>${esc(L().faqCheckBy)}: ${esc(c.review_by || "—")}</span>
-                  </span>
-                </button>`;
-            }).join("")
-          : `<div class="dk-empty">${esc(L().empty)}</div>`}
-      </div>`;
+      <div class="dk-rows dk-frows" id="dkFaqRows" role="list" aria-label="${esc(L().faqTitle)}">${faqRowsHtml()}</div>`;
 
-    $("#dkFaqSearch").oninput = (e) => { state.faqSearch = e.target.value; renderFaqListAndEditor(); };
+    $("#dkFaqSearch").oninput = (e) => { state.faqSearch = e.target.value; renderFaqRows(); };
+    $("#dkFaqLangs").onclick = (e) => {
+      const chip = e.target.closest("[data-faq-lang]");
+      if (!chip) return;
+      state.faqLang = chip.dataset.faqLang;
+      const bar = $("#dkFaqLangs");
+      if (bar) bar.innerHTML = faqLangChipsHtml();
+      $(`[data-faq-lang="${state.faqLang}"]`)?.focus?.();
+      renderFaqRows();
+    };
     $("#dkFaqImportToggle").onclick = () => { state.showFaqImport = !state.showFaqImport; state.faqError = ""; renderFaqEditorPane(); };
     renderFaqEditorPane();
   }
@@ -1006,8 +1253,17 @@
       return;
     }
 
-    const topic = humanize(sel.intent);
-    const lang = String(sel.locale || "").toUpperCase();
+    const topic = faqTopicLabel(sel.intent);
+    const lang = langName(sel.locale);
+    const siblings = fd.cards.filter((c) => c.intent === sel.intent)
+      .sort((x, y) => faqLangRank(x.locale) - faqLangRank(y.locale) || x.locale.localeCompare(y.locale) || x.card_id.localeCompare(y.card_id));
+    const whyNot = faqWhyNotSent(sel, fd.cards);
+    const key = faqKeyOf(sel);
+    const v = state.faqEdit && state.faqEdit.key === key ? state.faqEdit.vals : {
+      text: sel.text, status: sel.status, fallback_queue: sel.fallback_queue,
+      policy_owner: sel.policy_owner || "", approved_by: sel.approved_by || "", review_by: sel.review_by || "",
+    };
+    const review = state.faqReview && state.faqReview.key === key ? state.faqReview : null;
     const others = (sel.conflicting_card_ids || []).map((id) => {
       const other = fd.cards.find((c) => c.card_id === id && c.locale === sel.locale);
       return other ? `“${clip(other.text, 60)}”` : id;
@@ -1023,7 +1279,12 @@
             ${sel.conflict ? `<span class="dk-pill p-conflict">${esc(L().faqClash)}</span>` : ""}
           </div>
         </div>
-        <span class="dk-note">${esc(L().faqServeNote)}</span>
+        ${siblings.length > 1 ? `<div class="dk-flangs dk-flangs-ed" role="group" aria-label="${esc(fmt(L().faqLangsOf, { topic }))}">
+          ${siblings.map((c) => faqLangChip(c, key, topic, siblings).replace('class="dk-flang', 'class="dk-flang dk-flang-lg')).join("")}
+        </div>` : ""}
+        <p class="dk-fbot ${whyNot ? "is-off" : "is-on"}" id="dkFaqBot">${esc(whyNot ? fmt(L().faqBotNo, { reason: faqWhyText(whyNot) }) : L().faqBotYes)}</p>
+        ${serverRefusesNumber(sel.text) ? `<p class="dk-fbot is-off" id="dkFaqServerNum" role="note">${esc(L().faqServerNumNote)}</p>` : ""}
+        <span class="dk-note">${esc(L().faqServeNote)}${sel.synthetic ? ` ${esc(L().faqSynthOne)}` : ""}</span>
       </div>
       <div class="dk-faq-wrap">
         ${importCard}
@@ -1032,34 +1293,38 @@
         <section class="dk-card">
           <h3><span>${esc(L().faqEditTitle)}</span><span>${esc(fmt(L().faqVersion, { v: sel.version }))}</span></h3>
           <form id="dkFaqEditForm" class="dk-faq-form dk-form-col">
+            <fieldset class="dk-ffields" ${review ? "disabled" : ""}>
             <label>${esc(L().faqAnswerLabel)}
-              <textarea id="dkFaqText" maxlength="1024" required>${esc(sel.text)}</textarea>
+              <textarea id="dkFaqText" maxlength="1024" required>${esc(v.text)}</textarea>
             </label>
             <div class="dk-form-grid">
               <label>${esc(L().faqStatusLabel)}
                 <select id="dkFaqStatus">
-                  ${["draft", "approved", "retired"].map((s) => `<option value="${s}" ${sel.status === s ? "selected" : ""}>${esc(faqStatusLabel(s))}</option>`).join("")}
+                  ${["draft", "approved", "retired"].map((s) => `<option value="${s}" ${v.status === s ? "selected" : ""}>${esc(faqStatusLabel(s))}</option>`).join("")}
                 </select>
               </label>
               <label>${esc(L().faqFallbackLabel)}
                 <select id="dkFaqQueue">
-                  ${QUEUE_CODES.map((q) => `<option value="${q}" ${sel.fallback_queue === q ? "selected" : ""}>${esc(labelOf(L().queues, q))}</option>`).join("")}
+                  ${QUEUE_CODES.map((q) => `<option value="${q}" ${v.fallback_queue === q ? "selected" : ""}>${esc(labelOf(L().queues, q))}</option>`).join("")}
                 </select>
               </label>
               <label>${esc(L().faqOwnerLabel)}
-                <input id="dkFaqOwner" value="${esc(sel.policy_owner || "")}" placeholder="SYNTH-OWNER-PAYROLL" />
+                <input id="dkFaqOwner" value="${esc(v.policy_owner)}" placeholder="SYNTH-OWNER-PAYROLL" />
               </label>
               <label>${esc(L().faqApproverLabel)}
-                <input id="dkFaqApprover" value="${esc(sel.approved_by || "")}" placeholder="SYNTH-OWNER-PAYROLL" />
+                <input id="dkFaqApprover" value="${esc(v.approved_by)}" placeholder="SYNTH-OWNER-PAYROLL" />
               </label>
               <label>${esc(L().faqCheckByLabel)}
-                <input id="dkFaqReviewBy" type="date" value="${esc(sel.review_by)}" required />
+                <input id="dkFaqReviewBy" type="date" value="${esc(v.review_by)}" required />
               </label>
             </div>
+            </fieldset>
+            ${review ? faqReviewHtml(sel, review) : `
+            ${state.faqNoChange === key ? `<p class="dk-note dk-fnochange" role="status">${esc(L().faqNoChanges)}</p>` : ""}
             <div class="dk-comp-row">
-              <span class="dk-note">${esc(fmt(L().faqBumpNote, { next: sel.version + 1, cur: sel.version }))}</span>
-              <button type="submit" class="btn btn-p" id="dkFaqSaveBtn">${esc(L().faqSaveBtn)}</button>
-            </div>
+              <span class="dk-note">${esc(sel.status === "approved" ? fmt(L().faqBumpNote, { next: sel.version + 1, cur: sel.version }) : "")}</span>
+              <button type="submit" class="btn btn-p" id="dkFaqSaveBtn">${esc(L().faqReviewBtn)}</button>
+            </div>`}
           </form>
         </section>
 
@@ -1090,9 +1355,134 @@
     wireFaqPaneEvents();
   }
 
+  const FAQ_FIELDS = ["text", "status", "fallback_queue", "policy_owner", "approved_by", "review_by"];
+
+  function faqFieldLabel(field) {
+    return {
+      text: L().faqAnswerLabel.split(" (")[0].split(". ")[0],
+      status: L().faqStatusLabel, fallback_queue: L().faqFallbackLabel,
+      policy_owner: L().faqOwner, approved_by: L().faqApprovedBy, review_by: L().faqCheckBy,
+    }[field];
+  }
+
+  function faqFieldValue(field, value) {
+    if (value === null || value === undefined || value === "") return L().faqEmptyValue;
+    if (field === "status") return faqStatusLabel(value);
+    if (field === "fallback_queue") return labelOf(L().queues, value);
+    return String(value);
+  }
+
+  // What changes for workers, in plain words, judged with the same rules the bot uses (faqWhyNotSent).
+  // A new ID-shaped text, or one going Live, is never sent by the bot: the desk refuses it instead of saving an
+  // answer that silently does nothing. Retiring or drafting an old card with its text unchanged stays possible.
+  const faqIdBlocked = (sel, after) => serverRefusesNumber(after.text) ||
+    (routerIdShaped(after.text) && (after.status === "approved" || after.text !== sel.text));
+
+  function faqEffects(sel, after) {
+    const cards = state.faqData?.cards || [];
+    const topic = faqTopicLabel(sel.intent);
+    const lang = langName(sel.locale);
+    if (serverRefusesNumber(after.text)) return [L().faqEffectServerBlock];
+    if (after.status === "approved" && faqLivePeers(sel, cards).length) return [fmt(L().faqEffectClash, { topic, lang })];
+    if (faqIdBlocked(sel, after)) return [fmt(L().faqEffectIdBlock, { topic })];
+    const afterCard = { ...sel, ...after, approved_by: after.approved_by || null, conflict: false };
+    const others = cards.filter((c) => c !== sel);
+    const wasSent = !faqWhyNotSent(sel, cards);
+    const whyAfter = faqWhyNotSent(afterCard, others);
+    const out = [];
+    if (!whyAfter) {
+      if (!wasSent) out.push(fmt(L().faqEffectGoLive, { topic }));
+      else out.push(after.text !== sel.text ? fmt(L().faqEffectLive, { topic }) : L().faqEffectSameText);
+    } else if (wasSent) {
+      out.push(fmt(L().faqEffectOff, { topic, reason: faqWhyText(whyAfter) }));
+    } else {
+      out.push(fmt(L().faqEffectNotSent, { reason: faqWhyText(whyAfter) }));
+    }
+    if (sel.status === "approved") out.push(fmt(L().faqBumpNote, { next: sel.version + 1, cur: sel.version }));
+    return out;
+  }
+
+  function faqReviewHtml(sel, review) {
+    const before = {
+      text: sel.text, status: sel.status, fallback_queue: sel.fallback_queue,
+      policy_owner: sel.policy_owner || "", approved_by: sel.approved_by || "", review_by: sel.review_by || "",
+    };
+    const after = review.vals;
+    const changed = FAQ_FIELDS.filter((f) => String(before[f] ?? "") !== String(after[f] ?? ""));
+    const rows = changed.map((f) => f === "text"
+      ? `<div class="dk-fdiff dk-fdiff-text">
+          <div class="dk-fdiff-k">${esc(faqFieldLabel(f))}</div>
+          <div class="dk-fdiff-old"><span class="dk-fdiff-tag">${esc(L().faqNow)}</span><p>${esc(before.text)}</p></div>
+          <div class="dk-fdiff-new"><span class="dk-fdiff-tag">${esc(L().faqAfter)}</span><p>${esc(after.text)}</p></div>
+        </div>`
+      : `<div class="dk-fdiff">
+          <div class="dk-fdiff-k">${esc(faqFieldLabel(f))}</div>
+          <div class="dk-fdiff-v"><s>${esc(faqFieldValue(f, before[f]))}</s><span aria-hidden="true">→</span><b>${esc(faqFieldValue(f, after[f]))}</b></div>
+        </div>`).join("");
+    const confirmLabel = after.status === "approved" ? L().faqConfirmLive : L().faqSaveBtn;
+    // The server refuses a second live answer for the same topic and language; say so here instead of failing on save.
+    const blocked = (after.status === "approved" && faqLivePeers(sel, state.faqData?.cards || []).length > 0) || faqIdBlocked(sel, after);
+    return `
+      <section class="dk-freview" id="dkFaqReview" role="region" aria-labelledby="dkFaqReviewTitle">
+        <h4 id="dkFaqReviewTitle">${esc(L().faqReviewTitle)}</h4>
+        <div class="dk-fdiffs">${rows}</div>
+        <ul class="dk-feffects${blocked ? " is-blocked" : ""}"${blocked ? ' role="alert"' : ""}>${faqEffects(sel, after).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        <div class="dk-comp-row">
+          <button type="button" class="btn" data-faq-edit="1">${esc(L().faqKeepEditing)}</button>
+          <button type="button" class="btn btn-p" id="dkFaqConfirmBtn" data-faq-confirm="1"${blocked ? " disabled" : ""}>${esc(confirmLabel)}</button>
+        </div>
+      </section>`;
+  }
+
+  function readFaqForm() {
+    return {
+      text: $("#dkFaqText").value,
+      status: $("#dkFaqStatus").value,
+      fallback_queue: $("#dkFaqQueue").value,
+      policy_owner: $("#dkFaqOwner").value.trim(),
+      approved_by: $("#dkFaqApprover").value.trim(),
+      review_by: $("#dkFaqReviewBy").value,
+    };
+  }
+
+  async function confirmFaqSave() {
+    const review = state.faqReview;
+    const sel = state.faqData?.cards?.find((c) => faqKeyOf(c) === state.selectedFaqKey);
+    if (!review || !sel || review.key !== faqKeyOf(sel)) return;
+    if (review.vals.status === "approved" && faqLivePeers(sel, state.faqData.cards).length) return;
+    if (faqIdBlocked(sel, review.vals)) return;
+    if (!piiAllowed(review.vals.text)) return;
+    const btn = $("#dkFaqConfirmBtn");
+    if (btn) btn.disabled = true;
+    state.faqError = "";
+    try {
+      // Same request body as before this change: the check step is client-side only.
+      await api(`/api/faqs/${encodeURIComponent(sel.card_id)}/${encodeURIComponent(sel.locale)}`, "PUT", {
+        text: review.vals.text,
+        status: review.vals.status,
+        policy_owner: review.vals.policy_owner || null,
+        approved_by: review.vals.approved_by || null,
+        review_by: review.vals.review_by,
+        fallback_queue: review.vals.fallback_queue,
+      });
+      state.faqReview = null;
+      state.faqEdit = null;
+      showBanner(fmt(L().faqSaved, { id: faqTopicLabel(sel.intent), lang: langName(sel.locale) }));
+      await refreshFaqs(state.selectedFaqKey);
+    } catch (err) {
+      state.faqReview = null;
+      state.faqError = err.message || L().faqSaveFailed;
+      renderFaqEditorPane();
+    }
+  }
+
   function wireFaqPaneEvents() {
     const closeBtn = $("#dkFaqImportClose");
     if (closeBtn) closeBtn.onclick = () => { state.showFaqImport = false; renderFaqEditorPane(); };
+    const confirmBtn = $("#dkFaqConfirmBtn");
+    if (confirmBtn) confirmBtn.onclick = () => { void confirmFaqSave(); };
+    const editBtn = $('[data-faq-edit]');
+    if (editBtn) editBtn.onclick = () => { state.faqReview = null; renderFaqEditorPane(); $("#dkFaqText")?.focus?.(); };
     const fileInput = $("#dkFaqFile");
     if (fileInput) {
       fileInput.onchange = async () => {
@@ -1617,11 +2007,13 @@
       })();
       return;
     }
-    const faqRow = e.target.closest("[data-faq-key]");
+    // A topic row opens its preferred language (data-faq-open); a language chip opens that language (data-faq-key).
+    const faqRow = e.target.closest("[data-faq-key]") || e.target.closest("[data-faq-open]");
     if (faqRow) {
       state.faqError = "";
+      state.faqNoChange = null;
       $("#dkApp").classList.add("open-case");
-      void refreshFaqs(faqRow.dataset.faqKey);
+      void refreshFaqs(faqRow.dataset.faqKey || faqRow.dataset.faqOpen);
       return;
     }
     const row = e.target.closest("[data-id]");
@@ -1655,6 +2047,15 @@
   };
 
   $("#dkCase").onclick = (e) => {
+    if (state.mode === "faqs") {
+      const langChip = e.target.closest("[data-faq-key]");
+      if (langChip) {
+        state.faqError = "";
+        state.faqNoChange = null;
+        void refreshFaqs(langChip.dataset.faqKey);
+        return;
+      }
+    }
     const detail = currentDetail();
     const tagBtn = e.target.closest("[data-toggle-tag]");
     if (tagBtn && detail) {
@@ -1754,26 +2155,25 @@
 
   $("#dkCase").onsubmit = async (e) => {
     if (e.target.id === "dkFaqEditForm") {
+      // Step 1 of 2: show what changes and what workers will get. Nothing is saved until the moderator confirms.
       e.preventDefault();
       const sel = state.faqData?.cards?.find((c) => faqKeyOf(c) === state.selectedFaqKey);
-      if (!sel) return;
+      if (!sel || state.faqReview) return;
       state.faqError = "";
-      if (!piiAllowed($("#dkFaqText").value)) return;
-      try {
-        await api(`/api/faqs/${encodeURIComponent(sel.card_id)}/${encodeURIComponent(sel.locale)}`, "PUT", {
-          text: $("#dkFaqText").value,
-          status: $("#dkFaqStatus").value,
-          policy_owner: $("#dkFaqOwner").value.trim() || null,
-          approved_by: $("#dkFaqApprover").value.trim() || null,
-          review_by: $("#dkFaqReviewBy").value,
-          fallback_queue: $("#dkFaqQueue").value,
-        });
-        showBanner(fmt(L().faqSaved, { id: humanize(sel.intent), lang: String(sel.locale).toUpperCase() }));
-        await refreshFaqs(state.selectedFaqKey);
-      } catch (err) {
-        state.faqError = err.message || L().faqSaveFailed;
-        renderFaqEditorPane();
-      }
+      const key = faqKeyOf(sel);
+      const vals = readFaqForm();
+      state.faqEdit = { key, vals };
+      // A stored text left unchanged is explained in the check step (how to retire it); new text gets the usual check.
+      if (vals.text !== sel.text && !piiAllowed(vals.text)) return;
+      const before = {
+        text: sel.text, status: sel.status, fallback_queue: sel.fallback_queue,
+        policy_owner: sel.policy_owner || "", approved_by: sel.approved_by || "", review_by: sel.review_by || "",
+      };
+      const changed = FAQ_FIELDS.some((f) => String(before[f] ?? "") !== String(vals[f] ?? ""));
+      state.faqNoChange = changed ? null : key;
+      state.faqReview = changed ? { key, vals } : null;
+      renderFaqEditorPane();
+      if (changed) $("#dkFaqConfirmBtn")?.focus?.();
       return;
     }
     if (e.target.id === "dkFaqImportForm") {
