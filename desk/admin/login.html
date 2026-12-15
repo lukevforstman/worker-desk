@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin Sign In · Worker Desk</title>
+  <style>
+    :root { --bg:#f4f7f7; --surface:#fff; --line:#dde5e7; --ink:#14191c; --muted:#55626a; --primary:#007f8b; --primary-h:#006a74; --err:#b42318; --err-bg:#fdecea; }
+    * { box-sizing:border-box; }
+    html,body { height:100%; margin:0; background:var(--bg); color:var(--ink); font-family:"Roboto",system-ui,-apple-system,"Segoe UI",sans-serif; font-size:14px; }
+    main { min-height:100%; display:grid; place-items:center; padding:24px; }
+    form { width:100%; max-width:380px; background:var(--surface); border:1px solid var(--line); border-radius:16px 0 16px 0; padding:28px; display:flex; flex-direction:column; gap:14px; }
+    .mark { width:36px; height:36px; border-radius:12px 0 12px 0; background:var(--primary); color:#fff; font-weight:700; display:grid; place-items:center; }
+    h1 { margin:0; font-size:20px; }
+    p { margin:0; color:var(--muted); font-size:13px; }
+    label { display:flex; flex-direction:column; gap:4px; font-weight:500; font-size:13px; }
+    input { height:40px; padding:0 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font-size:15px; }
+    button { height:40px; border:0; border-radius:12px 0 12px 0; background:var(--primary); color:#fff; font-weight:600; font-size:14px; cursor:pointer; }
+    button:hover { background:var(--primary-h); }
+    .err { padding:8px 10px; border-radius:8px; background:var(--err-bg); color:var(--err); font-size:13px; }
+    .lang { display:flex; justify-content:space-between; align-items:center; }
+    .lang-btns { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+    .lang-btns button { height:28px; padding:0 9px; border-radius:0; background:var(--bg); color:var(--muted); font-size:12px; }
+    .lang-btns button[aria-pressed="true"] { background:var(--primary); color:#fff; }
+    a { color:var(--primary); text-decoration:none; font-size:13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <form id="admLoginForm" autocomplete="off">
+      <div class="lang">
+        <div class="mark">fj</div>
+        <div class="lang-btns" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" data-lang="nl" aria-pressed="false">NL</button>
+        </div>
+      </div>
+      <h1 id="admTitle">Admin sign in</h1>
+      <p id="admSub">Read-only system health. Admin account required.</p>
+      <label><span id="admUserLbl">Username</span><input type="text" id="admUser" required /></label>
+      <label><span id="admPassLbl">Password</span><input type="password" id="admPass" required /></label>
+      <p class="err" id="admErr" role="alert" hidden></p>
+      <button type="submit" id="admBtn">Sign in</button>
+      <a href="/" id="admBack">← Back to Worker Desk</a>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const T = {
+        en: {
+          title: "Admin sign in", sub: "Read-only system health. Admin account required.",
+          user: "Username", pass: "Password", btn: "Sign in", back: "← Back to Worker Desk",
+          badCreds: "Invalid credentials.", notAdmin: "Access denied. Admin account required.",
+        },
+        nl: {
+          title: "Beheerder inloggen", sub: "Alleen-lezen systeemstatus. Beheerdersaccount vereist.",
+          user: "Gebruikersnaam", pass: "Wachtwoord", btn: "Inloggen", back: "← Terug naar Worker Desk",
+          badCreds: "Ongeldige inloggegevens.", notAdmin: "Geen toegang. Beheerdersaccount vereist.",
+        },
+      };
+      let lang = "en";
+      const apply = () => {
+        const c = T[lang];
+        document.documentElement.lang = lang;
+        document.getElementById("admTitle").textContent = c.title;
+        document.getElementById("admSub").textContent = c.sub;
+        document.getElementById("admUserLbl").textContent = c.user;
+        document.getElementById("admPassLbl").textContent = c.pass;
+        document.getElementById("admBtn").textContent = c.btn;
+        document.getElementById("admBack").textContent = c.back;
+        document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+      };
+      document.querySelectorAll("[data-lang]").forEach((b) => { b.onclick = () => { lang = b.dataset.lang; apply(); }; });
+      document.getElementById("admLoginForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const errEl = document.getElementById("admErr");
+        errEl.hidden = true;
+        try {
+          const res = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              username: document.getElementById("admUser").value,
+              password: document.getElementById("admPass").value,
+            }),
+          });
+          const json = await res.json();
+          if (!res.ok) {
+            errEl.textContent = T[lang].badCreds;
+            errEl.hidden = false;
+            return;
+          }
+          if (!json.staff || json.staff.role !== "admin") {
+            errEl.textContent = T[lang].notAdmin;
+            errEl.hidden = false;
+            return;
+          }
+          window.location.reload();
+        } catch {
+          errEl.textContent = T[lang].badCreds;
+          errEl.hidden = false;
+        }
+      };
+    })();
+  </script>
+</body>
+</html>

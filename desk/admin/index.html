@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>System Health · Worker Desk Admin</title>
+  <link rel="stylesheet" href="/admin/admin.css" />
+</head>
+<body>
+  <div class="adm-shell">
+    <header class="adm-top">
+      <div class="adm-top-l">
+        <div class="adm-mark">fj</div>
+        <div>
+          <h1 id="admHeading">System Health</h1>
+          <p class="adm-sub" id="admSubtitle">Read-only overview of what the app can inspect</p>
+        </div>
+        <span class="adm-badge adm-badge-ro" id="admRoBadge">Read-only</span>
+      </div>
+      <div class="adm-top-r">
+        <span class="adm-checked" id="admChecked">—</span>
+        <button type="button" class="adm-btn" id="admRefreshBtn">Refresh</button>
+        <div class="adm-seg" role="group" aria-label="Language">
+          <button type="button" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" data-lang="nl" aria-pressed="false">NL</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="adm-banner" id="admErrBanner" role="alert" hidden></div>
+
+    <main class="adm-grid" id="admGrid" aria-live="polite"></main>
+
+    <footer class="adm-foot" id="admFooter"></footer>
+  </div>
+
+  <script src="/admin/admin.js"></script>
+</body>
+</html>

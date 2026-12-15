@@ -1,0 +1,388 @@
+// Admin Dashboard Step 3 — Strictly Read-Only System Health UI.
+// Issues strictly HTTP GET /api/admin/health (read-only, zero mutations).
+// Plain EN/NL copy matching the Worker Desk COPY style; zero raw IDs or secrets on screen.
+(() => {
+  const COPY = {
+    en: {
+      heading: "System Health",
+      subtitle: "Read-only overview of what this server can inspect directly",
+      readOnly: "Read-only",
+      refresh: "Refresh",
+      loading: "Loading health status…",
+      checkedPrefix: "Checked",
+      loadError: "Could not load health status. Refresh to try again.",
+      statusOk: "Healthy",
+      statusWarn: "Attention",
+      statusErr: "Issue",
+      statusOff: "Off",
+      statusDisabled: "Disabled",
+      statusInactive: "Inactive",
+      statusOn: "On",
+      statusPaused: "Paused",
+      statusUnavailable: "Unavailable",
+      yes: "Yes",
+      no: "No",
+      none: "None",
+      notRecorded: "Not recorded locally",
+      notConfigured: "Not configured",
+      cardDeploy: "Deploy & Runtime",
+      deployedSha: "Deployed build",
+      environment: "Environment",
+      runtime: "Node runtime",
+      uptime: "Uptime",
+      cardServices: "Local Services",
+      deskApp: "Desk web app",
+      postgres: "PostgreSQL database",
+      telegramLocal: "Telegram webhook listener",
+      wahaLocal: "WAHA bridge listener",
+      cardWebhook: "Telegram Webhook",
+      webhookUrl: "Webhook target",
+      pendingUpdates: "Pending updates",
+      lastError: "Last error",
+      lastErrorAt: "Last error time",
+      cardTransports: "Transports",
+      whatsappTransport: "WhatsApp transport",
+      telegramChannel: "Telegram channel",
+      botHandle: "Bot handle",
+      metaConfig: "Meta Cloud config",
+      cardMigrations: "Database Migrations",
+      migApplied: "Applied",
+      migPending: "Pending",
+      cardBot: "Automatic Replies (Bot)",
+      botState: "Bot status",
+      lastUpdated: "Last updated",
+      cardFaq: "FAQ Sync State",
+      faqTable: "FAQ store",
+      faqCurrentEnv: "Cards in this environment",
+      faqServable: "Live servable",
+      faqDraft: "Draft",
+      faqRetired: "Retired",
+      faqConflicts: "Conflicts",
+      faqByEnv: "Cards by environment",
+      cardErrors: "Recent Delivery Errors",
+      failedOutbox: "Failed replies",
+      unknownOutbox: "Unconfirmed replies",
+      lastFailedAt: "Latest delivery issue",
+      telegramErr: "Telegram API error",
+      cardRefs: "Logs, Tests & Merge State",
+      repoLink: "Repository & commits (GitHub)",
+      actionsLink: "Test runs & CI evidence (GitHub Actions)",
+      pullsLink: "Pull requests & merge state (GitHub)",
+      logsLink: "External logs dashboard",
+      logsNote: "Container logs, sibling Docker containers, and remote main SHA are checked on the host and not queried from inside this container.",
+      footerNote: "Read-only admin view · No settings can be changed from this page.",
+    },
+    nl: {
+      heading: "Systeemstatus",
+      subtitle: "Alleen-lezen overzicht van wat deze server direct kan controleren",
+      readOnly: "Alleen-lezen",
+      refresh: "Vernieuwen",
+      loading: "Systeemstatus laden…",
+      checkedPrefix: "Gecontroleerd",
+      loadError: "Kon de systeemstatus niet laden. Vernieuw om opnieuw te proberen.",
+      statusOk: "Gezond",
+      statusWarn: "Let op",
+      statusErr: "Storing",
+      statusOff: "Uit",
+      statusDisabled: "Uitgeschakeld",
+      statusInactive: "Inactief",
+      statusOn: "Aan",
+      statusPaused: "Gepauzeerd",
+      statusUnavailable: "Niet beschikbaar",
+      yes: "Ja",
+      no: "Nee",
+      none: "Geen",
+      notRecorded: "Niet lokaal vastgelegd",
+      notConfigured: "Niet ingesteld",
+      cardDeploy: "Uitrol & Runtime",
+      deployedSha: "Uitgerolde versie",
+      environment: "Omgeving",
+      runtime: "Node-versie",
+      uptime: "Looptijd",
+      cardServices: "Lokale Services",
+      deskApp: "Desk webapp",
+      postgres: "PostgreSQL database",
+      telegramLocal: "Telegram webhook-service",
+      wahaLocal: "WAHA bridge-service",
+      cardWebhook: "Telegram Webhook",
+      webhookUrl: "Webhook-doel",
+      pendingUpdates: "Wachtende updates",
+      lastError: "Laatste fout",
+      lastErrorAt: "Tijdstip laatste fout",
+      cardTransports: "Kanalen",
+      whatsappTransport: "WhatsApp-koppeling",
+      telegramChannel: "Telegram-kanaal",
+      botHandle: "Bot-naam",
+      metaConfig: "Meta Cloud-instellingen",
+      cardMigrations: "Databasemigraties",
+      migApplied: "Toegepast",
+      migPending: "Openstaand",
+      cardBot: "Automatische Antwoorden (Bot)",
+      botState: "Bot-status",
+      lastUpdated: "Laatst bijgewerkt",
+      cardFaq: "FAQ-synchronisatie",
+      faqTable: "FAQ-opslag",
+      faqCurrentEnv: "Kaarten in deze omgeving",
+      faqServable: "Live actief",
+      faqDraft: "Concept",
+      faqRetired: "Uit gebruik",
+      faqConflicts: "Conflicten",
+      faqByEnv: "Kaarten per omgeving",
+      cardErrors: "Recente Bezorgfouten",
+      failedOutbox: "Mislukte antwoorden",
+      unknownOutbox: "Onbevestigde antwoorden",
+      lastFailedAt: "Laatste bezorgprobleem",
+      telegramErr: "Telegram API-fout",
+      cardRefs: "Logs, Tests & Mergestatus",
+      repoLink: "Repository & commits (GitHub)",
+      actionsLink: "Testruns & CI-bewijs (GitHub Actions)",
+      pullsLink: "Pull requests & mergestatus (GitHub)",
+      logsLink: "Extern log-overzicht",
+      logsNote: "Containerlogs, overige Docker-containers en de externe main-versie worden op de host gecontroleerd en niet vanuit deze container opgehaald.",
+      footerNote: "Alleen-lezen beheeroverzicht · Op deze pagina kan niets worden gewijzigd.",
+    },
+  };
+
+  let lang = "en";
+  let lastData = null;
+
+  const $ = (s) => document.querySelector(s);
+  const L = () => COPY[lang] || COPY.en;
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function badge(kind, text) {
+    return `<span class="adm-badge adm-badge-${kind}">${esc(text)}</span>`;
+  }
+
+  function formatUptime(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m ${s % 60}s`;
+  }
+
+  function formatTime(iso) {
+    if (!iso) return L().none;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return L().none;
+    return d.toLocaleString();
+  }
+
+  function serviceBadge(status, extra) {
+    const t = L();
+    if (status === "ok") return badge("ok", extra ? `${t.statusOk} (${extra})` : t.statusOk);
+    if (status === "disabled") return badge("muted", t.statusDisabled);
+    if (status === "inactive") return badge("muted", t.statusInactive);
+    return badge("err", extra ? `${t.statusErr} (${extra})` : t.statusErr);
+  }
+
+  function renderStaticChrome() {
+    const t = L();
+    document.documentElement.lang = lang;
+    $("#admHeading").textContent = t.heading;
+    $("#admSubtitle").textContent = t.subtitle;
+    $("#admRoBadge").textContent = t.readOnly;
+    $("#admRefreshBtn").textContent = t.refresh;
+    $("#admFooter").textContent = t.footerNote;
+    document.querySelectorAll("[data-lang]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
+    });
+  }
+
+  function renderCards(data) {
+    const t = L();
+    $("#admChecked").textContent = `${t.checkedPrefix}: ${formatTime(data.checked_at)}`;
+
+    const svcs = data.services;
+    const allServicesOk =
+      svcs.desk.status === "ok" &&
+      svcs.postgres.status === "ok" &&
+      svcs.telegram_webhook.status !== "error" &&
+      svcs.waha_bridge.status !== "error";
+
+    const wh = data.telegram_webhook_info;
+    const whBadge =
+      wh.status === "disabled"
+        ? badge("muted", t.statusDisabled)
+        : wh.status === "unconfigured"
+          ? badge("warn", t.notConfigured)
+          : wh.status === "ok" && wh.url_configured && !wh.has_last_error
+            ? badge("ok", t.statusOk)
+            : badge("err", t.statusErr);
+
+    const mig = data.migrations;
+    const migBadge = mig.pending_count === 0 && mig.applied_count > 0 ? badge("ok", t.statusOk) : badge("warn", `${mig.pending_count} ${t.migPending}`);
+
+    const bot = data.bot;
+    const botBadge =
+      bot.status === "on"
+        ? badge("ok", t.statusOn)
+        : bot.status === "paused"
+          ? badge("warn", t.statusPaused)
+          : badge("err", t.statusUnavailable);
+
+    const faq = data.faq_sync;
+    const faqBadge = !faq.table_present
+      ? badge("err", t.statusUnavailable)
+      : faq.conflicts_count > 0
+        ? badge("warn", `${faq.conflicts_count} ${t.faqConflicts}`)
+        : badge("ok", `${faq.servable_cards}/${faq.total_cards}`);
+
+    const errs = data.recent_errors;
+    const errTotal = errs.failed_outbox_count + errs.unknown_outbox_count + (errs.telegram_last_error ? 1 : 0);
+    const errBadge = errTotal === 0 ? badge("ok", t.none) : badge("warn", String(errTotal));
+
+    const refs = data.references;
+
+    $("#admGrid").innerHTML = `
+      <section class="adm-card" data-card="deploy">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardDeploy)}</h2>
+          ${badge("ok", data.deploy.environment)}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.deployedSha)}</dt><dd title="${esc(data.deploy.deployed_sha || "")}">${esc(data.deploy.deployed_sha_short || t.notRecorded)}</dd>
+          <dt>${esc(t.environment)}</dt><dd>${esc(data.deploy.environment)}</dd>
+          <dt>${esc(t.runtime)}</dt><dd>${esc(data.deploy.node_version)}</dd>
+          <dt>${esc(t.uptime)}</dt><dd>${esc(formatUptime(data.deploy.uptime_seconds))}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="services">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardServices)}</h2>
+          ${allServicesOk ? badge("ok", t.statusOk) : badge("err", t.statusErr)}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.deskApp)}</dt><dd>${serviceBadge(svcs.desk.status, `:${svcs.desk.port}`)}</dd>
+          <dt>${esc(t.postgres)}</dt><dd>${serviceBadge(svcs.postgres.status, svcs.postgres.latency_ms != null ? `${svcs.postgres.latency_ms} ms` : "")}</dd>
+          <dt>${esc(t.telegramLocal)}</dt><dd>${serviceBadge(svcs.telegram_webhook.status, svcs.telegram_webhook.http_status ? `HTTP ${svcs.telegram_webhook.http_status}` : "")}</dd>
+          <dt>${esc(t.wahaLocal)}</dt><dd>${serviceBadge(svcs.waha_bridge.status, svcs.waha_bridge.http_status ? `HTTP ${svcs.waha_bridge.http_status}` : "")}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="webhook">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardWebhook)}</h2>
+          ${whBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.webhookUrl)}</dt><dd>${esc(wh.url_configured ? `${wh.url_host}${wh.url_path || ""}` : t.notConfigured)}</dd>
+          <dt>${esc(t.pendingUpdates)}</dt><dd>${esc(wh.pending_update_count ?? "—")}</dd>
+          <dt>${esc(t.lastError)}</dt><dd>${esc(wh.last_error_message || t.none)}</dd>
+          <dt>${esc(t.lastErrorAt)}</dt><dd>${esc(wh.last_error_date ? formatTime(wh.last_error_date) : t.none)}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="transports">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardTransports)}</h2>
+          ${badge("muted", data.transports.whatsapp_transport.toUpperCase())}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.whatsappTransport)}</dt><dd>${esc(data.transports.whatsapp_transport.toUpperCase())}</dd>
+          <dt>${esc(t.telegramChannel)}</dt><dd>${data.transports.telegram_enabled ? badge("ok", t.statusOn) : badge("muted", t.statusOff)}</dd>
+          <dt>${esc(t.botHandle)}</dt><dd>${esc(data.transports.telegram_bot_username || t.notConfigured)}</dd>
+          <dt>${esc(t.metaConfig)}</dt><dd>${data.transports.meta_configured ? badge("ok", t.yes) : badge("muted", t.notConfigured)}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="migrations">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardMigrations)}</h2>
+          ${migBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.migApplied)}</dt><dd>${mig.applied_count} / ${mig.total}</dd>
+          <dt>${esc(t.migPending)}</dt><dd>${mig.pending_count}</dd>
+        </dl>
+        <ul class="adm-list">
+          ${mig.applied.map((m) => `<li class="adm-chip">${esc(m.slice(0, 4))}</li>`).join("")}
+        </ul>
+      </section>
+
+      <section class="adm-card" data-card="bot">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardBot)}</h2>
+          ${botBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.botState)}</dt><dd>${esc(bot.status === "on" ? t.statusOn : bot.status === "paused" ? t.statusPaused : t.statusUnavailable)}</dd>
+          <dt>${esc(t.lastUpdated)}</dt><dd>${esc(formatTime(bot.updated_at))}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="faq">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardFaq)}</h2>
+          ${faqBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.faqTable)}</dt><dd>${faq.table_present ? t.statusOk : t.statusUnavailable}</dd>
+          <dt>${esc(t.faqCurrentEnv)}</dt><dd>${faq.total_cards}</dd>
+          <dt>${esc(t.faqServable)}</dt><dd>${faq.servable_cards}</dd>
+          <dt>${esc(t.faqDraft)}</dt><dd>${faq.draft_cards}</dd>
+          <dt>${esc(t.faqRetired)}</dt><dd>${faq.retired_cards}</dd>
+          <dt>${esc(t.faqConflicts)}</dt><dd>${faq.conflicts_count}</dd>
+          <dt>${esc(t.faqByEnv)}</dt><dd>local: ${faq.by_environment.local} · staging: ${faq.by_environment.staging}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="errors">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardErrors)}</h2>
+          ${errBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.failedOutbox)}</dt><dd>${errs.failed_outbox_count}</dd>
+          <dt>${esc(t.unknownOutbox)}</dt><dd>${errs.unknown_outbox_count}</dd>
+          <dt>${esc(t.lastFailedAt)}</dt><dd>${esc(formatTime(errs.last_failed_at))}</dd>
+          <dt>${esc(t.telegramErr)}</dt><dd>${esc(errs.telegram_last_error || t.none)}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="references">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardRefs)}</h2>
+          ${badge("ro", t.readOnly)}
+        </div>
+        <div class="adm-links">
+          <a href="${esc(refs.repo_url)}" target="_blank" rel="noopener noreferrer">${esc(t.repoLink)} ↗</a>
+          <a href="${esc(refs.actions_url)}" target="_blank" rel="noopener noreferrer">${esc(t.actionsLink)} ↗</a>
+          <a href="${esc(refs.pulls_url)}" target="_blank" rel="noopener noreferrer">${esc(t.pullsLink)} ↗</a>
+          ${refs.logs_url ? `<a href="${esc(refs.logs_url)}" target="_blank" rel="noopener noreferrer">${esc(t.logsLink)} ↗</a>` : ""}
+        </div>
+        <p class="adm-note">${esc(t.logsNote)}</p>
+      </section>`;
+  }
+
+  async function loadHealth() {
+    const errBanner = $("#admErrBanner");
+    errBanner.hidden = true;
+    try {
+      const res = await fetch("/api/admin/health", { method: "GET" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      lastData = await res.json();
+      renderCards(lastData);
+    } catch {
+      errBanner.textContent = L().loadError;
+      errBanner.hidden = false;
+    }
+  }
+
+  document.querySelectorAll("[data-lang]").forEach((b) => {
+    b.onclick = () => {
+      lang = b.dataset.lang === "nl" ? "nl" : "en";
+      renderStaticChrome();
+      if (lastData) renderCards(lastData);
+    };
+  });
+  $("#admRefreshBtn").onclick = () => { void loadHealth(); };
+
+  renderStaticChrome();
+  $("#admGrid").innerHTML = `<p class="adm-note">${esc(L().loading)}</p>`;
+  void loadHealth();
+})();

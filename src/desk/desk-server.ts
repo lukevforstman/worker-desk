@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, posix } from "node:path";
 import type { Kysely } from "kysely";
 import { ControlError } from "../core/cases/controls.ts";
 import {
@@ -24,6 +24,11 @@ import type { CaseQueue, Environment, FaqStatus, PersistenceDatabase } from "../
 import type { MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
+  collectAdminHealthSnapshot,
+  type LocalServiceProbeResult,
+  type TelegramWebhookProbeResult,
+} from "./admin-health.ts";
+import {
   FROZEN_OUTCOME_CODES,
   STAFF_DIRECTORY,
   TriageValidationError,
@@ -35,6 +40,7 @@ import {
   getAutomationControl,
   handbackConversationToAuto,
   heartbeatCasePresence,
+  loadDeskAdminCredentials,
   loadScopedCaseDetail,
   loadScopedDeskState,
   reconcileUnknownReply,
@@ -44,6 +50,7 @@ import {
   updateCaseTask,
   updateCaseTriageMeta,
   validateResolveGate,
+  verifyDeskAdminLogin,
   type StaffAccount,
 } from "./desk-store.ts";
 
@@ -52,11 +59,18 @@ export interface DeskServerConfig {
   environment: Environment;
   inboxId: string;
   staticDir?: string;
+  appRoot?: string;
+  env?: NodeJS.ProcessEnv;
   now?: () => Date;
   /** Optional real OutboundSender for provider-confirmed staff replies via shared outbox. */
   outboundSender?: OutboundSender;
   /** Optional MetaTemplateSender for APPROVED utility templates (unapproved templates stay hard-blocked 403). */
   templateSender?: MetaTemplateSender;
+  /** Optional probe overrides for deterministic tests of GET /api/admin/health. */
+  adminHealthProbes?: {
+    probeLocalHealth?: (url: string) => Promise<LocalServiceProbeResult>;
+    probeTelegramWebhook?: (botToken: string) => Promise<TelegramWebhookProbeResult>;
+  };
 }
 
 const SESSION_COOKIE = "wd_desk_session";
@@ -101,9 +115,25 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extraHeade
   res.end(JSON.stringify(body));
 }
 
+function sendHtml(res: ServerResponse, status: number, html: string): void {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  res.end(html);
+}
+
+const ADMIN_DENIED_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Access denied</title></head><body><main><h1>Access denied</h1><p>Admin access only. This page is not available to staff accounts.</p><p><a href="/">Back to Worker Desk</a></p></main></body></html>`;
+const ADMIN_DISABLED_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Admin disabled</title></head><body><main><h1>Admin access disabled</h1><p>Admin credentials are not configured on this server.</p></main></body></html>`;
+
 export function createDeskServer(config: DeskServerConfig): Server {
   const { db, environment, inboxId, staticDir } = config;
+  const env = config.env ?? process.env;
+  const appRoot = config.appRoot ?? process.cwd();
+  const adminAssetsDir = staticDir ? join(staticDir, "admin") : join(appRoot, "desk", "admin");
+  const adminCreds = loadDeskAdminCredentials(env);
   const now = config.now ?? (() => new Date());
+  const startedAt = now();
   const sessions = new Map<string, StaffAccount>();
   const staffDuty = new Map<string, boolean>(Object.values(STAFF_DIRECTORY).map((s) => [s.actor, true]));
 
@@ -128,22 +158,30 @@ export function createDeskServer(config: DeskServerConfig): Server {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const path = url.pathname;
 
-      // D7 Simple Login (Stage 1 only): username === password
+      // D7 Simple Login (Stage 1 staff: username === password) + env-only dedicated admin account
       if (req.method === "POST" && path === "/api/auth/login") {
         const body = await readJson(req);
-        const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
-        const password = typeof body.password === "string" ? body.password.trim().toLowerCase() : "";
-        const staff = STAFF_DIRECTORY[username];
-        if (!staff || !password || password !== username) {
+        const rawUsername = typeof body.username === "string" ? body.username : "";
+        const rawPassword = typeof body.password === "string" ? body.password : "";
+        const username = rawUsername.trim().toLowerCase();
+        const passwordLower = rawPassword.trim().toLowerCase();
+        const staffEntry = STAFF_DIRECTORY[username];
+        let account: StaffAccount | null = null;
+        if (staffEntry && passwordLower && passwordLower === username) {
+          account = staffEntry;
+        } else {
+          account = verifyDeskAdminLogin(rawUsername, rawPassword, adminCreds);
+        }
+        if (!account) {
           sendJson(res, 401, { error: "invalid_credentials" });
           return;
         }
         const token = randomBytes(24).toString("hex");
-        sessions.set(token, staff);
+        sessions.set(token, account);
         sendJson(
           res,
           200,
-          { ok: true, auth_mode: "stage1_simple_login_not_mfa", staff },
+          { ok: true, auth_mode: "stage1_simple_login_not_mfa", staff: account },
           { "set-cookie": `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax` },
         );
         return;
@@ -171,11 +209,52 @@ export function createDeskServer(config: DeskServerConfig): Server {
         return;
       }
 
-      // All /api/* endpoints below require an authenticated staff session
+      // Admin read-only API: role === "admin" ONLY; disabled completely when admin env creds are unset.
+      if (path === "/api/admin" || path.startsWith("/api/admin/")) {
+        if (!adminCreds) {
+          sendJson(res, 403, { error: "admin_disabled" });
+          return;
+        }
+        const account = requireStaff(req);
+        if (!account) {
+          sendJson(res, 401, { error: "unauthenticated" });
+          return;
+        }
+        if (account.role !== "admin") {
+          sendJson(res, 403, { error: "forbidden" });
+          return;
+        }
+        if (req.method !== "GET") {
+          sendJson(res, 405, { error: "method_not_allowed" });
+          return;
+        }
+        if (path === "/api/admin/health") {
+          const snapshot = await collectAdminHealthSnapshot({
+            db,
+            environment,
+            appRoot,
+            env,
+            now,
+            startedAt,
+            probeLocalHealth: config.adminHealthProbes?.probeLocalHealth,
+            probeTelegramWebhook: config.adminHealthProbes?.probeTelegramWebhook,
+          });
+          sendJson(res, 200, snapshot);
+          return;
+        }
+        sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+
+      // All /api/* endpoints below require an authenticated staff session (role === "staff")
       if (path.startsWith("/api/")) {
         const staff = requireStaff(req);
         if (!staff) {
           sendJson(res, 401, { error: "unauthenticated" });
+          return;
+        }
+        if (staff.role !== "staff") {
+          sendJson(res, 403, { error: "forbidden" });
           return;
         }
         const scope = toScope(staff);
@@ -614,9 +693,87 @@ export function createDeskServer(config: DeskServerConfig): Server {
         return;
       }
 
-      // Serve built ENG-03 Staff Desk static UI from desk/dist
+      // Separate Admin Health route (/admin, /admin/*, /admin.*): server-side role === "admin" gate.
+      // Staff accounts (e.g. joost) are hard-blocked 403 with zero admin content or assets.
+      let normalizedAdminPath = path;
+      try {
+        normalizedAdminPath = posix.normalize(decodeURIComponent(path));
+      } catch {
+        normalizedAdminPath = path;
+      }
+      if (/^\/admin(?:\/|$|\.)/i.test(normalizedAdminPath)) {
+        if (!adminCreds) {
+          sendHtml(res, 403, ADMIN_DISABLED_HTML);
+          return;
+        }
+        const account = requireStaff(req);
+        if (normalizedAdminPath === "/admin" || normalizedAdminPath === "/admin/") {
+          if (req.method !== "GET") {
+            sendJson(res, 405, { error: "method_not_allowed" });
+            return;
+          }
+          if (account && account.role !== "admin") {
+            sendHtml(res, 403, ADMIN_DENIED_HTML);
+            return;
+          }
+          if (!account) {
+            const loginFile = join(adminAssetsDir, "login.html");
+            if (existsSync(loginFile)) {
+              sendHtml(res, 200, readFileSync(loginFile, "utf8"));
+              return;
+            }
+            sendJson(res, 401, { error: "unauthenticated" });
+            return;
+          }
+          const adminIndex = join(adminAssetsDir, "index.html");
+          if (existsSync(adminIndex)) {
+            sendHtml(res, 200, readFileSync(adminIndex, "utf8"));
+            return;
+          }
+          sendJson(res, 404, { error: "not_found" });
+          return;
+        }
+
+        if (!account) {
+          sendJson(res, 401, { error: "unauthenticated" });
+          return;
+        }
+        if (account.role !== "admin") {
+          sendJson(res, 403, { error: "forbidden" });
+          return;
+        }
+        if (req.method !== "GET") {
+          sendJson(res, 405, { error: "method_not_allowed" });
+          return;
+        }
+        if (normalizedAdminPath === "/admin/admin.js" || normalizedAdminPath === "/admin/admin.css") {
+          const assetFile = join(adminAssetsDir, normalizedAdminPath.slice("/admin/".length));
+          if (existsSync(assetFile)) {
+            const ext = extname(assetFile);
+            res.writeHead(200, {
+              "content-type": MIME[ext] ?? "application/octet-stream",
+              "cache-control": "no-store",
+            });
+            res.end(readFileSync(assetFile));
+            return;
+          }
+        }
+        sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+
+      // Serve built ENG-03 Staff Desk static UI from desk/dist (never exposes desk/admin/*)
       if (staticDir) {
         const rel = path === "/" ? "index.html" : path.replace(/^\/+/, "");
+        const normalizedRel = normalize(rel).replace(/\\/g, "/").toLowerCase();
+        if (
+          normalizedRel === "admin" ||
+          normalizedRel.startsWith("admin/") ||
+          normalizedRel.startsWith("admin.")
+        ) {
+          sendJson(res, 403, { error: "forbidden" });
+          return;
+        }
         const safePath = normalize(join(staticDir, rel));
         if (safePath.startsWith(staticDir) && existsSync(safePath)) {
           const ext = extname(safePath);
