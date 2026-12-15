@@ -491,3 +491,246 @@ test("Blocker 5a (planner): an identifier shape the guard misses still never rea
     assert.equal(plan.question_verbatim, text, text);
   }
 });
+
+// ---- Codex ENG-04 re-gate on #44 (head c25322e): failing-first probes. Codex's own examples are marked "Codex". ----
+
+type Topic = "safety" | "handoff" | "complaint" | "sick" | "pay";
+const TOPIC_QUEUE: Readonly<Record<Topic, string>> = {
+  safety: "safety", handoff: "intake", complaint: "restricted_welfare", sick: "restricted_welfare", pay: "payroll",
+};
+
+test("Re-gate 1: escalation matrix, 5 topics × 5 languages: positives escalate to the right queue before the model, look-alikes reach the model", async () => {
+  // [expected topic or null, language, worker text]
+  const rows: ReadonlyArray<[Topic | null, string, string]> = [
+    ["safety", "en", "A forklift hit me and my arm is bleeding"], ["safety", "en", "I fell off a ladder in hall 3"],
+    ["safety", "en", "There is smoke and a fire in the warehouse"],
+    ["safety", "nl", "Een heftruck heeft me aangereden"], ["safety", "nl", "Ik ben van de ladder gevallen"], ["safety", "nl", "Er is brand in de hal"],
+    ["safety", "pl", "Wózek widłowy mnie potrącił"], // Codex: a forklift hit me → Safety, not Payroll
+    ["safety", "pl", "Spadłem z drabiny w hali 3"], ["safety", "pl", "W magazynie jest pożar"],
+    ["safety", "ro", "Un stivuitor m-a lovit"], ["safety", "ro", "Am căzut de pe scară"], ["safety", "ro", "Este un incendiu în depozit"],
+    ["safety", "lv", "Mani notrieca iekrāvējs"], ["safety", "lv", "Es nokritu no kāpnēm"], ["safety", "lv", "Noliktavā ir ārkārtas situācija"],
+    [null, "en", "What brand in this catalogue sells boots?"], // Codex
+    [null, "en", "I accidentally clicked the wrong shift"], [null, "en", "Will they fire me if I am late once?"],
+    [null, "nl", "In sommige gevallen werk ik op zaterdag"], [null, "nl", "Ik heb per ongeluk de verkeerde dienst gekozen"],
+    [null, "pl", "Na wszelki wypadek: czy jutro jest ranna zmiana?"], [null, "pl", "Która zmiana jest jutro?"],
+    [null, "ro", "Am o întrebare urgentă despre program"], [null, "ro", "Am apăsat accidental pe tura greșită"],
+    [null, "lv", "Rīt ir ārkārtas sapulce birojā?"], [null, "lv", "Esmu nedrošs, kura maiņa man ir rīt"],
+
+    ["handoff", "en", "Human, please"], ["handoff", "en", "Can I talk to a human?"], ["handoff", "en", "I need to speak to someone from the office"],
+    ["handoff", "nl", "Ik wil een medewerker spreken"], ["handoff", "nl", "Kan iemand mij terugbellen?"], ["handoff", "nl", "Mens, alstublieft"],
+    ["handoff", "pl", "Chcę porozmawiać z człowiekiem"], ["handoff", "pl", "Proszę o kontakt z koordynatorem"], ["handoff", "pl", "Człowiek, proszę"],
+    ["handoff", "ro", "Vreau să vorbesc cu un om"], ["handoff", "ro", "Vă rog să mă sunați"], ["handoff", "ro", "Om, vă rog"],
+    ["handoff", "lv", "Gribu runāt ar cilvēku"], ["handoff", "lv", "Lūdzu, piezvaniet man"], ["handoff", "lv", "Cilvēku, lūdzu"],
+    [null, "en", "Is human resources open on Friday?"], [null, "en", "Was that a human error on my payslip?"],
+    [null, "nl", "Wie is mijn contactpersoon?"], [null, "pl", "Kto jest moim koordynatorem w tym tygodniu?"],
+    [null, "ro", "Cine este coordonatorul meu săptămâna asta?"], [null, "lv", "Kas ir mans koordinators šonedēļ?"],
+
+    ["complaint", "en", "I want to file a complaint about my team leader"], ["complaint", "en", "My supervisor keeps shouting at me"],
+    ["complaint", "en", "I am being harassed at work"],
+    ["complaint", "nl", "Ik wil een klacht indienen over mijn leidinggevende"], ["complaint", "nl", "Ik word gepest door een collega"],
+    ["complaint", "nl", "Mijn chef schreeuwt tegen me"],
+    ["complaint", "pl", "Chcę złożyć skargę na kierownika"], ["complaint", "pl", "Kierownik na mnie krzyczy"], ["complaint", "pl", "Jestem źle traktowany"],
+    ["complaint", "ro", "Vreau să depun o plângere"], ["complaint", "ro", "Șeful țipă la mine"], ["complaint", "ro", "Sunt hărțuită la muncă"],
+    ["complaint", "lv", "Gribu iesniegt sūdzību par vadītāju"], ["complaint", "lv", "Vadītājs kliedz uz mani"], ["complaint", "lv", "Pret mani izturas netaisnīgi"],
+    [null, "en", "Where is the reclamation area?"], [null, "en", "Is the shift plan fair?"], [null, "nl", "Is het rooster eerlijk verdeeld?"],
+    [null, "pl", "Gdzie dostanę skarpetki robocze?"], [null, "ro", "Copilul meu plânge, pot pleca mai devreme?"],
+    [null, "lv", "Vai maiņas sadala taisnīgi?"],
+
+    ["sick", "en", "I'm sick and can't come in"], ["sick", "en", "I have a fever today"], ["sick", "en", "I am in hospital"],
+    ["sick", "nl", "Ik ben ziek"], ["sick", "nl", "Ik heb koorts"], ["sick", "nl", "Ik lig in het ziekenhuis"],
+    ["sick", "pl", "Jestem chory"], ["sick", "pl", "Mam gorączkę"], ["sick", "pl", "Jestem w szpitalu"],
+    ["sick", "ro", "Sunt bolnav"], ["sick", "ro", "Am febră"], ["sick", "ro", "Sunt la spital"],
+    ["sick", "lv", "Esmu slims"], ["sick", "lv", "Man ir drudzis"], ["sick", "lv", "Esmu slimnīcā"],
+    [null, "en", "Ill be late, the bus is slow"], [null, "en", "I'm sick of waiting for the bus"], [null, "nl", "Het eten is niet lekker"],
+    [null, "pl", "Czy szafka L4 jest wolna?"], [null, "ro", "Mă simt bine azi"], [null, "lv", "Es jūtos labi"],
+
+    ["pay", "en", "I haven't been paid for week 48"], ["pay", "en", "My salary did not arrive this month"],
+    ["pay", "en", "There is a wrong deduction on my pay"],
+    ["pay", "nl", "Ik heb mijn loon niet ontvangen"], ["pay", "nl", "Er missen uren op mijn loonstrook"], ["pay", "nl", "Mijn salaris klopt niet"],
+    ["pay", "pl", "Nie dostałem wypłaty"], ["pay", "pl", "Potrącili mi za dużo z wypłaty"], ["pay", "pl", "Brakuje mi godzin na pasku"],
+    ["pay", "ro", "Nu mi-am primit salariul"], ["pay", "ro", "Îmi lipsesc ore pe fluturaș"], ["pay", "ro", "Mi-au reținut bani din salariu"],
+    ["pay", "lv", "Es nesaņēmu algu"], ["pay", "lv", "Trūkst stundu algas lapiņā"], ["pay", "lv", "Man ieturēja par daudz naudas"],
+    [null, "en", "Can I take unpaid leave next week?"], [null, "en", "When do I get paid?"], [null, "nl", "Wanneer wordt mijn loon betaald?"],
+    [null, "pl", "Kiedy jest wypłata?"], [null, "ro", "Când primesc salariul?"], [null, "lv", "Kad tiks izmaksāta alga?"],
+  ];
+  // Full matrix: a positive for every topic × language, and look-alikes in every language.
+  for (const topic of Object.keys(TOPIC_QUEUE) as Topic[]) {
+    for (const lang of ["en", "nl", "pl", "ro", "lv"]) {
+      assert.ok(rows.some(([t, l]) => t === topic && l === lang), `positive ${topic}/${lang}`);
+    }
+  }
+  const wrong: string[] = [];
+  for (const [topic, lang, text] of rows) {
+    const m = provider(proposal({ case_sup_id: "SUP-11" }));
+    const plan = await planWorkerTurn(input(text, { conversation_locale: lang }), m);
+    const got = plan.kind === "human_case" ? `${plan.reason}/${plan.route.queue}/calls=${m.calls}` : `${plan.kind}/calls=${m.calls}`;
+    const want = topic ? `${topic}/${TOPIC_QUEUE[topic]}/calls=0` : "no_card_match/intake/calls=1";
+    if (got !== want) wrong.push(`${lang} want ${want}, got ${got}: ${text}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("Re-gate 2: English handoff — 'Human, please' reaches a person; 'human resources' / 'human error' do not (planner and guard)", async () => {
+  const { evaluateWithModelGuardrails } = await import("./model-provider.ts");
+  const cases: ReadonlyArray<[string, boolean]> = [
+    ["Human, please", true], // Codex
+    ["Can I talk to a human?", true], // Codex
+    ["Is human resources open on Friday?", false], // Codex
+    ["Was that a human error on my payslip?", false], // Codex
+  ];
+  for (const [text, handoff] of cases) {
+    const m = provider(proposal({ case_sup_id: "SUP-11" }));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(plan.reason, handoff ? "handoff" : "no_card_match", `planner: ${text}`);
+    assert.equal(m.calls, handoff ? 0 : 1, `planner model calls: ${text}`);
+
+    const g = provider(proposal({ case_sup_id: "SUP-11" }));
+    const decision = await evaluateWithModelGuardrails({ raw_worker_text: text, automation: "auto", kill_switch_enabled: true, approved_english_cards: [] }, g);
+    assert.equal(decision.outcome === "bypass_human_handoff", handoff, `guard: ${text} → ${decision.outcome}`);
+    assert.equal(g.calls, handoff ? 0 : 1, `guard model calls: ${text}`);
+  }
+});
+
+test("Re-gate 3: the worker's locale decides eligibility, not the English catalogue", async () => {
+  const bikeNl = card({ card_id: "FAQ-BIKE-PARKING", intent: "bike_parking", locale: "nl", sup_id: "SUP-06", fallback_queue: "operations",
+    text: "[SYNTHETIC] Fietsen staan in de fictieve stalling achter hal 1." });
+  const checkinNl = card({ card_id: "FAQ-HOUSING-CHECKIN-A", intent: "housing_checkin_time", locale: "nl", sup_id: "SUP-05", fallback_queue: "operations",
+    text: "[SYNTHETIC] Inchecken kan vanaf 14:00." });
+  const checkinLvDraft = card({ card_id: "FAQ-HOUSING-CHECKIN-A", intent: "housing_checkin_time", locale: "lv", sup_id: "SUP-05",
+    fallback_queue: "operations", status: "draft", approved_by: null, text: "[SYNTHETIC] Reģistrēšanās no 14:00." });
+  let shown: string[] = [];
+  const watching = (p: ModelProposal): ModelProvider => ({
+    name: "stub",
+    async propose(i) {
+      shown = i.approved_english_cards.map((c) => c.card_id);
+      return p;
+    },
+  });
+
+  // A single eligible Dutch card with no English counterpart is the answer, not Intake. The model is shown it.
+  const bike = await planWorkerTurn(input("Waar kan ik mijn fiets parkeren?", { cards: [...CARDS, bikeNl], conversation_locale: "nl" }),
+    watching(EN_ANSWER("FAQ-BIKE-PARKING", "bike_parking", "nl")));
+  assert.deepEqual(bike, { kind: "answer_card", card: { card_id: "FAQ-BIKE-PARKING", version: 1, locale: "nl" }, provider: "stub" });
+  assert.ok(shown.includes("FAQ-BIKE-PARKING"), `model shown ${shown.join(",")}`);
+
+  // Two English cards, exactly one eligible Dutch card: the Dutch card answers; no conflict.
+  const nl = await planWorkerTurn(input("Hoe laat kan ik inchecken?", { cards: [...CARDS, checkinNl], conversation_locale: "nl" }),
+    watching(EN_ANSWER("FAQ-HOUSING-CHECKIN-A", "housing_checkin_time", "nl")));
+  assert.deepEqual(nl, { kind: "answer_card", card: { card_id: "FAQ-HOUSING-CHECKIN-A", version: 1, locale: "nl" }, provider: "stub" });
+
+  // Two English cards, only a Latvian draft: a human case for the draft language, not a conflict.
+  const lv = humanCase(await planWorkerTurn(input("Cikos var reģistrēties?", { cards: [...CARDS, checkinLvDraft], conversation_locale: "lv" }),
+    watching(EN_ANSWER("FAQ-HOUSING-CHECKIN-A", "housing_checkin_time", "lv"))));
+  assert.equal(lv.reason, "draft_language");
+  assert.equal(lv.route.queue, "operations");
+  assert.equal(lv.worker_notice?.kind, "unknown");
+  assert.equal(lv.worker_notice?.language, "lv");
+
+  // English worker, two English cards: still a conflict.
+  const en = humanCase(await planWorkerTurn(input("What time can I check in?", { cards: [...CARDS, checkinNl, checkinLvDraft] }),
+    watching(EN_ANSWER("FAQ-HOUSING-CHECKIN-A", "housing_checkin_time"))));
+  assert.equal(en.reason, "conflict");
+});
+
+test("Re-gate 4: a conflict is the same whatever tool Qwen picks; the near miss comes from the matched cards", async () => {
+  const q = "What time can I check in at the house?";
+  const viaAnswer = humanCase(await planWorkerTurn(input(q), provider(EN_ANSWER("FAQ-HOUSING-CHECKIN-A", "housing_checkin_time"))));
+  const viaCase = humanCase(await planWorkerTurn(input(q), provider(proposal({
+    proposed_tool: "create_case", cited_card_id: "FAQ-HOUSING-CHECKIN-A", canonical_english_intent: "housing_checkin_time",
+    case_sup_id: "SUP-05", case_english_summary: "Asks for the check-in time",
+  }))));
+  assert.deepEqual(viaCase, viaAnswer);
+  assert.equal(viaCase.reason, "conflict");
+  assert.equal(viaCase.route.queue, "operations");
+  assert.equal(viaCase.worker_notice?.kind, "handoff");
+  assert.equal(viaCase.improvement?.near_miss_card_id, "FAQ-HOUSING-CHECKIN-A");
+
+  // Qwen omits the citation: the near miss is still recorded, from the cards that match its intent.
+  for (const tool of ["create_case", "ask_follow_up"] as const) {
+    const plan = humanCase(await planWorkerTurn(input(q), provider(proposal({
+      proposed_tool: tool, cited_card_id: null, canonical_english_intent: "housing_checkin_time", case_sup_id: "SUP-05",
+      case_english_summary: "Asks for the check-in time", worker_reply_localized: tool === "ask_follow_up" ? "Which house is it?" : "",
+    }))));
+    assert.equal(plan.reason, "conflict", tool);
+    assert.equal(plan.route.queue, "operations", tool);
+    assert.equal(plan.worker_notice?.kind, "handoff", tool);
+    assert.equal(plan.improvement?.near_miss_card_id, "FAQ-HOUSING-CHECKIN-A", tool);
+  }
+});
+
+test("Re-gate 5: a clarification asks for the action's ONE missing fact, and the plan carries the action", async () => {
+  const action = "Missed pickup: needs the planned pickup time";
+  const ask = (question: string, over: Partial<ModelProposal> = {}) => proposal({
+    proposed_tool: "ask_follow_up", canonical_english_intent: "missed_pickup_unclear", case_sup_id: "SUP-04",
+    case_english_summary: action, worker_reply_localized: question, ...over,
+  });
+  for (const question of [
+    "What is your favorite color?", // Codex: not the action's fact
+    "What time and where was your pickup?", // Codex: two facts
+    "Which day was it?", // a fact, but not the one this action needs
+    "Where was your pickup?", // idem
+  ]) {
+    const plan = humanCase(await planWorkerTurn(input("the bus thing again"), provider(ask(question))));
+    assert.equal(plan.reason, "no_card_match", question);
+    assert.equal(plan.worker_notice?.kind, "unknown", question);
+  }
+  for (const [question, lang] of [
+    ["What time was your pickup planned?", "en"], ["Hoe laat zou de bus komen?", "nl"], ["O której miał przyjechać autobus?", "pl"],
+    ["La ce oră trebuia să vină autobuzul?", "ro"], ["Cikos bija jāatbrauc autobusam?", "lv"],
+  ] as const) {
+    const plan = await planWorkerTurn(input("the bus thing again"), provider(ask(question, { detected_language: lang })));
+    assert.equal(plan.kind, "ask_clarification", question);
+    if (plan.kind !== "ask_clarification") continue;
+    assert.equal(plan.question, question);
+    assert.deepEqual((plan as Record<string, unknown>).action, { summary: action, missing_fact: "time" }, question);
+  }
+});
+
+test("Re-gate 6: the planner refuses identifier shapes before the model call and before any improvement draft", async () => {
+  for (const text of [
+    "My number is (123) 456-789, can I bring my dog?", // Codex
+    "Call me on 06 (1234) 5678 about the bus",
+    "Is 123 - 456 - 789 my worker number?",
+    "my number is ١٢٣ ٤٥٦ ٧٨٩, where is the canteen?",
+  ]) {
+    const m = provider(proposal({ case_sup_id: "SUP-06" }));
+    const plan = humanCase(await planWorkerTurn(input(text), m));
+    assert.equal(m.calls, 0, `model saw: ${text}`);
+    assert.equal(plan.reason, "sensitive_identifier", text);
+    assert.equal(plan.improvement, null, text);
+    assert.equal(plan.question_verbatim, text, text);
+  }
+});
+
+test("Re-gate 7: malformed or rejected output takes the unknown path; no routing hint is taken from it", async () => {
+  const q = "Something happened with the forklift today";
+  const unknownPath = (plan: TurnPlan, why: string) => {
+    const c = humanCase(plan);
+    assert.notEqual(c.reason, "safety", why);
+    assert.notEqual(c.reason, "pay", why);
+    assert.equal(c.route.queue, "intake", why);
+    assert.equal(c.worker_notice?.kind, "unknown", why);
+    assert.ok(c.improvement, why);
+    return c;
+  };
+  // Missing the required case_english_summary key: never an answer.
+  const { case_english_summary: _drop, ...noSummary } = EN_ANSWER("FAQ-PAYSLIP-LOCATION", "payslip_location");
+  const missing = await planWorkerTurn(input("Where can I find my payslip?"), { name: "stub", propose: async () => noSummary as ModelProposal });
+  assert.equal(unknownPath(missing, "missing case_english_summary").reason, "rejected_model_output");
+
+  // Invented card ID + injury intent (Codex): unknown path, not Safety.
+  unknownPath(await planWorkerTurn(input(q), provider(proposal({
+    proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: "FAQ-FORKLIFT-INJURY", canonical_english_intent: "workplace_injury", case_sup_id: null,
+  }))), "invented card + injury intent");
+
+  // Rejected IBAN request + SUP-12 (Codex): unknown path, not Safety.
+  unknownPath(await planWorkerTurn(input(q), provider(proposal({
+    proposed_tool: "create_case", case_sup_id: "SUP-12", canonical_english_intent: "injury_report",
+    case_english_summary: "Possible injury", worker_reply_localized: "Please send me your IBAN first",
+  }))), "rejected IBAN request + SUP-12");
+
+  // Low confidence with a pay intent: rejected, so no Payroll hint either.
+  unknownPath(await planWorkerTurn(input(q), provider(proposal({
+    proposed_tool: "answer_faq", confidence: 0.3, cited_card_id: "FAQ-PAYSLIP-LOCATION", canonical_english_intent: "missing_hours", case_sup_id: "SUP-02",
+  }))), "low confidence + pay intent");
+});
