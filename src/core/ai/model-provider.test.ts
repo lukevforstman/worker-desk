@@ -120,7 +120,7 @@ test("Stage 2 fail-closed: offline model, hallucinated FAQ card, low confidence,
       return {
         detected_language: "en",
         canonical_english_intent: "bsn_appointment",
-        proposed_tool: "ask_clarification",
+        proposed_tool: "ask_follow_up",
         confidence: 0.9,
         worker_reply_localized: "Please send me your BSN number to book the appointment.",
       };
@@ -131,4 +131,78 @@ test("Stage 2 fail-closed: offline model, hallucinated FAQ card, low confidence,
     unsafeProvider,
   );
   assert.deepEqual(unsafeRes, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" });
+});
+
+// Owner decisions 2026-12-15 (spec 4.1 / 4.2): contract tool names only, and an accepted FAQ answer sends the
+// approved card text, never model-written text.
+function fixedProvider(proposal: unknown): ModelProvider {
+  return { name: "fixed-test", async propose() { return proposal as ModelProposal; } };
+}
+const payslipCard = cards.find((c) => c.status === "approved" && c.locale === "en" && c.intent === "payslip_location")!;
+const base = { automation: "auto" as const, kill_switch_enabled: true, approved_english_cards: cards };
+
+test("Stage 2 contract tools: a model may not propose handoff_human, safety_route or an unknown tool", async () => {
+  for (const tool of ["handoff_human", "safety_route", "ask_clarification", "close_case"]) {
+    const res = await evaluateWithModelGuardrails(
+      { ...base, raw_worker_text: "where is my payslip" },
+      fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: tool, confidence: 0.9, worker_reply_localized: "One moment please." }),
+    );
+    assert.deepEqual(res, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_tool" }, tool);
+  }
+});
+
+test("Stage 2 answer_faq: the worker gets the approved card text, not the model's own wording", async () => {
+  const res = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "where is my payslip" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.9, cited_card_id: payslipCard.card_id, worker_reply_localized: "Look in the app, it is there." }),
+  );
+  assert.equal(res.outcome, "accepted_proposal");
+  assert.equal(res.outcome === "accepted_proposal" && res.send_text, payslipCard.text);
+});
+
+test("Stage 2 ask_follow_up: one short question is sent; a decision topic (pay, shifts, contract, score) becomes a case", async () => {
+  const ok = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "question" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "unclear", proposed_tool: "ask_follow_up", confidence: 0.6, worker_reply_localized: "Is your question about pay day or your payslip?" }),
+  );
+  assert.equal(ok.outcome === "accepted_proposal" && ok.send_text, "Is your question about pay day or your payslip?");
+  for (const intent of ["contract_extension", "shift_change", "hourly_rate", "worker_score"]) {
+    const res = await evaluateWithModelGuardrails(
+      { ...base, raw_worker_text: "can you change it" },
+      fixedProvider({ detected_language: "en", canonical_english_intent: intent, proposed_tool: "ask_follow_up", confidence: 0.9, worker_reply_localized: "Which week do you mean?" }),
+    );
+    assert.deepEqual(res, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "decision_topic" }, intent);
+  }
+});
+
+test("Stage 2 create_case: accepted cases send no model-written text and keep the summary within 280 characters", async () => {
+  const res = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "my hours are wrong" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "hours_wrong", proposed_tool: "create_case", confidence: 0.8, case_sup_id: "SUP-02", case_english_summary: "Worker reports missing hours.", worker_reply_localized: "A colleague will check it." }),
+  );
+  assert.equal(res.outcome === "accepted_proposal" && res.send_text, null);
+  const long = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "my hours are wrong" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "hours_wrong", proposed_tool: "create_case", confidence: 0.8, case_sup_id: "SUP-02", case_english_summary: "x".repeat(281), worker_reply_localized: "A colleague will check it." }),
+  );
+  assert.deepEqual(long, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_case_proposal" });
+});
+
+test("Stage 2 answer_faq: an empty model reply is fine (the card text is sent); any model text is still checked", async () => {
+  const empty = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "where is my payslip" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.9, cited_card_id: payslipCard.card_id, worker_reply_localized: "" }),
+  );
+  assert.equal(empty.outcome === "accepted_proposal" && empty.send_text, payslipCard.text);
+  const unsafe = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "where is my payslip" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.9, cited_card_id: payslipCard.card_id, worker_reply_localized: "See https://portal.example" }),
+  );
+  assert.deepEqual(unsafe, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" });
+  // A follow-up question must have text: it is the only text that is sent
+  const blankQ = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "question" },
+    fixedProvider({ detected_language: "en", canonical_english_intent: "unclear", proposed_tool: "ask_follow_up", confidence: 0.6, worker_reply_localized: "  " }),
+  );
+  assert.deepEqual(blankQ, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_clarification" });
 });
