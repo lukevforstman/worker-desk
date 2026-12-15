@@ -8,7 +8,7 @@
       searchCmd: "Search or run a command", logout: "Log out", dutyOn: "On duty", dutyOff: "Off duty",
       autoOn: "Auto replies ON", autoPaused: "Auto replies PAUSED",
       modeBoard: "Board", modeFaqs: "FAQs",
-      colUnassigned: "Unassigned", colMine: "Mine", colWaiting: "Waiting", colResolved: "Resolved",
+      colUnassigned: "Unassigned", colMine: "Mine", colClaimedByOthers: "Claimed by others", colWaiting: "Waiting", colResolved: "Resolved",
       faqTitle: "Approved FAQ Editor", faqSearchPlaceholder: "Search card_id, intent, locale, status, text...",
       faqImportBtn: "Import JSON", faqSaveBtn: "Save FAQ", faqHistory: "Version history (old versions preserved)",
       faqNoCard: "Select an FAQ card from the list to inspect or edit.",
@@ -77,7 +77,7 @@
       searchCmd: "Zoek of voer een opdracht uit", logout: "Uitloggen", dutyOn: "Dienst aan", dutyOff: "Dienst uit",
       autoOn: "Auto-antwoorden AAN", autoPaused: "Auto-antwoorden GEPAUZEERD",
       modeBoard: "Bord", modeFaqs: "FAQs",
-      colUnassigned: "Niet toegewezen", colMine: "Mijn", colWaiting: "Wachtend", colResolved: "Afgerond",
+      colUnassigned: "Niet toegewezen", colMine: "Mijn", colClaimedByOthers: "Opgepakt door anderen", colWaiting: "Wachtend", colResolved: "Afgerond",
       faqTitle: "Goedgekeurde FAQ-editor", faqSearchPlaceholder: "Zoek op card_id, intent, taal, status, tekst...",
       faqImportBtn: "JSON importeren", faqSaveBtn: "FAQ opslaan", faqHistory: "Versiegeschiedenis (oude versies bewaard)",
       faqNoCard: "Kies een FAQ-kaart uit de lijst om te bekijken of te bewerken.",
@@ -141,7 +141,7 @@
     },
   };
 
-  const BOARD_COLUMNS = ["unassigned", "mine", "waiting", "resolved"];
+  const BOARD_COLUMNS = ["unassigned", "mine", "claimed_by_others", "waiting", "resolved"];
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
   const DEFAULT_REF_NAME_RE = /^Worker\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,})/i;
 
@@ -256,13 +256,33 @@
     return String(item?.conversation_id || "").startsWith("conv_tg_") ? "Telegram" : "WhatsApp";
   }
 
-  // Exact single-column assignment, precedence: Resolved > Waiting > Mine > Unassigned.
+  // Exact single-column assignment, precedence:
+  // Resolved > Waiting > Mine > Claimed by others > Unassigned.
+  // Fail-visible: never returns null for any case.
   function boardColumnOf(c, actor) {
     if (c.state === "resolved") return "resolved";
     if (c.state === "waiting" || (c.waiting_on && c.waiting_on !== "none")) return "waiting";
     if (c.state === "claimed" && actor && c.assignee === actor) return "mine";
+    if (c.state === "claimed" && c.assignee && c.assignee !== actor) return "claimed_by_others";
     if (c.state === "open" && !c.assignee) return "unassigned";
-    return null;
+    return "unassigned";
+  }
+
+  // Strip technical IDs from card preview display only (never alters stored values).
+  function sanitizeCardPreview(text) {
+    return String(text ?? "")
+      .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "")
+      .replace(/\bworker:(?:tg|waha)_[a-z0-9_-]+\b/gi, "")
+      .replace(/\bworker:[a-z0-9_-]+\b/gi, "")
+      .replace(/\bSUP-\d+\b/gi, "")
+      .replace(/\bv\d+\b/gi, "")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s·|:,-]+|[\s·|:,-]+$/g, "")
+      .trim();
+  }
+
+  function cardPreviewText(c) {
+    return sanitizeCardPreview(c.summary) || sanitizeCardPreview(c.preview) || "";
   }
 
   function matchesSearch(c, q) {
@@ -374,6 +394,7 @@
     const prioLbl = L().priorityLabels[c.priority] || c.priority;
     const waitReason = c.waiting_on && c.waiting_on !== "none" ? (L().waitingReasons[c.waiting_on] || c.waiting_on) : "";
     const isUnassigned = col === "unassigned" && c.state === "open" && !c.assignee;
+    const previewText = cardPreviewText(c);
 
     return `
       <div role="listitem" class="dk-board-card" data-id="${esc(c.case_id)}" aria-current="${c.case_id === state.selectedId}" tabindex="0">
@@ -385,7 +406,7 @@
           <span class="dk-pill ${winClass}">${esc(winLabel)}</span>
         </div>
         <b>${esc(name)}</b>
-        <span class="dk-prev">${esc(c.summary || c.preview || "")}</span>
+        ${previewText ? `<span class="dk-prev">${esc(previewText)}</span>` : ""}
         <div class="dk-card-foot">
           <span class="dk-meta">
             <span>${esc(stateLbl)}</span>
@@ -448,17 +469,19 @@
       return;
     }
 
-    // Moderator Board: 4 columns — Unassigned / Mine / Waiting / Resolved. Empty columns hidden.
+    // Moderator Board: 5 columns — Unassigned / Mine / Claimed by others / Waiting / Resolved.
+    // Empty columns are hidden.
     const rows = filteredCases();
-    const grouped = { unassigned: [], mine: [], waiting: [], resolved: [] };
+    const grouped = { unassigned: [], mine: [], claimed_by_others: [], waiting: [], resolved: [] };
     for (const c of rows) {
       const col = boardColumnOf(c, state.staff.actor);
-      if (col) grouped[col].push(c);
+      grouped[col].push(c);
     }
 
     const colTitles = {
       unassigned: L().colUnassigned,
       mine: L().colMine,
+      claimed_by_others: L().colClaimedByOthers,
       waiting: L().colWaiting,
       resolved: L().colResolved,
     };
@@ -477,16 +500,44 @@
           </section>`).join("")}</div>`
       : `<div class="dk-empty">${esc(L().empty)}</div>`;
 
-    $("#dkList").innerHTML =
-      `<div class="dk-lhead">
-        <div class="dk-lhead-top">
-          <h2>${esc(L().modeBoard)}</h2>
-        </div>
-        <input type="search" id="dkSearch" value="${esc(state.search)}" placeholder="${esc(L().searchPlaceholder)}"/>
-      </div>
-      ${boardBody}`;
+    const listEl = $("#dkList");
+    const existingWrap = $("#dkBoardWrap");
+    if (existingWrap && typeof listEl.contains === "function" && listEl.contains(existingWrap)) {
+      const titleEl = $("#dkBoardTitle");
+      if (titleEl) titleEl.textContent = L().modeBoard;
+      const searchInput = $("#dkSearch");
+      if (searchInput) {
+        searchInput.placeholder = L().searchPlaceholder;
+        if (searchInput.value !== state.search) searchInput.value = state.search;
+      }
+      existingWrap.innerHTML = boardBody;
+    } else {
+      const active = document.activeElement;
+      const hadSearchFocus = Boolean(active && active.id === "dkSearch");
+      const selStart = hadSearchFocus && typeof active.selectionStart === "number" ? active.selectionStart : null;
+      const selEnd = hadSearchFocus && typeof active.selectionEnd === "number" ? active.selectionEnd : selStart;
 
-    $("#dkSearch").oninput = (e) => { state.search = e.target.value; render(); };
+      listEl.innerHTML =
+        `<div class="dk-lhead">
+          <div class="dk-lhead-top">
+            <h2 id="dkBoardTitle">${esc(L().modeBoard)}</h2>
+          </div>
+          <input type="search" id="dkSearch" value="${esc(state.search)}" placeholder="${esc(L().searchPlaceholder)}"/>
+        </div>
+        <div class="dk-board-wrap" id="dkBoardWrap">${boardBody}</div>`;
+
+      const searchInput = $("#dkSearch");
+      if (searchInput) {
+        searchInput.value = state.search;
+        searchInput.oninput = (e) => { state.search = e.target.value; render(); };
+        if (hadSearchFocus) {
+          searchInput.focus();
+          if (selStart != null && typeof searchInput.setSelectionRange === "function") {
+            searchInput.setSelectionRange(selStart, selEnd ?? selStart);
+          }
+        }
+      }
+    }
     renderCase();
   }
 

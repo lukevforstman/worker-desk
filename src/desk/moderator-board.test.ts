@@ -18,6 +18,9 @@ interface StubElement {
   innerHTML: string;
   textContent: string;
   value: string;
+  placeholder: string;
+  selectionStart: number | null;
+  selectionEnd: number | null;
   hidden: boolean;
   disabled: boolean;
   open?: boolean;
@@ -32,6 +35,7 @@ interface StubElement {
   setAttribute: (k: string, v: string) => void;
   removeAttribute: (k: string) => void;
   focus: () => void;
+  setSelectionRange: (start: number, end: number) => void;
   onclick?: (e?: unknown) => void;
   onchange?: (e?: unknown) => void;
   oninput?: (e?: unknown) => void;
@@ -40,14 +44,17 @@ interface StubElement {
   ontoggle?: (e?: unknown) => void;
 }
 
-function makeEl(id?: string, dataset: Record<string, string> = {}): StubElement {
+function makeEl(id?: string, dataset: Record<string, string> = {}, onFocus?: (el: StubElement) => void): StubElement {
   const attrs: Record<string, string> = {};
   const classes = new Set<string>();
-  return {
+  const el: StubElement = {
     id,
     innerHTML: "",
     textContent: "",
     value: "",
+    placeholder: "",
+    selectionStart: null,
+    selectionEnd: null,
     hidden: false,
     disabled: false,
     dataset,
@@ -73,8 +80,15 @@ function makeEl(id?: string, dataset: Record<string, string> = {}): StubElement 
     removeAttribute(k) {
       delete attrs[k];
     },
-    focus() {},
+    focus() {
+      onFocus?.(el);
+    },
+    setSelectionRange(start, end) {
+      el.selectionStart = start;
+      el.selectionEnd = end;
+    },
   };
+  return el;
 }
 
 interface CaseSpec {
@@ -90,6 +104,7 @@ interface CaseSpec {
   priority?: "urgent" | "high" | "normal" | "low";
   due_at?: string | null;
   summary: string;
+  preview?: string;
   version?: number;
   window_status?: "open" | "closing_soon" | "closed";
   within_24h_window?: boolean;
@@ -130,7 +145,7 @@ function buildCaseData(spec: CaseSpec) {
     next_action_type: "reply",
     waiting_on: waitingOn,
     summary: spec.summary,
-    preview: spec.summary,
+    preview: spec.preview ?? spec.summary,
     language: "en",
     tags: [],
     open_tasks_count: 0,
@@ -233,22 +248,54 @@ async function mountBoard(specs: CaseSpec[]) {
   const apiCalls: Array<{ url: string; method: string; body: unknown }> = [];
 
   const elements = new Map<string, StubElement>();
+  let activeElement: StubElement | null = null;
+  const onFocus = (el: StubElement) => {
+    activeElement = el;
+  };
   const getOrCreate = (selector: string): StubElement => {
     const existing = elements.get(selector);
     if (existing) return existing;
-    const el = makeEl(selector.startsWith("#") ? selector.slice(1) : undefined);
+    const el = makeEl(selector.startsWith("#") ? selector.slice(1) : undefined, {}, onFocus);
     elements.set(selector, el);
     return el;
   };
 
-  const langBtnEn = makeEl(undefined, { lang: "en" });
-  const langBtnNl = makeEl(undefined, { lang: "nl" });
+  // Mirror real browser behavior on #dkList: rewriting #dkList.innerHTML destroys any prior #dkSearch
+  // element (dropping document.activeElement if it had focus) and mints a fresh #dkSearch node.
+  const dkList = getOrCreate("#dkList");
+  let listHtmlVal = "";
+  Object.defineProperty(dkList, "innerHTML", {
+    get() {
+      return listHtmlVal;
+    },
+    set(v: string) {
+      listHtmlVal = String(v);
+      const prevSearch = elements.get("#dkSearch");
+      if (prevSearch && activeElement === prevSearch) {
+        activeElement = null;
+      }
+      elements.delete("#dkSearch");
+      elements.delete("#dkBoardWrap");
+      if (listHtmlVal.includes('id="dkSearch"')) {
+        const fresh = makeEl("dkSearch", {}, onFocus);
+        const valMatch = listHtmlVal.match(/id="dkSearch"[^>]*value="([^"]*)"/);
+        if (valMatch) fresh.value = valMatch[1]!;
+        elements.set("#dkSearch", fresh);
+      }
+    },
+  });
+
+  const langBtnEn = makeEl(undefined, { lang: "en" }, onFocus);
+  const langBtnNl = makeEl(undefined, { lang: "nl" }, onFocus);
   const langButtons = [langBtnEn, langBtnNl];
 
   const documentStub = {
     documentElement: { lang: "en", dataset: {} as Record<string, string> },
+    get activeElement() {
+      return activeElement;
+    },
     querySelector: (sel: string) => {
-      if (sel === "#dkReconBtn") return null;
+      if (sel === "#dkReconBtn" || sel === "#dkBoardWrap") return null;
       return getOrCreate(sel);
     },
     querySelectorAll: (sel: string) => {
@@ -358,13 +405,26 @@ async function mountBoard(specs: CaseSpec[]) {
     getListHtml: () => getOrCreate("#dkList").innerHTML,
     getCaseHtml: () => getOrCreate("#dkCase").innerHTML,
     getAppDataset: () => getOrCreate("#dkApp").dataset,
+    getActiveElement: () => activeElement,
+    getSearchInput: () => elements.get("#dkSearch") ?? null,
     setLang: (lang: "en" | "nl") => {
       (lang === "nl" ? langBtnNl : langBtnEn).onclick?.();
     },
     setSearch: (q: string) => {
       const s = getOrCreate("#dkSearch");
       s.value = q;
-      s.oninput?.({ target: { value: q } });
+      s.selectionStart = q.length;
+      s.selectionEnd = q.length;
+      s.oninput?.({ target: s });
+    },
+    typeSearchChar: (ch: string) => {
+      const s = elements.get("#dkSearch");
+      assert.ok(s, "Expected #dkSearch input to exist");
+      if (activeElement !== s) s.focus();
+      s.value = (s.value || "") + ch;
+      s.selectionStart = s.value.length;
+      s.selectionEnd = s.value.length;
+      s.oninput?.({ target: s });
     },
     clickCardClaim: async (caseId: string, version: number) => {
       getOrCreate("#dkList").onclick?.({
@@ -685,4 +745,211 @@ test("Sidebar simplification & one-mode-at-a-time: Board/FAQs only, no Triage vi
   mounted.clickBackToBoard();
   assert.equal(mounted.getAppDataset().mode, "board");
   assert.equal(mounted.getListHtml().includes('id="dkBoard"'), true, "Back must return to the board");
+});
+
+test("Codex Blocker 1 probe: 6 cases incl. peer-claimed render all 6 cards, peer sits in 'Claimed by others' (EN/NL) and is searchable", async () => {
+  const mounted = await mountBoard([
+    {
+      case_id: "c1000000-0000-4000-8000-000000000001",
+      conversation_id: "conv_tg_b1_1",
+      channel: "Telegram",
+      worker_ref: "worker:tg_b1_1",
+      display_name: "Open One",
+      state: "open",
+      assignee: null,
+      summary: "Unassigned shift question",
+    },
+    {
+      case_id: "c1000000-0000-4000-8000-000000000002",
+      conversation_id: "conv_tg_b1_2",
+      channel: "Telegram",
+      worker_ref: "worker:tg_b1_2",
+      display_name: "Mine One",
+      state: "claimed",
+      assignee: "staff-joost",
+      summary: "Joost claimed payslip question",
+    },
+    {
+      case_id: "c1000000-0000-4000-8000-000000000003",
+      conversation_id: "conv_wa_b1_3",
+      channel: "WhatsApp",
+      worker_ref: "worker:waha_b1_3",
+      display_name: "Peer Worker",
+      state: "claimed",
+      assignee: "staff-dorine",
+      summary: "Unique peer housing heating issue",
+    },
+    {
+      case_id: "c1000000-0000-4000-8000-000000000004",
+      conversation_id: "conv_tg_b1_4",
+      channel: "Telegram",
+      worker_ref: "worker:tg_b1_4",
+      display_name: "Waiting One",
+      state: "waiting",
+      assignee: "staff-dorine",
+      waiting_on: "worker",
+      summary: "Waiting for photo of meter",
+    },
+    {
+      case_id: "c1000000-0000-4000-8000-000000000005",
+      conversation_id: "conv_tg_b1_5",
+      channel: "Telegram",
+      worker_ref: "worker:tg_b1_5",
+      display_name: "Resolved One",
+      state: "resolved",
+      assignee: "staff-dorine",
+      summary: "Finished contract question",
+    },
+    {
+      // Unexpected edge state (open with non-null assignee): must fail-visible in unassigned, never disappear
+      case_id: "c1000000-0000-4000-8000-000000000006",
+      conversation_id: "conv_tg_b1_6",
+      channel: "Telegram",
+      worker_ref: "worker:tg_b1_6",
+      display_name: "Unexpected Edge",
+      state: "open",
+      assignee: "staff-dorine",
+      summary: "Edge state fail-visible check",
+    },
+  ]);
+
+  const cols = extractColumns(mounted.getListHtml());
+  assert.deepEqual(Object.keys(cols), ["unassigned", "mine", "claimed_by_others", "waiting", "resolved"]);
+  const allIds = Object.values(cols).flatMap((c) => c.cardIds);
+  assert.equal(allIds.length, 6, "All 6 cases must render on the board");
+  assert.equal(new Set(allIds).size, 6);
+  assert.deepEqual(cols.claimed_by_others?.cardIds, ["c1000000-0000-4000-8000-000000000003"]);
+  assert.equal(cols.claimed_by_others?.count, 1);
+  assert.equal(visibleText(cols.claimed_by_others!.html).includes("Claimed by others"), true);
+  assert.equal(cols.claimed_by_others!.html.includes("data-card-claim="), false, "Peer-claimed card must not show Claim button");
+
+  // NL column label
+  mounted.setLang("nl");
+  const nlCols = extractColumns(mounted.getListHtml());
+  assert.equal(visibleText(nlCols.claimed_by_others!.html).includes("Opgepakt door anderen"), true);
+
+  // Search by peer case summary finds it in claimed_by_others
+  mounted.setSearch("peer housing heating");
+  const searched = extractColumns(mounted.getListHtml());
+  assert.deepEqual(Object.keys(searched), ["claimed_by_others"]);
+  assert.deepEqual(searched.claimed_by_others?.cardIds, ["c1000000-0000-4000-8000-000000000003"]);
+});
+
+test("Codex Blocker 2 probe: card preview strips UUID, worker:tg_/waha_ ref, SUP-xx, and v0/v1 in EN & NL while search still finds ordinary words", async () => {
+  const dirtyUuid = "deadbeef-1234-4567-89ab-cdef01234567";
+  const mounted = await mountBoard([
+    {
+      case_id: "d1000000-0000-4000-8000-000000000001",
+      conversation_id: "conv_tg_b2_1",
+      channel: "Telegram",
+      worker_ref: "worker:tg_54c8716e",
+      display_name: "Lukas Nowak",
+      state: "open",
+      assignee: null,
+      summary: `Ref ${dirtyUuid} worker:tg_54c8716e SUP-02 v1 missing overtime hours`,
+    },
+    {
+      // Summary has ONLY technical IDs -> falls back to sanitized preview
+      case_id: "d1000000-0000-4000-8000-000000000002",
+      conversation_id: "conv_wa_b2_2",
+      channel: "WhatsApp",
+      worker_ref: "worker:waha_998877",
+      display_name: "Piotr Zielinski",
+      state: "claimed",
+      assignee: "staff-joost",
+      summary: `${dirtyUuid} worker:waha_998877 SUP-04 v0`,
+      preview: "Clean fallback preview text",
+    },
+    {
+      // Both summary and preview have ONLY technical IDs -> renders NO preview line at all
+      case_id: "d1000000-0000-4000-8000-000000000003",
+      conversation_id: "conv_tg_b2_3",
+      channel: "Telegram",
+      worker_ref: "worker:tg_empty01",
+      display_name: "Elena Popescu",
+      state: "resolved",
+      assignee: "staff-joost",
+      summary: `${dirtyUuid} worker:tg_empty01 SUP-05 v2`,
+      preview: `${dirtyUuid} SUP-05 v2`,
+    },
+  ]);
+
+  const assertClean = (lang: "en" | "nl") => {
+    mounted.setLang(lang);
+    const cols = extractColumns(mounted.getListHtml());
+
+    const c1Text = visibleText(cols.unassigned!.html);
+    assert.equal(c1Text.includes(dirtyUuid), false, `UUID must not appear in ${lang}`);
+    assert.equal(c1Text.includes("worker:tg_54c8716e"), false, `worker:tg_ ref must not appear in ${lang}`);
+    assert.equal(c1Text.includes("SUP-02"), false, `SUP-02 must not appear in ${lang}`);
+    assert.equal(/\bv1\b/.test(c1Text), false, `v1 must not appear in ${lang}`);
+    assert.equal(c1Text.includes("missing overtime hours"), true, `Ordinary words must remain visible in ${lang}`);
+
+    const c2Text = visibleText(cols.mine!.html);
+    assert.equal(c2Text.includes("Clean fallback preview text"), true, `Should fall back to sanitized preview in ${lang}`);
+    assert.equal(c2Text.includes("worker:waha_998877"), false);
+    assert.equal(c2Text.includes("SUP-04"), false);
+    assert.equal(/\bv0\b/.test(c2Text), false);
+
+    assert.equal(cols.resolved!.html.includes('class="dk-prev"'), false, `Empty sanitized preview must omit preview line in ${lang}`);
+  };
+
+  assertClean("en");
+  assertClean("nl");
+
+  // Search must still find case 1 by its ordinary words
+  mounted.setSearch("overtime hours");
+  const found = extractColumns(mounted.getListHtml());
+  assert.deepEqual(Object.keys(found), ["unassigned"]);
+  assert.deepEqual(found.unassigned?.cardIds, ["d1000000-0000-4000-8000-000000000001"]);
+});
+
+test("Codex Blocker 3 probe: typing 'am' one character at a time preserves full text, focus, and caret in #dkSearch", async () => {
+  const mounted = await mountBoard([
+    {
+      case_id: "e1000000-0000-4000-8000-000000000001",
+      conversation_id: "conv_tg_b3_1",
+      channel: "Telegram",
+      worker_ref: "worker:tg_am01",
+      display_name: "Amir Hassan",
+      state: "open",
+      assignee: null,
+      summary: "Question about Amsterdam pickup",
+    },
+    {
+      case_id: "e1000000-0000-4000-8000-000000000002",
+      conversation_id: "conv_wa_b3_2",
+      channel: "WhatsApp",
+      worker_ref: "worker:waha_ot02",
+      display_name: "Tomek Kowal",
+      state: "open",
+      assignee: null,
+      summary: "Utrecht housing key",
+    },
+  ]);
+
+  const initialSearch = mounted.getSearchInput();
+  assert.ok(initialSearch);
+  initialSearch.focus();
+  assert.equal(mounted.getActiveElement(), initialSearch);
+
+  // Keystroke 1: "a"
+  mounted.typeSearchChar("a");
+  const afterA = mounted.getSearchInput();
+  assert.ok(afterA);
+  assert.equal(afterA.value, "a", "Search input must hold 'a' after first keystroke");
+  assert.equal(mounted.getActiveElement(), afterA, "Focus must remain on #dkSearch after first keystroke");
+  assert.equal(afterA.selectionStart, 1);
+
+  // Keystroke 2: "m" -> "am"
+  mounted.typeSearchChar("m");
+  const afterAm = mounted.getSearchInput();
+  assert.ok(afterAm);
+  assert.equal(afterAm.value, "am", "Search input must hold 'am' after second keystroke");
+  assert.equal(mounted.getActiveElement(), afterAm, "Focus must remain on #dkSearch after second keystroke");
+  assert.equal(afterAm.selectionStart, 2);
+
+  // Board filtered down to matching card
+  const cols = extractColumns(mounted.getListHtml());
+  assert.deepEqual(cols.unassigned?.cardIds, ["e1000000-0000-4000-8000-000000000001"]);
 });
