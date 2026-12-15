@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Worker Desk · Flextalent4U (Stage 1)</title>
+  <title>Worker Desk · Flextalent4U</title>
   <link rel="stylesheet" href="/desk.css" />
 </head>
 <body>
@@ -12,18 +12,18 @@
       <div class="dk-brand-mark">fj</div>
       <p class="eyebrow" data-i18n="eyebrow">Flextalent4U internal</p>
       <h1 id="dkLoginH">Worker Desk</h1>
-      <p class="dk-lsub" data-i18n="loginSub">Sign in to manage worker support cases (Stage 1, no AI).</p>
+      <p class="dk-lsub" data-i18n="loginSub">Sign in to answer worker messages.</p>
       <label class="dk-field">
         <span data-i18n="username">Username</span>
         <input type="text" id="dkUser" placeholder="joost / elvijs / dorine" required />
       </label>
       <label class="dk-field">
         <span data-i18n="password">Password</span>
-        <input type="password" id="dkPass" placeholder="Same as username (Stage 1)" required />
+        <input type="password" id="dkPass" placeholder="Password" required />
       </label>
       <p class="dk-err" id="dkLoginErr" role="alert" hidden></p>
       <button type="submit" class="btn btn-p dk-full" data-i18n="loginBtn">Log in</button>
-      <p class="dk-note" data-i18n="loginNotice">Stage 1 simple login (username = password). Final invite-only + MFA + recovery (A8e–f) comes later.</p>
+      <p class="dk-note" data-i18n="loginNotice">Sign in with your team account.</p>
     </form>
   </section>
 
@@ -38,7 +38,7 @@
         </button>
       </div>
       <div class="dk-top-r">
-        <button type="button" class="dk-ks" id="dkKillSwitch" title="Global automation kill switch (A7d)"></button>
+        <button type="button" class="dk-ks" id="dkKillSwitch" title="Automatic replies"></button>
         <button type="button" class="dk-duty" id="dkDuty" role="switch" aria-checked="true">
           <i aria-hidden="true"></i><span id="dkDutyLbl">On duty</span>
         </button>
@@ -52,20 +52,18 @@
       </div>
     </header>
 
-    <div class="dk-today" id="dkToday" aria-live="polite"></div>
+    <div class="dk-today" id="dkToday" aria-live="polite" hidden></div>
     <div class="dk-banner" id="dkBanner" role="alert" hidden></div>
 
     <div class="dk-main" id="dkMain">
-      <nav class="dk-side" id="dkSide" aria-label="Queues and views"></nav>
-      <section class="dk-list" id="dkList" aria-label="Case list"></section>
+      <nav class="dk-side" id="dkSide" aria-label="Desk navigation"></nav>
+      <section class="dk-list" id="dkList" aria-label="Moderator board"></section>
       <section class="dk-case" id="dkCase" aria-live="polite"></section>
     </div>
 
     <nav class="dk-phone-tabs" id="dkPhoneTabs" aria-label="Mobile navigation">
-      <button type="button" data-ptab="cases" aria-current="page">Cases</button>
-      <button type="button" data-ptab="mine">Mine</button>
-      <button type="button" data-ptab="queues">Queues</button>
-      <button type="button" data-ptab="more">More</button>
+      <button type="button" data-ptab="board" aria-current="page">Board</button>
+      <button type="button" data-ptab="faqs">FAQs</button>
     </nav>
   </div>
 
