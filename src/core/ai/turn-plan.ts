@@ -14,6 +14,7 @@
 //     with the question attached verbatim, and an improvement-queue entry;
 //   - at most ONE clarification question per conversation, only when it names the queue that needs the one fact.
 // A plan never resolves a case: every case starts open and closes only when a person confirms the outcome.
+import type { ImprovementDraft, ImprovementReason } from "../cases/improvement-queue.ts";
 import type { CaseQueue, CaseSeverity, CaseVisibility, Environment } from "../persistence/database.ts";
 import { cardIsCurrent, containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
 import {
@@ -46,21 +47,6 @@ export interface CaseRoute {
   severity: CaseSeverity;
   visibility: CaseVisibility;
   state: "open";
-}
-
-export type ImprovementReason =
-  | "no_card_match"
-  | "conflict"
-  | "draft_language"
-  | "no_card_in_language"
-  | "second_clarification"
-  | "rejected_model_output";
-
-export interface ImprovementDraft {
-  question: string;
-  language: SupportedWorkerLanguage | "unknown";
-  near_miss_card_id: string | null;
-  reason: ImprovementReason;
 }
 
 export type EscalationTopic = "safety" | "handoff" | "complaint" | "sick" | "pay";
