@@ -25,7 +25,7 @@
       faqStatusLabel: "Status", faqFallbackLabel: "If no answer fits, send to",
       faqOwnerLabel: "Owner (needed to make it live)", faqApproverLabel: "Approved by (needed to make it live)",
       faqCheckByLabel: "Check again before", faqSourceLabel: "Source",
-      faqEditTitle: "Edit answer", faqServeNote: "Only live answers without a clash are sent to workers.",
+      faqEditTitle: "Edit answer", faqServeNote: "Right now the bot only sends live English answers, one per topic. Other languages are kept ready but not sent.",
       faqBumpNote: "Saving a live answer makes version {next} and keeps version {cur} under Earlier versions.",
       faqVersions: "{n} version(s)", faqCurrent: "Current", faqVersion: "Version {v}",
       faqTech: "Technical info", faqTechId: "Answer ID", faqTechCode: "Topic code", faqTechEnv: "Environment",
@@ -35,24 +35,32 @@
       faqImportOffline: "Works offline: nothing is fetched from Notion.", faqImportGo: "Check and import as Draft", close: "Close",
       faqSaved: "Saved {id} ({lang}).", faqImported: "Imported {n} answer(s) as Draft.",
       faqSaveFailed: "Could not save the answer.", faqImportFailed: "Import refused.",
-      faqSummary: "{live} of {answers} live · {topics} topics",
+      faqSummary: "{live} of {answers} live · bot sends {sent} · {topics} topics",
       faqLangGroup: "Show answers in", faqLangAll: "All",
       faqSynthAll: "Test answers. These are example texts for the trial, not your company's rules. Workers on the test numbers do get them.",
       faqSynthSome: "{n} of {t} answers are test answers: example texts for the trial, not your company's rules.",
       faqSynthOne: "Test answer: example text for the trial, not your company's rules.",
       faqMissingLang: "{n} topic(s) have no {lang} answer yet.",
       faqNoMatch: "No answers match “{q}”.",
-      faqNotLive: "{n} not live", faqLangsOf: "Languages for {topic}",
+      faqLangsOf: "Languages for {topic}", faqAlt: "alternative {n}",
       faqReviewBtn: "Check change", faqReviewTitle: "Check your change before saving",
       faqConfirmLive: "Save and go live", faqKeepEditing: "Keep editing",
       faqNoChanges: "Nothing has changed yet. Edit the answer first.",
       faqNow: "Now", faqAfter: "After saving", faqEmptyValue: "(empty)",
-      faqEffectLive: "Workers who ask about “{topic}” in {lang} get the new text straight away.",
-      faqEffectGoLive: "The bot starts sending this answer to workers who ask about “{topic}” in {lang}.",
-      faqEffectOff: "The bot stops sending this answer. Workers who ask about “{topic}” in {lang} go to {team}.",
-      faqEffectDraft: "Workers do not get this answer while it is a draft.",
+      faqEffectLive: "Workers who ask about “{topic}” get the new text straight away.",
+      faqEffectGoLive: "The bot starts sending this answer to workers who ask about “{topic}”.",
+      faqEffectOff: "The bot stops sending this answer ({reason}). Workers who ask about “{topic}” then go to the staff queue.",
+      faqEffectNotSent: "Workers do not get this text: {reason}.",
       faqEffectSameText: "Workers keep getting the same text.",
-      faqEffectClash: "This answer clashes with another live answer, so it cannot be saved as Live. Retire the other answer first, or save this one as Draft or Retired.",
+      faqEffectClash: "Another live answer already covers “{topic}” in {lang}, so this one cannot be saved as Live. Retire the other answer first, or save this one as Draft or Retired.",
+      faqBotYes: "The bot sends this answer to workers.",
+      faqBotNo: "The bot does not send this answer: {reason}.",
+      faqWhyNot: {
+        lang: "the bot only sends English answers for now", status: "it is not Live",
+        real: "only test answers are sent during this trial", approver: "no approver is filled in",
+        dates: "today is outside its valid dates", clash: "another live answer covers the same topic and language",
+        id: "its answer ID has an unexpected format", text: "the text is too long or contains an ID number",
+      },
       faqTopics: {
         bsn_info: "BSN number", first_day_checklist: "First day checklist", housing_checkin_time: "Housing check-in time",
         loonheffingskorting: "Payroll tax credit (loonheffingskorting)", pay_day: "Pay day", payslip_location: "Where to find the payslip",
@@ -191,7 +199,7 @@
       faqStatusLabel: "Status", faqFallbackLabel: "Geen passend antwoord? Stuur naar",
       faqOwnerLabel: "Eigenaar (nodig om live te zetten)", faqApproverLabel: "Goedgekeurd door (nodig om live te zetten)",
       faqCheckByLabel: "Opnieuw controleren vóór", faqSourceLabel: "Bron",
-      faqEditTitle: "Antwoord wijzigen", faqServeNote: "Alleen live antwoorden zonder botsing worden naar medewerkers gestuurd.",
+      faqEditTitle: "Antwoord wijzigen", faqServeNote: "Op dit moment stuurt de bot alleen live Engelse antwoorden, één per onderwerp. Andere talen staan klaar maar worden niet verstuurd.",
       faqBumpNote: "Opslaan van een live antwoord maakt versie {next} en bewaart versie {cur} bij Eerdere versies.",
       faqVersions: "{n} versie(s)", faqCurrent: "Huidig", faqVersion: "Versie {v}",
       faqTech: "Technische info", faqTechId: "Antwoord-ID", faqTechCode: "Onderwerpcode", faqTechEnv: "Omgeving",
@@ -201,24 +209,32 @@
       faqImportOffline: "Werkt offline: er wordt niets uit Notion opgehaald.", faqImportGo: "Controleren en importeren als Concept", close: "Sluiten",
       faqSaved: "{id} ({lang}) opgeslagen.", faqImported: "{n} antwoord(en) geïmporteerd als Concept.",
       faqSaveFailed: "Antwoord opslaan is niet gelukt.", faqImportFailed: "Import geweigerd.",
-      faqSummary: "{live} van {answers} live · {topics} onderwerpen",
+      faqSummary: "{live} van {answers} live · bot stuurt {sent} · {topics} onderwerpen",
       faqLangGroup: "Toon antwoorden in", faqLangAll: "Alle",
       faqSynthAll: "Testantwoorden. Dit zijn voorbeeldteksten voor de proef, geen regels van jullie bedrijf. Medewerkers op de testnummers krijgen ze wel.",
       faqSynthSome: "{n} van {t} antwoorden zijn testantwoorden: voorbeeldteksten voor de proef, geen regels van jullie bedrijf.",
       faqSynthOne: "Testantwoord: voorbeeldtekst voor de proef, geen regel van jullie bedrijf.",
       faqMissingLang: "{n} onderwerp(en) hebben nog geen antwoord in het {lang}.",
       faqNoMatch: "Geen antwoorden gevonden voor “{q}”.",
-      faqNotLive: "{n} niet live", faqLangsOf: "Talen voor {topic}",
+      faqLangsOf: "Talen voor {topic}", faqAlt: "alternatief {n}",
       faqReviewBtn: "Wijziging controleren", faqReviewTitle: "Controleer je wijziging voor het opslaan",
       faqConfirmLive: "Opslaan en live zetten", faqKeepEditing: "Verder bewerken",
       faqNoChanges: "Er is nog niets gewijzigd. Pas eerst het antwoord aan.",
       faqNow: "Nu", faqAfter: "Na opslaan", faqEmptyValue: "(leeg)",
-      faqEffectLive: "Medewerkers die in het {lang} vragen naar “{topic}”, krijgen meteen de nieuwe tekst.",
-      faqEffectGoLive: "De bot gaat dit antwoord sturen naar medewerkers die in het {lang} vragen naar “{topic}”.",
-      faqEffectOff: "De bot stuurt dit antwoord niet meer. Medewerkers die in het {lang} vragen naar “{topic}”, gaan naar {team}.",
-      faqEffectDraft: "Medewerkers krijgen dit antwoord niet zolang het een concept is.",
+      faqEffectLive: "Medewerkers die vragen naar “{topic}”, krijgen meteen de nieuwe tekst.",
+      faqEffectGoLive: "De bot gaat dit antwoord sturen naar medewerkers die vragen naar “{topic}”.",
+      faqEffectOff: "De bot stuurt dit antwoord niet meer ({reason}). Medewerkers die vragen naar “{topic}”, gaan dan naar de wachtrij van het team.",
+      faqEffectNotSent: "Medewerkers krijgen deze tekst niet: {reason}.",
       faqEffectSameText: "Medewerkers krijgen dezelfde tekst als nu.",
-      faqEffectClash: "Dit antwoord botst met een ander live antwoord en kan dus niet als Live worden opgeslagen. Neem eerst het andere antwoord uit gebruik, of sla dit op als Concept of Uit gebruik.",
+      faqEffectClash: "Er is al een ander live antwoord voor “{topic}” in het {lang}, dus dit antwoord kan niet als Live worden opgeslagen. Neem eerst het andere antwoord uit gebruik, of sla dit op als Concept of Uit gebruik.",
+      faqBotYes: "De bot stuurt dit antwoord naar medewerkers.",
+      faqBotNo: "De bot stuurt dit antwoord niet: {reason}.",
+      faqWhyNot: {
+        lang: "de bot stuurt voorlopig alleen Engelse antwoorden", status: "het staat niet op Live",
+        real: "tijdens deze proef worden alleen testantwoorden verstuurd", approver: "er is geen goedkeurder ingevuld",
+        dates: "vandaag valt buiten de geldige datums", clash: "een ander live antwoord gaat over hetzelfde onderwerp en dezelfde taal",
+        id: "het antwoord-ID heeft een onverwachte vorm", text: "de tekst is te lang of bevat een identificatienummer",
+      },
       faqTopics: {
         bsn_info: "BSN-nummer", first_day_checklist: "Checklist eerste werkdag", housing_checkin_time: "Inchecktijd huisvesting",
         loonheffingskorting: "Loonheffingskorting", pay_day: "Betaaldag", payslip_location: "Waar staat de loonstrook",
@@ -360,7 +376,7 @@
     menuOpen: false,
     faqData: null,
     faqSearch: "",
-    faqLang: "all", // language filter for the FAQ list: "all" or a locale code
+    faqLang: "en", // language filter for the FAQ list: "all" or a locale code; a fresh page starts on English, the language the bot sends
     faqReview: null, // { key, body, before } while the moderator checks a change before saving
     faqEdit: null, // { key, vals } keeps typed values when going back from the check step
     faqNoChange: null, // key of the answer where "Check change" found nothing to save
@@ -992,19 +1008,42 @@
   const faqTopicLabel = (intent) =>
     L().faqTopics?.[intent] || humanize(intent).replace(/\b(bsn|iban|id|faq|kvk)\b/gi, (w) => w.toUpperCase());
 
-  // One entry per answer card (card_id), with its languages in a fixed order and its team.
+  // Mirror of the reply rules in src/core/routing/route.ts with the staging context (every channel routes with
+  // locale "en"): the bot sends a card only if it is the one approved, current, synthetic card for its topic in
+  // English. Returns null when the bot sends it, else the reason code it does not. Keep in step with route.ts.
+  const BOT_LOCALES = ["en"];
+  function faqWhyNotSent(card, allCards, today = new Date().toISOString().slice(0, 10)) {
+    if (!BOT_LOCALES.includes(card.locale)) return "lang";
+    if (card.status !== "approved") return "status";
+    if (!card.synthetic) return "real";
+    if (!String(card.approved_by ?? "").trim()) return "approver";
+    const from = String(card.effective_from ?? ""), until = String(card.review_by ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(until) || from > today || until < today) return "dates";
+    if (allCards.some((c) => c !== card && c.card_id !== card.card_id && c.intent === card.intent && c.locale === card.locale && c.status === "approved")) return "clash";
+    if (!/^FAQ-[A-Z0-9-]+$/.test(card.card_id) || !Number.isSafeInteger(card.version) || card.version < 1) return "id";
+    if (!String(card.text ?? "").trim() || Array.from(String(card.text)).length > 1000 || piiKind(card.text)) return "text";
+    return null;
+  }
+  const faqWhyText = (code) => L().faqWhyNot?.[code] || code;
+
+  // Other approved cards for the same topic and language: the server refuses a second live one.
+  const faqLivePeers = (card, allCards) =>
+    allCards.filter((c) => c.card_id !== card.card_id && c.intent === card.intent && c.locale === card.locale && c.status === "approved");
+
+  // One entry per topic (intent). Alternatives for the same topic and language (a clash) stay in the same row.
   function faqTopicGroups(cards) {
-    const byId = new Map();
+    const byIntent = new Map();
     for (const c of cards) {
-      if (!byId.has(c.card_id)) byId.set(c.card_id, { card_id: c.card_id, intent: c.intent, cards: [] });
-      byId.get(c.card_id).cards.push(c);
+      if (!byIntent.has(c.intent)) byIntent.set(c.intent, { intent: c.intent, cards: [] });
+      byIntent.get(c.intent).cards.push(c);
     }
-    const topics = [...byId.values()];
+    const topics = [...byIntent.values()];
     for (const t of topics) {
-      t.cards.sort((x, y) => faqLangRank(x.locale) - faqLangRank(y.locale) || x.locale.localeCompare(y.locale));
+      t.cards.sort((x, y) => faqLangRank(x.locale) - faqLangRank(y.locale) || x.locale.localeCompare(y.locale) || x.card_id.localeCompare(y.card_id));
       const lead = t.cards.find((c) => c.locale === "en") || t.cards[0];
       t.queue = lead.fallback_queue;
       t.label = faqTopicLabel(t.intent);
+      t.key = t.intent;
     }
     return topics.sort((x, y) => x.label.localeCompare(y.label, state.lang));
   }
@@ -1019,19 +1058,25 @@
   function faqMatches(topic, q) {
     if (!q) return true;
     const cards = state.faqLang === "all" ? topic.cards : topic.cards.filter((c) => c.locale === state.faqLang);
-    const hay = [topic.label, topic.intent, topic.card_id, COPY.en.faqTopics?.[topic.intent], COPY.nl.faqTopics?.[topic.intent]]
+    const hay = [topic.label, topic.intent, ...topic.cards.map((c) => c.card_id), COPY.en.faqTopics?.[topic.intent], COPY.nl.faqTopics?.[topic.intent]]
       .concat(cards.flatMap((c) => [c.text, ...(Array.isArray(c.aliases) ? c.aliases : [])]))
       .join(" ").toLowerCase();
     return hay.includes(q);
   }
 
-  function faqLangChip(c, selectedKey, topicLabel) {
+  // State word shown on the chip itself, so colour is never the only signal.
+  function faqChipState(c) {
+    return c.conflict ? "conflict" : c.status;
+  }
+  function faqLangChip(c, selectedKey, topicLabel, siblings) {
     const key = faqKeyOf(c);
-    const status = c.conflict ? "conflict" : c.status;
+    const stateCode = faqChipState(c);
     const stateWord = c.conflict ? L().faqClash : faqStatusLabel(c.status);
-    return `<button type="button" class="dk-flang s-${esc(status)}" data-faq-key="${esc(key)}"
-      aria-current="${key === selectedKey}" title="${esc(`${topicLabel} · ${langName(c.locale)} · ${stateWord}`)}"
-      aria-label="${esc(`${langName(c.locale)}, ${stateWord}`)}">${esc(String(c.locale).toUpperCase())}</button>`;
+    const same = siblings.filter((x) => x.locale === c.locale);
+    const alt = same.length > 1 ? ` · ${fmt(L().faqAlt, { n: same.indexOf(c) + 1 })}` : "";
+    return `<button type="button" class="dk-flang s-${esc(stateCode)}" data-faq-key="${esc(key)}"
+      aria-current="${key === selectedKey}" title="${esc(`${topicLabel} · ${langName(c.locale)} · ${stateWord}${alt} · ${clip(c.text, 80)}`)}"
+      aria-label="${esc(`${langName(c.locale)}, ${stateWord}${alt}`)}"><b>${esc(String(c.locale).toUpperCase())}</b><span>${esc(stateWord)}</span></button>`;
   }
 
   function faqRowsHtml() {
@@ -1040,7 +1085,7 @@
     const all = faqTopicGroups(fd.cards);
     const inLang = state.faqLang === "all" ? all : all.filter((t) => t.cards.some((c) => c.locale === state.faqLang));
     const shown = inLang.filter((t) => faqMatches(t, q));
-    const selectedTopic = (fd.cards.find((c) => faqKeyOf(c) === state.selectedFaqKey) || {}).card_id;
+    const selectedTopic = (fd.cards.find((c) => faqKeyOf(c) === state.selectedFaqKey) || {}).intent;
 
     const sections = QUEUE_CODES.concat([...new Set(shown.map((t) => t.queue))].filter((x) => !QUEUE_CODES.includes(x)))
       .map((queue) => ({ queue, topics: shown.filter((t) => t.queue === queue) }))
@@ -1051,21 +1096,16 @@
         <h3 class="dk-fsec-h"><span>${esc(labelOf(L().queues, sec.queue))}</span><span class="dk-fsec-n">${sec.topics.length}</span></h3>
         ${sec.topics.map((t) => {
           const pref = faqPreferredCard(t) || t.cards[0];
-          const notLive = t.cards.filter((c) => c.status !== "approved" || c.conflict).length;
-          const clash = t.cards.some((c) => c.conflict);
-          const langs = state.faqLang === "all" ? t.cards : t.cards.filter((c) => c.locale === state.faqLang);
           return `
-            <div class="dk-ftopic" role="listitem" aria-current="${t.card_id === selectedTopic}">
+            <div class="dk-ftopic" role="listitem" aria-current="${t.intent === selectedTopic}">
               <button type="button" class="dk-ftopic-main" data-faq-open="${esc(faqKeyOf(pref))}">
                 <span class="dk-ftopic-name">${esc(t.label)}</span>
                 <span class="dk-ftopic-prev">${esc(clip(pref.text, 120))}</span>
               </button>
               <div class="dk-ftopic-foot">
                 <span class="dk-flangs" role="group" aria-label="${esc(fmt(L().faqLangsOf, { topic: t.label }))}">
-                  ${langs.map((c) => faqLangChip(c, state.selectedFaqKey, t.label)).join("")}
+                  ${t.cards.map((c) => faqLangChip(c, state.selectedFaqKey, t.label, t.cards)).join("")}
                 </span>
-                ${clash ? `<span class="dk-pill p-conflict">${esc(L().faqClash)}</span>`
-                  : notLive ? `<span class="dk-pill p-draft">${esc(fmt(L().faqNotLive, { n: notLive }))}</span>` : ""}
               </div>
             </div>`;
         }).join("")}
@@ -1098,7 +1138,8 @@
   function renderFaqListAndEditor() {
     const fd = state.faqData || { cards: [], conflicts: [], servable_count: 0, total_count: 0 };
     if (state.faqLang !== "all" && !fd.cards.some((c) => c.locale === state.faqLang)) state.faqLang = "all";
-    const topicCount = new Set(fd.cards.map((c) => c.card_id)).size;
+    const topicCount = new Set(fd.cards.map((c) => c.intent)).size;
+    const sentCount = fd.cards.filter((c) => !faqWhyNotSent(c, fd.cards)).length;
     const synth = fd.cards.filter((c) => c.synthetic).length;
     const synthBanner = synth
       ? `<div class="dk-fsynth" role="note" id="dkFaqSynth">
@@ -1121,7 +1162,7 @@
           </div>
           <button type="button" class="btn btn-sm" id="dkFaqImportToggle">${esc(L().faqImportBtn)}</button>
         </div>
-        <p class="dk-note dk-fsum">${esc(fmt(L().faqSummary, { topics: topicCount, answers: fd.total_count, live: fd.servable_count }))}</p>
+        <p class="dk-note dk-fsum">${esc(fmt(L().faqSummary, { topics: topicCount, answers: fd.total_count, live: fd.servable_count, sent: sentCount }))}</p>
         <input type="search" id="dkFaqSearch" value="${esc(state.faqSearch)}" placeholder="${esc(L().faqSearchPlaceholder)}" aria-label="${esc(L().faqSearchPlaceholder)}" />
         <div class="dk-flangbar" id="dkFaqLangs" role="group" aria-label="${esc(L().faqLangGroup)}">${faqLangChipsHtml()}</div>
       </div>
@@ -1171,8 +1212,9 @@
 
     const topic = faqTopicLabel(sel.intent);
     const lang = langName(sel.locale);
-    const siblings = fd.cards.filter((c) => c.card_id === sel.card_id)
-      .sort((x, y) => faqLangRank(x.locale) - faqLangRank(y.locale) || x.locale.localeCompare(y.locale));
+    const siblings = fd.cards.filter((c) => c.intent === sel.intent)
+      .sort((x, y) => faqLangRank(x.locale) - faqLangRank(y.locale) || x.locale.localeCompare(y.locale) || x.card_id.localeCompare(y.card_id));
+    const whyNot = faqWhyNotSent(sel, fd.cards);
     const key = faqKeyOf(sel);
     const v = state.faqEdit && state.faqEdit.key === key ? state.faqEdit.vals : {
       text: sel.text, status: sel.status, fallback_queue: sel.fallback_queue,
@@ -1195,8 +1237,9 @@
           </div>
         </div>
         ${siblings.length > 1 ? `<div class="dk-flangs dk-flangs-ed" role="group" aria-label="${esc(fmt(L().faqLangsOf, { topic }))}">
-          ${siblings.map((c) => faqLangChip(c, key, topic).replace('class="dk-flang', 'class="dk-flang dk-flang-lg')).join("")}
+          ${siblings.map((c) => faqLangChip(c, key, topic, siblings).replace('class="dk-flang', 'class="dk-flang dk-flang-lg')).join("")}
         </div>` : ""}
+        <p class="dk-fbot ${whyNot ? "is-off" : "is-on"}" id="dkFaqBot">${esc(whyNot ? fmt(L().faqBotNo, { reason: faqWhyText(whyNot) }) : L().faqBotYes)}</p>
         <span class="dk-note">${esc(L().faqServeNote)}${sel.synthetic ? ` ${esc(L().faqSynthOne)}` : ""}</span>
       </div>
       <div class="dk-faq-wrap">
@@ -1285,21 +1328,26 @@
     return String(value);
   }
 
-  // What changes for workers, in plain words.
+  // What changes for workers, in plain words, judged with the same rules the bot uses (faqWhyNotSent).
   function faqEffects(sel, after) {
+    const cards = state.faqData?.cards || [];
     const topic = faqTopicLabel(sel.intent);
     const lang = langName(sel.locale);
-    const team = labelOf(L().queues, after.fallback_queue);
-    const wasLive = sel.status === "approved";
-    const isLive = after.status === "approved";
-    const textChanged = after.text !== sel.text;
+    if (after.status === "approved" && faqLivePeers(sel, cards).length) return [fmt(L().faqEffectClash, { topic, lang })];
+    const afterCard = { ...sel, ...after, approved_by: after.approved_by || null, conflict: false };
+    const others = cards.filter((c) => c !== sel);
+    const wasSent = !faqWhyNotSent(sel, cards);
+    const whyAfter = faqWhyNotSent(afterCard, others);
     const out = [];
-    if (isLive && sel.conflict) return [L().faqEffectClash];
-    if (wasLive && isLive) out.push(textChanged ? fmt(L().faqEffectLive, { topic, lang }) : L().faqEffectSameText);
-    else if (!wasLive && isLive) out.push(fmt(L().faqEffectGoLive, { topic, lang }));
-    else if (wasLive && !isLive) out.push(fmt(L().faqEffectOff, { topic, lang, team }));
-    else out.push(L().faqEffectDraft);
-    if (wasLive) out.push(fmt(L().faqBumpNote, { next: sel.version + 1, cur: sel.version }));
+    if (!whyAfter) {
+      if (!wasSent) out.push(fmt(L().faqEffectGoLive, { topic }));
+      else out.push(after.text !== sel.text ? fmt(L().faqEffectLive, { topic }) : L().faqEffectSameText);
+    } else if (wasSent) {
+      out.push(fmt(L().faqEffectOff, { topic, reason: faqWhyText(whyAfter) }));
+    } else {
+      out.push(fmt(L().faqEffectNotSent, { reason: faqWhyText(whyAfter) }));
+    }
+    if (sel.status === "approved") out.push(fmt(L().faqBumpNote, { next: sel.version + 1, cur: sel.version }));
     return out;
   }
 
@@ -1322,7 +1370,7 @@
         </div>`).join("");
     const confirmLabel = after.status === "approved" ? L().faqConfirmLive : L().faqSaveBtn;
     // The server refuses a second live answer for the same topic and language; say so here instead of failing on save.
-    const blocked = after.status === "approved" && sel.conflict;
+    const blocked = after.status === "approved" && faqLivePeers(sel, state.faqData?.cards || []).length > 0;
     return `
       <section class="dk-freview" id="dkFaqReview" role="region" aria-labelledby="dkFaqReviewTitle">
         <h4 id="dkFaqReviewTitle">${esc(L().faqReviewTitle)}</h4>
@@ -1350,7 +1398,7 @@
     const review = state.faqReview;
     const sel = state.faqData?.cards?.find((c) => faqKeyOf(c) === state.selectedFaqKey);
     if (!review || !sel || review.key !== faqKeyOf(sel)) return;
-    if (review.vals.status === "approved" && sel.conflict) return;
+    if (review.vals.status === "approved" && faqLivePeers(sel, state.faqData.cards).length) return;
     if (!piiAllowed(review.vals.text)) return;
     const btn = $("#dkFaqConfirmBtn");
     if (btn) btn.disabled = true;

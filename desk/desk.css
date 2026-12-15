@@ -273,10 +273,12 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-ftopic-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px 10px; }
 .dk-flangs { display: flex; flex-wrap: wrap; gap: 4px; }
 .dk-flang {
-  min-width: 34px; height: 26px; padding: 0 7px; border-radius: 6px; border: 1px solid transparent;
-  font: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.02em; cursor: pointer;
-  display: inline-grid; place-items: center;
+  min-width: 34px; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid transparent;
+  font: inherit; font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
 }
+.dk-flang b { font-weight: 700; letter-spacing: 0.02em; }
+.dk-flang span { font-weight: 500; }
 .dk-flang.s-approved { background: var(--teal-tint); color: var(--teal-text); }
 .dk-ftopic[aria-current="true"] .dk-flang.s-approved { background: var(--surface); }
 .dk-flang.s-draft { background: var(--surface); color: var(--time); border: 1px dashed var(--time); }
@@ -286,6 +288,9 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-flang[aria-current="true"] { outline: 2px solid var(--primary); outline-offset: 1px; }
 .dk-flang-lg { height: 32px; min-width: 44px; font-size: 13px; }
 .dk-flangs-ed { margin: 2px 0 6px; }
+.dk-fbot { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
+.dk-fbot.is-on { color: var(--teal-text); }
+.dk-fbot.is-off { color: var(--time); }
 .dk-fmissing { padding: 8px 4px 0; }
 .dk-ffields { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .dk-ffields:disabled { opacity: 0.6; }
