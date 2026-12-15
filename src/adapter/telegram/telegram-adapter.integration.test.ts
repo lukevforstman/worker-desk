@@ -1089,8 +1089,10 @@ test("V2 (e, f) Staff Desk channel badge ('Telegram' vs 'WhatsApp') on BOTH case
     // 4. Verify desk/desk.js renders channel badge in BOTH list & detail, and Telegram adapter has zero allowlist / DEMO ONLY strings
     const deskJs = readFileSync(new URL("../../../desk/desk.js", import.meta.url), "utf8");
     assert.ok(deskJs.includes("p-ch-${channel.toLowerCase()}"), "Desk UI must render channel badge");
-    assert.ok(deskJs.includes("Disclosure sent"), "Desk UI must display Disclosure sent");
-    assert.ok(deskJs.includes("OPTED OUT"), "Desk UI must display OPTED OUT");
+    // Plain staff wording (ENG-03 client panel): first-contact disclosure = "Intro sent", opted out = "Doesn't want messages", in EN and NL.
+    for (const label of ['disclosureSent: "Intro sent"', 'disclosureSent: "Intro verstuurd"', 'optedOut: "Doesn\'t want messages"', 'optedOut: "Wil geen berichten"']) {
+      assert.ok(deskJs.includes(label), `Desk UI must display ${label}`);
+    }
 
     for (const file of ["config.ts", "telegram-store.ts", "telegram-ingress.ts", "telegram-outbound.ts", "telegram-server.ts"]) {
       const src = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
@@ -2298,7 +2300,7 @@ test("/start probe 3: /start then real message creates 1 case without re-sending
     const disclosureSends = mockTg.requests.filter((r) => r.body.text === TELEGRAM_DISCLOSURE_TEXT.en);
     assert.equal(disclosureSends.length, 1, "Total disclosures delivered across /start + real message must be 1");
 
-    // Staff Desk shows Telegram channel + Disclosure sent on the created case
+    // Staff Desk shows Telegram channel + "Intro sent" on the created case
     const login = await fetch(`${deskUrl}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
