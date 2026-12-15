@@ -258,3 +258,123 @@ test("Blocker 5b: every entry is tied to a case (store and database)", async () 
     VALUES (${randomUUID()}::uuid, 'staging', 'c', ${randomUUID()}, ${await newCase()}, 'bsn 1234 56 789', 'en', 'no_card_match')`.execute(db));
   assert.equal(await count(), start);
 });
+
+// ---- Codex ENG-04 re-gate on #45 (head 1ad3fd0). Each probe names its blocker; examples are Codex's where given.
+
+const rawInsert = async (question: string, caseId: string) => {
+  assert.ok(db);
+  return sql`INSERT INTO faq_improvement_queue (entry_id, environment, conversation_id, source_event_id, case_id, question, language, reason)
+    VALUES (${randomUUID()}::uuid, 'staging', 'conv-synthetic-1', ${randomUUID()}, ${caseId}, ${question}, 'en', 'no_card_match')`.execute(db);
+};
+
+test("#45 re-gate 1 (separators): 9+ digits are refused however they are separated, by the store and the database", async () => {
+  assert.ok(db);
+  const caseId = await newCase();
+  const start = await count();
+  const shapes = [
+    "123 - 456 - 789", // Codex
+    "06 (1234) 5678", // Codex
+    "my bsn is 12 / 34 / 56 / 789",
+    "call +31 (0)6 - 1234 - 5678",
+    "1. 2. 3. 4. 5. 6. 7. 8. 9",
+    "account 1234 -- 5678 -- 9",
+  ];
+  for (const question of shapes) {
+    await assert.rejects(
+      recordImprovement(db, { environment: "staging", conversation_id: "conv-synthetic-1", source_event_id: randomUUID(), case_id: caseId, draft: draft({ question }) }),
+      ImprovementQueueRejected,
+      `store accepted ${question}`,
+    );
+    await assert.rejects(rawInsert(question, caseId), /check constraint/u, `database accepted ${question}`);
+  }
+  assert.equal(await count(), start);
+});
+
+test("#45 re-gate 2 (Unicode digits): 9+ digits in any digit script are refused, by the store and the database", async () => {
+  assert.ok(db);
+  const caseId = await newCase();
+  const start = await count();
+  const shapes = [
+    "١٢٣٤٥٦٧٨٩", // Codex: nine Arabic-Indic digits, direct SQL
+    "bsn ۱۲۳ ۴۵۶ ۷۸۹", // Extended Arabic-Indic, spaced
+    "१२३-४५६-७८९", // Devanagari, dashed
+    "１２３４５６７８９", // full-width
+    "\u{1D7CF}\u{1D7D0}\u{1D7D1}\u{1D7D2}\u{1D7D3}\u{1D7D4}\u{1D7D5}\u{1D7D6}\u{1D7D7}", // mathematical bold (outside the BMP)
+    "12٣٤ 5६7 8๙", // mixed scripts
+    "123 456 789", // Unicode spaces as separators
+    "123–456−789", // Unicode dashes as separators
+  ];
+  for (const question of shapes) {
+    await assert.rejects(
+      recordImprovement(db, { environment: "staging", conversation_id: "conv-synthetic-1", source_event_id: randomUUID(), case_id: caseId, draft: draft({ question }) }),
+      ImprovementQueueRejected,
+      `store accepted ${JSON.stringify(question)}`,
+    );
+    await assert.rejects(rawInsert(question, caseId), /check constraint/u, `database accepted ${JSON.stringify(question)}`);
+  }
+  assert.equal(await count(), start);
+});
+
+test("#45 re-gate 3 (system IDs): only genuine UUIDs and hex digests are set aside; a digit run behind hex letters is refused", async () => {
+  assert.ok(db);
+  const caseId = await newCase();
+  const start = await count();
+  const ok = { environment: "staging" as const, conversation_id: "conv-synthetic-1", case_id: caseId };
+  const refused: Array<[string, Parameters<typeof recordImprovement>[1]]> = [
+    ["source_event_id", { ...ok, source_event_id: "event-abcdefabcdefabc123456789", draft: draft() }],
+    ["source_event_id", { ...ok, source_event_id: "abcdef0123456789012345678", draft: draft() }],
+    ["conversation_id", { ...ok, conversation_id: "conv-abcdefabcdefabcdefab0612345678", source_event_id: randomUUID(), draft: draft() }],
+    ["conversation_id", { ...ok, conversation_id: "conv_waha_abcdefabcdefabc123456789", source_event_id: randomUUID(), draft: draft() }],
+    ["conversation_id", { ...ok, conversation_id: "conv-ab1234567890123456789012345", source_event_id: randomUUID(), draft: draft() }],
+    ["case_id", { ...ok, case_id: "case-deadbeefdeadbeefdea612345678", source_event_id: randomUUID(), draft: draft() }],
+  ];
+  for (const [field, entry] of refused) {
+    await assert.rejects(recordImprovement(db, entry), ImprovementQueueRejected, `${field} ${JSON.stringify(entry)}`);
+  }
+  assert.equal(await count(), start);
+
+  // Genuine shapes from the adapters still pass: UUID event IDs, conv-<32 hex>, conv_waha_<24 hex>, conv_tg_<24 hex>.
+  const { createHash } = await import("node:crypto");
+  for (let i = 0; i < 60; i++) {
+    const hex = createHash("sha256").update(`fictional-${i}`).digest("hex");
+    for (const conversation_id of [`conv-${hex.slice(0, 32)}`, `conv_waha_${hex.slice(0, 24)}`, `conv_tg_${hex.slice(0, 24)}`]) {
+      const r = await recordImprovement(db, { ...ok, conversation_id, source_event_id: randomUUID(), draft: draft() });
+      assert.equal(r.status, "recorded", conversation_id);
+    }
+  }
+});
+
+test("#45 re-gate 4 (keep): case FK, NOT NULL, replay, cascade, rollback scope and dormant startup all still hold", async () => {
+  assert.ok(db);
+  // A case that does not exist fails the foreign key, at the store and in SQL.
+  await assert.rejects(recordImprovement(db, {
+    environment: "staging", conversation_id: "conv-synthetic-1", source_event_id: randomUUID(), case_id: `case-missing-${randomUUID()}`, draft: draft(),
+  }));
+  await assert.rejects(rawInsert("Can I park at the fictional site?", `case-missing-${randomUUID()}`), /foreign key/u);
+
+  // Rollback removes only the table and its index: every other table, index and constraint is unchanged.
+  const shape = async () => {
+    assert.ok(db);
+    const idx = await sql<{ n: string }>`SELECT indexname AS n FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`.execute(db);
+    const con = await sql<{ n: string }>`SELECT conrelid::regclass::text || '.' || conname AS n FROM pg_constraint
+      WHERE connamespace = 'public'::regnamespace ORDER BY 1`.execute(db);
+    return { tables: await tables(), idx: idx.rows.map((r) => r.n), con: con.rows.map((r) => r.n) };
+  };
+  const withQueue = await shape();
+  await migrateFaqImprovementQueue(db, "down");
+  const without = await shape();
+  assert.deepEqual(without.tables, withQueue.tables.filter((t) => t !== "faq_improvement_queue"));
+  assert.deepEqual(without.idx, withQueue.idx.filter((i) => !i.startsWith("faq_improvement_queue") && i !== "idx_faq_improvement_queue_review"));
+  assert.deepEqual(without.con, withQueue.con.filter((c) => !c.startsWith("faq_improvement_queue.")));
+  await migrateFaqImprovementQueue(db, "up");
+
+  // Startup never applies 0009: only database.ts names it, and no runtime file calls its migrate function.
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const root = new URL("../../", import.meta.url);
+  const files = (readdirSync(root, { recursive: true }) as string[])
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+    .map((f) => f.replaceAll("\\", "/"));
+  const callers = files.filter((f) => /migrateFaqImprovementQueue|0009_faq_improvement_queue/u.test(readFileSync(join(root.pathname.replace(/^\/(\w:)/u, "$1"), f), "utf8")));
+  assert.deepEqual(callers, ["core/persistence/database.ts"]);
+});

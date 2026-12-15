@@ -34,12 +34,17 @@ const REASONS: ReadonlySet<ImprovementReason> = new Set([
 
 export class ImprovementQueueRejected extends Error {}
 
-// Identifier shapes, checked on text normalised like the FAQ GDPR guard (NFKC, every Unicode digit to ASCII, dashes):
-// - 9 or more digits with at most one separator between them: BSN in any grouping, phone numbers, account numbers;
+// Identifier shapes, checked on text normalised like the FAQ GDPR guard (NFKC, every Unicode digit to ASCII, Unicode
+// dashes to "-", Unicode spaces to " "):
+// - 9 or more digits, however they are separated: any number of spaces, dashes, dots, slashes, parentheses, plus
+//   signs or invisible joiners between them (BSN in any grouping, phone numbers, account numbers);
 // - IBAN-like: 2 letters + 2 digits, then 3 to 8 groups of 1-4 letters/digits, with 10 or more digits in all;
 // - passport / ID-document-like: 2 letters, an optional separator, 6 letters/digits and a digit, with 4 or more digits.
-// Dates (15-12-2026), times, week numbers and card codes (A4) stay below these lines.
-const DIGIT_RUN = /(?:\d[\s.\-/()+]?){8}\d/u;
+// Dates (15-12-2026), times (14:00) and card codes (A4) stay below these lines. Two numbers that reach 9 digits with
+// only separators between them ("week 48 15-12-2026") are refused too: the safe side is a false refusal.
+// Migration 0009 applies the same rule in SQL, with every Unicode digit script, for writes that bypass this store.
+const SEPARATOR = String.raw`[\s.\-/()+­·​-‍⁠⁄∕]`;
+const DIGIT_RUN = new RegExp(String.raw`\d(?:${SEPARATOR}*\d){8}`, "u");
 const IBAN_LIKE = /\b[A-Z]{2}\d{2}(?:[\s.\-]?[A-Z0-9]{1,4}){3,8}\b/giu;
 const DOCUMENT_LIKE = /\b[A-Z]{2}[\s-]?[A-Z0-9]{6}\d\b/giu;
 const digits = (m: string) => (m.match(/\d/gu) ?? []).length;
@@ -52,14 +57,19 @@ export function identifierShaped(raw: string): boolean {
   return false;
 }
 
-// System IDs (UUIDs, sha256-derived conversation IDs) are full of digits by design: those parts are set aside, and
-// whatever is left must not carry an identifier (for example a conversation ID built from a phone number).
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/giu;
-const HEX_DIGEST = /[0-9a-f]{24,64}/giu;
+// System IDs are full of digits by design. Only genuine ones are set aside, as whole tokens: UUIDs (event and case
+// IDs) and lowercase hex digests of exactly 24, 32 or 64 characters (the adapters' conv-, conv_waha_ and conv_tg_ IDs).
+// A "digest" that is only hex letters around one long digit run is not a hash: it stays in and is checked. Whatever
+// is left must not carry an identifier (for example a conversation ID built from a phone number).
+const UUID = /(?<![0-9A-Za-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Za-z])/gu;
+const HEX_DIGEST = /(?<![0-9A-Za-z])(?:[0-9a-f]{64}|[0-9a-f]{32}|[0-9a-f]{24})(?![0-9A-Za-z])/gu;
+const DIGITS_BEHIND_LETTERS = /^[a-f]*[0-9]{9,}[a-f]*$/u;
 
 function systemIdOk(id: unknown): id is string {
   if (typeof id !== "string" || !/^[A-Za-z0-9_:-]{1,160}$/u.test(id)) return false;
-  const rest = id.replace(UUID, "-").replace(HEX_DIGEST, (m) => (/[a-f]/iu.test(m) ? "-" : m));
+  const rest = id
+    .replace(UUID, "x")
+    .replace(HEX_DIGEST, (m) => (/[a-f]/u.test(m) && !DIGITS_BEHIND_LETTERS.test(m) ? "x" : m));
   return !identifierShaped(rest);
 }
 
