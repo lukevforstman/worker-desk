@@ -286,6 +286,45 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
   if (!triageExists.rows[0]?.exists) {
     await migrateTriageTaskDeskV1(db, "up");
   }
+
+  // Idempotent backfill for existing worker_profiles rows carrying legacy broken masks
+  // ("+31 6 **** rker", "Telegram (opaque)", "Worker worker", or raw phone digits).
+  await backfillWorkerProfileMasks(db);
+}
+
+/**
+ * Idempotently cleans existing worker_profiles rows in PostgreSQL so legacy broken masks
+ * ("+31 6 **** rker", "Telegram (opaque)", unmasked phone digits) and default ref names
+ * ("Worker worker", "Worker 2AB171") are backfilled to clean values without touching
+ * genuine masked phone numbers or real worker names.
+ */
+export async function backfillWorkerProfileMasks(
+  db: Kysely<PersistenceDatabase>,
+): Promise<{ updated: number }> {
+  const exists = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
+  `.execute(db);
+  if (!exists.rows[0]?.exists) {
+    return { updated: 0 };
+  }
+  const rows = await db
+    .selectFrom("worker_profiles")
+    .select(["worker_ref", "display_name", "masked_phone"])
+    .execute();
+  let updated = 0;
+  for (const row of rows) {
+    const nextName = sanitizeWorkerDisplayName(row.display_name);
+    const nextPhone = sanitizeMaskedPhone(row.masked_phone);
+    if (nextName !== row.display_name || nextPhone !== row.masked_phone) {
+      await sql`
+        UPDATE worker_profiles
+        SET display_name = ${nextName}, masked_phone = ${nextPhone}, updated_at = NOW()
+        WHERE worker_ref = ${row.worker_ref}
+      `.execute(db);
+      updated += 1;
+    }
+  }
+  return { updated };
 }
 
 export async function storeProtectedTranscript(
@@ -701,7 +740,7 @@ export async function reconcileUnknownReply(
 
 const RAW_WORKER_ID_RE =
   /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-const DEFAULT_WORKER_REF_NAME_RE = /^Worker\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,}|··[a-z]+)$/i;
+const DEFAULT_WORKER_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|[0-9a-f]{6,}|··[a-z]+))?$/i;
 
 /**
  * Returns true ONLY for a genuine masked phone number:

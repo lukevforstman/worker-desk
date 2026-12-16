@@ -121,7 +121,7 @@
       reopenedPrefix: "Reopened",
       assigneeLabel: "Assigned to", unassignedOpt: "Nobody",
       suggestedLabel: "Suggested", applyBtn: "Assign",
-      kv: { name: "Name", phone: "Phone", contact: "Contact", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
+      kv: { name: "Name", phone: "Phone", channel: "Channel", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
       opaqueContact: { Telegram: "Telegram (ID hidden)", WhatsApp: "WhatsApp (number hidden)", fallback: "{channel} (ID hidden)" },
       fields: {
         category: "Topic", priority: "Priority", due: "Due", language: "Language", nextAction: "Next action",
@@ -308,7 +308,7 @@
       reopenedPrefix: "Heropend",
       assigneeLabel: "Toegewezen aan", unassignedOpt: "Niemand",
       suggestedLabel: "Suggestie", applyBtn: "Toewijzen",
-      kv: { name: "Naam", phone: "Telefoon", contact: "Contact", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
+      kv: { name: "Naam", phone: "Telefoon", channel: "Kanaal", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
       opaqueContact: { Telegram: "Telegram (ID afgeschermd)", WhatsApp: "WhatsApp (nummer afgeschermd)", fallback: "{channel} (ID afgeschermd)" },
       fields: {
         category: "Onderwerp", priority: "Prioriteit", due: "Deadline", language: "Taal", nextAction: "Volgende actie",
@@ -385,7 +385,7 @@
   const NEXT_ACTION_CODES = ["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"];
   const QUEUE_CODES = ["intake", "operations", "payroll", "safety", "restricted_welfare"];
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-  const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,}|··[a-z]+))?$/i;
+  const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|[0-9a-f]{6,}|··[a-z]+))?$/i;
 
   const state = {
     lang: "en",
@@ -548,7 +548,9 @@
       const m = phone.match(/(\d{2,4})$/);
       if (m) return `${name} ··${m[1]}`;
     }
-    const ref = item?.worker_ref ?? item?.worker_profile?.worker_ref ?? item?.conversation_id ?? item?.case_id ?? "";
+    const ref = [item?.worker_ref, item?.worker_profile?.worker_ref, item?.conversation_id, item?.case_id]
+      .map((v) => String(v ?? "").trim())
+      .find(Boolean) || "";
     const code = opaqueWorkerCode(ref);
     return code ? `${name} #${code}` : name;
   }
@@ -1720,7 +1722,7 @@
     const openTasks = (tasks || []).filter((t) => t.status !== "done").length;
 
     const cleanPhone = genuineMaskedPhone(wp.masked_phone);
-    const contactLabel = cleanPhone ? kv.phone : kv.contact;
+    const contactLabel = cleanPhone ? kv.phone : kv.channel;
     const contactValue = cleanPhone || opaqueContactLabel(channelOf(k));
 
     return `

@@ -5,8 +5,10 @@
 //      unmasked phone digits are sanitized on read; genuine masked phones ("+31 6 **** 4821") are preserved.
 //   2. Frontend (real desk/desk.js): never renders "Worker ··aque", "Worker ··rker", "Telegram (opaque)",
 //      or "+31 6 **** rker"; gives distinct deterministic #XXXX tags to separate Telegram/WhatsApp opaque
-//      workers; shows "Contact" + localized privacy label (not "Phone") for opaque channels while keeping
-//      "Phone" ("Telefoon") for genuine masked phone numbers; works in both EN and NL.
+//      workers; shows "Channel" ("Kanaal" in NL) + localized privacy label (not "Phone") for opaque channels
+//      while keeping "Phone" ("Telefoon") for genuine masked phone numbers; works in both EN and NL.
+//   3. Backfill (backfillWorkerProfileMasks): idempotently cleans existing legacy DB rows without touching
+//      genuine masked phones or real names.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -23,7 +25,7 @@ import {
   openPersistenceDatabase,
 } from "../core/persistence/database.ts";
 import { createDeskServer } from "./desk-server.ts";
-import { ensureDeskTables } from "./desk-store.ts";
+import { backfillWorkerProfileMasks, ensureDeskTables } from "./desk-store.ts";
 
 const dataPath = "/var/lib/postgresql";
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", windowsHide: true }).trim();
@@ -271,6 +273,7 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
   const tgCase2Id = "11111111-1111-4111-8111-111111111103";
   const realPhoneCaseId = "11111111-1111-4111-8111-111111111104";
   const rawLeakCaseId = "11111111-1111-4111-8111-111111111105";
+  const emptyProfileCaseId = "11111111-1111-4111-8111-111111111106";
 
   // 1. Exact VPS Case 1 shape: WhatsApp worker with NO worker_profiles row
   await seedCase({
@@ -331,6 +334,18 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     state: "open",
     assignee: null,
     profile: { displayName: "Worker worker", maskedPhone: rawSyntheticPhone },
+  });
+  // 6. Empty profile row (blank display_name and blank masked_phone)
+  await seedCase({
+    inboxId,
+    caseId: emptyProfileCaseId,
+    conversationId: "conv_tg_empty_06",
+    workerRef: "worker:tg_00000000000000000000eeee",
+    queue: "intake",
+    supId: "SUP-11",
+    state: "open",
+    assignee: null,
+    profile: { displayName: "", maskedPhone: "" },
   });
 
   const server = createDeskServer({ db, environment: "staging", inboxId });
@@ -523,19 +538,24 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assert.notEqual(tg1NameEn, tg2NameEn, "Two distinct Telegram workers must have distinct board names");
     assert.notEqual(tg1NameEn, wa1NameEn, "Telegram and WhatsApp workers must have distinct board names");
 
-    // Open Telegram case -> Contact label (NOT Phone) + "Telegram (ID hidden)", zero "Telegram (opaque)"
+    // Open Telegram case -> Channel label (NOT Phone) + "Telegram (ID hidden)", zero "Telegram (opaque)"
     const tgDetailEn = await en.openCase(tgCase1Id);
-    assert.equal(tgDetailEn.includes("<dt>Contact</dt><dd>Telegram (ID hidden)</dd>"), true, `Expected Contact/Telegram (ID hidden) in EN, got: ${tgDetailEn.slice(0, 600)}`);
+    assert.equal(tgDetailEn.includes("<dt>Channel</dt><dd>Telegram (ID hidden)</dd>"), true, `Expected Channel/Telegram (ID hidden) in EN, got: ${tgDetailEn.slice(0, 600)}`);
     assert.equal(tgDetailEn.includes("<dt>Phone</dt>"), false, "Opaque Telegram case must NOT use Phone label");
     assert.equal(tgDetailEn.includes("Telegram (opaque)"), false);
     assert.equal(tgDetailEn.includes(tg1NameEn), true, "Opened case must show the exact same worker label as the board card");
 
-    // Open WhatsApp opaque fallback case -> Contact label (NOT Phone) + "WhatsApp (number hidden)"
+    // Open WhatsApp opaque fallback case -> Channel label (NOT Phone) + "WhatsApp (number hidden)"
     const waDetailEn = await en.openCase(wahaFallbackCaseId);
-    assert.equal(waDetailEn.includes("<dt>Contact</dt><dd>WhatsApp (number hidden)</dd>"), true);
+    assert.equal(waDetailEn.includes("<dt>Channel</dt><dd>WhatsApp (number hidden)</dd>"), true);
     assert.equal(waDetailEn.includes("<dt>Phone</dt>"), false, "Opaque WhatsApp fallback case must NOT use Phone label");
     assert.equal(waDetailEn.includes("··rker"), false);
     assert.equal(waDetailEn.includes("**** rker"), false);
+
+    // Open empty profile case -> Channel label (NOT Phone) + "Telegram (ID hidden)"
+    const emptyDetailEn = await en.openCase(emptyProfileCaseId);
+    assert.equal(emptyDetailEn.includes("<dt>Channel</dt><dd>Telegram (ID hidden)</dd>"), true);
+    assert.equal(emptyDetailEn.includes("<dt>Phone</dt>"), false);
 
     // Open genuine masked phone case -> Phone label + "+31 6 **** 4821"
     const realPhoneDetailEn = await en.openCase(realPhoneCaseId);
@@ -552,15 +572,39 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assert.notEqual(tg1NameNl, tg2NameNl);
 
     const tgDetailNl = await nl.openCase(tgCase1Id);
-    assert.equal(tgDetailNl.includes("<dt>Contact</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
+    assert.equal(tgDetailNl.includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
     assert.equal(tgDetailNl.includes("<dt>Telefoon</dt>"), false);
 
     const waDetailNl = await nl.openCase(wahaFallbackCaseId);
-    assert.equal(waDetailNl.includes("<dt>Contact</dt><dd>WhatsApp (nummer afgeschermd)</dd>"), true);
+    assert.equal(waDetailNl.includes("<dt>Kanaal</dt><dd>WhatsApp (nummer afgeschermd)</dd>"), true);
     assert.equal(waDetailNl.includes("<dt>Telefoon</dt>"), false);
+
+    const emptyDetailNl = await nl.openCase(emptyProfileCaseId);
+    assert.equal(emptyDetailNl.includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
+    assert.equal(emptyDetailNl.includes("<dt>Telefoon</dt>"), false);
 
     const realPhoneDetailNl = await nl.openCase(realPhoneCaseId);
     assert.equal(realPhoneDetailNl.includes("<dt>Telefoon</dt><dd>+31 6 **** 4821</dd>"), true);
+
+    // Now backfill existing legacy rows in PostgreSQL and prove idempotency + preservation of genuine row
+    const firstBackfill = await backfillWorkerProfileMasks(db);
+    assert.equal(firstBackfill.updated, 4, "Backfill must clean the 2 Telegram legacy rows + 1 raw-leak row + 1 empty display_name row");
+    const secondBackfill = await backfillWorkerProfileMasks(db);
+    assert.equal(secondBackfill.updated, 0, "Second backfill run must be idempotent (0 rows updated)");
+
+    const cleanedRows = await db
+      .selectFrom("worker_profiles")
+      .select(["worker_ref", "display_name", "masked_phone"])
+      .execute();
+    const cleanedByRef = new Map(cleanedRows.map((r) => [r.worker_ref, r]));
+    assert.equal(cleanedByRef.get("worker:tg_e84c948d0c891cebd52ab171")?.display_name, "Worker");
+    assert.equal(cleanedByRef.get("worker:tg_e84c948d0c891cebd52ab171")?.masked_phone, "");
+    assert.equal(cleanedByRef.get("worker:waha_11223344556677889900ccdd")?.display_name, "Worker");
+    assert.equal(cleanedByRef.get("worker:waha_11223344556677889900ccdd")?.masked_phone, "");
+    assert.equal(cleanedByRef.get("worker:waha_99887766554433221100aabb")?.display_name, "Marek Kowalski");
+    assert.equal(cleanedByRef.get("worker:waha_99887766554433221100aabb")?.masked_phone, "+31 6 **** 4821");
+    assert.equal(cleanedByRef.get("worker:tg_00000000000000000000eeee")?.display_name, "Worker");
+    assert.equal(cleanedByRef.get("worker:tg_00000000000000000000eeee")?.masked_phone, "");
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

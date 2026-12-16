@@ -1686,12 +1686,13 @@ test("Probe (j10): the desk warns before Confirm exactly when the server's save 
   assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
 });
 
-test("Fix 1 masking probe: defensive UI never renders Worker ··aque / ··rker / +31 6 **** rker / Telegram (opaque) / raw phone, keeps distinct #XXXX tags, and uses Contact label for opaque channels", async () => {
+test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty shapes — zero ··aque/··rker/fake phone mask, distinct #XXXX tags, Channel/Kanaal label for opaque channels", async () => {
   const tg1 = "99999999-1111-4111-8111-111111111111";
   const tg2 = "99999999-2222-4222-8222-222222222222";
   const waBad = "99999999-3333-4333-8333-333333333333";
   const waRaw = "99999999-4444-4444-8444-444444444444";
   const waGood = "99999999-5555-4555-8555-555555555555";
+  const emptyCase = "99999999-6666-4666-8666-666666666666";
   const rawSynthPhone = "+31600008888";
 
   const mounted = await mountBoard([
@@ -1750,6 +1751,17 @@ test("Fix 1 masking probe: defensive UI never renders Worker ··aque / ··rker
       assignee: null,
       summary: "Pickup confirmation",
     },
+    {
+      case_id: emptyCase,
+      conversation_id: "",
+      channel: "Telegram",
+      worker_ref: "",
+      display_name: "",
+      masked_phone: "",
+      state: "open",
+      assignee: null,
+      summary: "Empty profile fields check",
+    },
   ]);
 
   const listHtml = mounted.getListHtml();
@@ -1771,11 +1783,14 @@ test("Fix 1 masking probe: defensive UI never renders Worker ··aque / ··rker
   const nTg1 = cardName(listHtml, tg1);
   const nTg2 = cardName(listHtml, tg2);
   const nWaBad = cardName(listHtml, waBad);
+  const nEmpty = cardName(listHtml, emptyCase);
   assert.match(nTg1, /^Worker #[0-9A-F]{4}$/);
   assert.match(nTg2, /^Worker #[0-9A-F]{4}$/);
   assert.match(nWaBad, /^Worker #[0-9A-F]{4}$/);
+  assert.match(nEmpty, /^Worker #[0-9A-F]{4}$/, "Empty worker_ref falls back cleanly to case_id #XXXX tag");
   assert.notEqual(nTg1, nTg2, "Separate Telegram workers must never share the same display label");
   assert.notEqual(nTg1, nWaBad);
+  assert.notEqual(nTg1, nEmpty);
 
   // Search by #XXXX tag finds the matching Telegram case
   mounted.setSearch(nTg2.split(" ")[1]!);
@@ -1783,18 +1798,18 @@ test("Fix 1 masking probe: defensive UI never renders Worker ··aque / ··rker
   assert.deepEqual(filteredCols.unassigned?.cardIds, [tg2]);
   mounted.setSearch("");
 
-  // Opening Telegram opaque case uses Contact label (not Phone) and "Telegram (ID hidden)"
+  // Opening Telegram opaque case uses Channel label (not Phone) and "Telegram (ID hidden)"
   await mounted.openCase(tg1);
   const tgHtml = mounted.getCaseHtml();
-  assert.equal(tgHtml.includes("<dt>Contact</dt><dd>Telegram (ID hidden)</dd>"), true);
+  assert.equal(tgHtml.includes("<dt>Channel</dt><dd>Telegram (ID hidden)</dd>"), true);
   assert.equal(tgHtml.includes("<dt>Phone</dt>"), false);
   assert.equal(visibleText(tgHtml).includes("Telegram (opaque)"), false);
   assert.equal(visibleText(tgHtml).includes(nTg1), true);
 
-  // Opening WhatsApp legacy broken mask uses Contact label (not Phone) and "WhatsApp (number hidden)"
+  // Opening WhatsApp legacy broken mask uses Channel label (not Phone) and "WhatsApp (number hidden)"
   await mounted.openCase(waBad);
   const waBadHtml = mounted.getCaseHtml();
-  assert.equal(waBadHtml.includes("<dt>Contact</dt><dd>WhatsApp (number hidden)</dd>"), true);
+  assert.equal(waBadHtml.includes("<dt>Channel</dt><dd>WhatsApp (number hidden)</dd>"), true);
   assert.equal(waBadHtml.includes("<dt>Phone</dt>"), false);
   assert.equal(visibleText(waBadHtml).includes("··rker"), false);
   assert.equal(visibleText(waBadHtml).includes("**** rker"), false);
@@ -1803,25 +1818,35 @@ test("Fix 1 masking probe: defensive UI never renders Worker ··aque / ··rker
   await mounted.openCase(waRaw);
   const waRawHtml = mounted.getCaseHtml();
   assert.equal(waRawHtml.includes(rawSynthPhone), false);
-  assert.equal(waRawHtml.includes("<dt>Contact</dt><dd>WhatsApp (number hidden)</dd>"), true);
+  assert.equal(waRawHtml.includes("<dt>Channel</dt><dd>WhatsApp (number hidden)</dd>"), true);
 
   // Opening genuine masked phone keeps Phone label and "+31 6 **** 4821"
   await mounted.openCase(waGood);
   const waGoodHtml = mounted.getCaseHtml();
   assert.equal(waGoodHtml.includes("<dt>Phone</dt><dd>+31 6 **** 4821</dd>"), true);
 
-  // Switch to NL and confirm Dutch labels + Medewerker #XXXX (including bare backend display_name: "Worker")
+  // Opening empty profile case uses Channel label (not Phone) and renders cleanly with zero broken mask
+  await mounted.openCase(emptyCase);
+  const emptyHtml = mounted.getCaseHtml();
+  assert.equal(emptyHtml.includes("<dt>Channel</dt><dd>Telegram (ID hidden)</dd>"), true);
+  assert.equal(emptyHtml.includes("<dt>Phone</dt>"), false);
+  assert.equal(visibleText(emptyHtml).includes(nEmpty), true);
+
+  // Switch to NL and confirm Dutch Kanaal/Telefoon labels + Medewerker #XXXX
   mounted.setLang("nl");
   const nlList = mounted.getListHtml();
   assert.equal(visibleText(nlList).includes("··aque"), false);
   assert.equal(visibleText(nlList).includes("··rker"), false);
   assert.match(cardName(nlList, tg1), /^Medewerker #[0-9A-F]{4}$/);
+  assert.match(cardName(nlList, emptyCase), /^Medewerker #[0-9A-F]{4}$/);
   assert.equal(cardName(nlList, waGood), "Medewerker ··4821", "Bare display_name 'Worker' must localize to 'Medewerker' in NL");
   await mounted.openCase(tg1);
-  assert.equal(mounted.getCaseHtml().includes("<dt>Contact</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
   assert.equal(mounted.getCaseHtml().includes("<dt>Telefoon</dt>"), false);
   await mounted.openCase(waBad);
-  assert.equal(mounted.getCaseHtml().includes("<dt>Contact</dt><dd>WhatsApp (nummer afgeschermd)</dd>"), true);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Kanaal</dt><dd>WhatsApp (nummer afgeschermd)</dd>"), true);
+  await mounted.openCase(emptyCase);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
   await mounted.openCase(waGood);
   assert.equal(mounted.getCaseHtml().includes("<dt>Telefoon</dt><dd>+31 6 **** 4821</dd>"), true);
 });
