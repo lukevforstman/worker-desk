@@ -552,7 +552,7 @@
     return /(?<!\d)\d{2,4}$/.test(trimmed) ? trimmed : "";
   }
 
-  // Deterministic 8-hex (32-bit) dual-lane finalized tag for opaque workers.
+  // Deterministic 16-hex (64-bit) dual-lane cross-mixed finalized tag for opaque workers.
   function opaqueWorkerCode(ref) {
     const s = String(ref ?? "").trim();
     if (!s) return "";
@@ -560,14 +560,18 @@
     let h2 = 0x9e3779b9;
     for (let i = 0; i < s.length; i += 1) {
       const c = s.charCodeAt(i);
-      h1 ^= c;
-      h1 = Math.imul(h1, 0x01000193);
-      h2 ^= (c + Math.imul(i + 1, 31)) | 0;
-      h2 = Math.imul(h2, 0x85ebca6b);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + Math.imul(i + 1, 31)), 0x85ebca6b);
+      h1 ^= h2 >>> 13;
+      h2 ^= h1 >>> 11;
     }
+    h1 ^= s.length;
+    h2 ^= Math.imul(s.length, 0x27d4eb2d);
     h1 ^= h1 >>> 16; h1 = Math.imul(h1, 0x85ebca6b); h1 ^= h1 >>> 13; h1 = Math.imul(h1, 0xc2b2ae35); h1 ^= h1 >>> 16;
     h2 ^= h2 >>> 16; h2 = Math.imul(h2, 0xc2b2ae35); h2 ^= h2 >>> 13; h2 = Math.imul(h2, 0x27d4eb2d); h2 ^= h2 >>> 16;
-    return ((h1 ^ h2) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    const hi = ((h1 ^ (h2 >>> 16)) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    const lo = ((h2 ^ (h1 >>> 16)) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    return hi + lo;
   }
 
   function opaqueContactLabel(channel) {
@@ -577,7 +581,7 @@
   }
 
   // When no real name is known: use last 2-4 digits of a genuine masked phone ("Worker ··4821"),
-  // or a deterministic 8-hex opaque tag ("Worker #7F2A91C4") for opaque channels. Never slices words like "aque" or "rker".
+  // or a deterministic 16-hex opaque tag ("Worker #7F2A91C4B80E135D") for opaque channels. Never slices words like "aque" or "rker".
   function workerLabel(item) {
     const name = workerDisplayName(item);
     if (name !== L().workerFallback) return name;

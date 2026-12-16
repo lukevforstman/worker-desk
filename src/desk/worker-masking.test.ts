@@ -178,6 +178,8 @@ test("defaultWorkerProfile and sanitizeWorkerProfile cover waha, telegram, phone
     ["Worker ··aque", undefined],
     ["Worker ··rker", undefined],
     ["Worker #A9BF3C12", undefined],
+    ["Worker #A9BF3C12D4E5F607", undefined],
+    ["Medewerker #A9BF3C12D4E5F607", undefined],
     ["Medewerker worker", undefined],
     ["worker:tg_e84c948d0c891cebd52ab171", undefined],
   ] as const) {

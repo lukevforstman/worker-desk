@@ -1687,7 +1687,7 @@ test("Probe (j10): the desk warns before Confirm exactly when the server's save 
   assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
 });
 
-test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fake, phone, and empty shapes — 8+ hex distinct tags, zero ··aque/··rker/fake phone mask, Channel/Kanaal label for opaque channels", async () => {
+test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fake, phone, and empty shapes — 16+ hex distinct tags, zero ··aque/··rker/fake phone mask, Channel/Kanaal label for opaque channels", async () => {
   const tg1 = "99999999-1111-4111-8111-111111111111";
   const tg2 = "99999999-2222-4222-8222-222222222222";
   const waBad = "99999999-3333-4333-8333-333333333333";
@@ -1820,12 +1820,12 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fa
     ["legacyNum", nLegacyNum],
     ["tgFake", nTgFake],
   ] as const) {
-    assert.match(got, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex tag for ${label}, got "${got}"`);
+    assert.match(got, /^Worker #[0-9A-F]{16,}$/, `Expected 16+ hex tag for ${label}, got "${got}"`);
   }
   const distinct = new Set([nTg1, nTg2, nWaBad, nEmpty, nLegacyNum, nTgFake]);
-  assert.equal(distinct.size, 6, "All 6 distinct opaque/legacy workers must have distinct 8+ hex labels");
+  assert.equal(distinct.size, 6, "All 6 distinct opaque/legacy workers must have distinct 16+ hex labels");
 
-  // Search by 8+ hex tag finds the matching Telegram case
+  // Search by 16+ hex tag finds the matching Telegram case
   mounted.setSearch(nTg2.split(" ")[1]!);
   const filteredCols = extractColumns(mounted.getListHtml());
   assert.deepEqual(filteredCols.unassigned?.cardIds, [tg2]);
@@ -1879,13 +1879,13 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fa
   assert.equal(emptyHtml.includes("<dt>Phone</dt>"), false);
   assert.equal(visibleText(emptyHtml).includes(nEmpty), true);
 
-  // Switch to NL and confirm Dutch Kanaal/Telefoon labels + Medewerker #XXXXXXXX
+  // Switch to NL and confirm Dutch Kanaal/Telefoon labels + Medewerker #16HEX
   mounted.setLang("nl");
   const nlList = mounted.getListHtml();
   assert.equal(visibleText(nlList).includes("··aque"), false);
   assert.equal(visibleText(nlList).includes("··rker"), false);
-  assert.match(cardName(nlList, tg1), /^Medewerker #[0-9A-F]{8,}$/);
-  assert.match(cardName(nlList, emptyCase), /^Medewerker #[0-9A-F]{8,}$/);
+  assert.match(cardName(nlList, tg1), /^Medewerker #[0-9A-F]{16,}$/);
+  assert.match(cardName(nlList, emptyCase), /^Medewerker #[0-9A-F]{16,}$/);
   assert.equal(cardName(nlList, waGood), "Medewerker ··4821", "Bare display_name 'Worker' must localize to 'Medewerker' in NL");
   await mounted.openCase(tg1);
   assert.equal(mounted.getCaseHtml().includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
@@ -1897,7 +1897,7 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fa
   await mounted.openCase(waGood);
   assert.equal(mounted.getCaseHtml().includes("<dt>Telefoon</dt><dd>+31 6 **** 4821</dd>"), true);
 
-  // Collision stress check: 200 sequential opaque workers render 200 distinct 8+ hex tags on the board
+  // Board render check: 200 sequential opaque workers render 200 distinct 16+ hex tags on the board
   const bulkSpecs: CaseSpec[] = Array.from({ length: 200 }, (_, idx) => ({
     case_id: `88880000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
     conversation_id: idx % 2 === 0 ? `conv_tg_bulk_${idx}` : `conv_waha_bulk_${idx}`,
@@ -1914,7 +1914,37 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fa
   const bulkNames = [...bulkHtml.matchAll(/<b class="dk-card-name">([^<]+)<\/b>/g)].map((m) => m[1]!.trim());
   assert.equal(bulkNames.length, 200);
   for (const name of bulkNames) {
-    assert.match(name, /^Worker #[0-9A-F]{8,}$/);
+    assert.match(name, /^Worker #[0-9A-F]{16,}$/);
   }
-  assert.equal(new Set(bulkNames).size, 200, "200 sequential workers must produce 200 distinct 8+ hex tags with 0 collisions");
+  assert.equal(new Set(bulkNames).size, 200, "200 sequential workers must produce 200 distinct 16+ hex tags with 0 collisions");
+
+  // Large-sample collision test: 100,000 distinct refs through desk/desk.js's real opaqueWorkerCode (exceeds 32-bit birthday bound 65,536)
+  const deskJsSource = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
+  const fnMatch = deskJsSource.match(/function opaqueWorkerCode\(ref\)\s*\{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, "Expected opaqueWorkerCode(ref) definition in desk/desk.js");
+  const realOpaqueWorkerCode = vm.runInNewContext(`(${fnMatch[0]})`, { Math, String }) as (ref: string) => string;
+
+  const SAMPLE_SIZE = 100_000;
+  const seenTags = new Set<string>();
+  for (let i = 0; i < SAMPLE_SIZE; i += 1) {
+    const ref =
+      i % 4 === 0
+        ? `worker:tg_${i.toString(16).padStart(24, "0")}`
+        : i % 4 === 1
+          ? `worker:waha_${i.toString(16).padStart(24, "0")}`
+          : i % 4 === 2
+            ? `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`
+            : `worker:tg_seq_${i}`;
+    const tag = realOpaqueWorkerCode(ref);
+    assert.match(tag, /^[0-9A-F]{16,}$/, `Expected 16+ hex tag for ${ref}, got "${tag}"`);
+    seenTags.add(tag);
+  }
+  assert.equal(seenTags.size, SAMPLE_SIZE, `Expected 0 collisions across ${SAMPLE_SIZE} distinct worker refs`);
+  assert.equal(
+    realOpaqueWorkerCode("worker:tg_e84c948d0c891cebd52ab171"),
+    realOpaqueWorkerCode("worker:tg_e84c948d0c891cebd52ab171"),
+    "opaqueWorkerCode must be strictly deterministic",
+  );
+  assert.equal(realOpaqueWorkerCode(""), "");
+  assert.equal(realOpaqueWorkerCode("   "), "");
 });

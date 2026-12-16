@@ -567,12 +567,12 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     const legacyNumNameEn = cardNameFor(enBoard, legacyNumFakeCaseId);
     const tgConvFakeNameEn = cardNameFor(enBoard, tgConvFakePhoneCaseId);
 
-    assert.match(tg1NameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for Telegram 1, got "${tg1NameEn}"`);
-    assert.match(tg2NameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for Telegram 2, got "${tg2NameEn}"`);
-    assert.match(wa1NameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for WhatsApp fallback, got "${wa1NameEn}"`);
-    assert.match(legacyNumNameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for legacy numeric fake, got "${legacyNumNameEn}"`);
-    assert.match(tgConvFakeNameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for conv_tg fake phone, got "${tgConvFakeNameEn}"`);
-    assert.equal(new Set([tg1NameEn, tg2NameEn, wa1NameEn, legacyNumNameEn, tgConvFakeNameEn]).size, 5, "All 5 distinct workers must have distinct 8+ hex board names");
+    assert.match(tg1NameEn, /^Worker #[0-9A-F]{16,}$/, `Expected 16+ hex Worker tag for Telegram 1, got "${tg1NameEn}"`);
+    assert.match(tg2NameEn, /^Worker #[0-9A-F]{16,}$/, `Expected 16+ hex Worker tag for Telegram 2, got "${tg2NameEn}"`);
+    assert.match(wa1NameEn, /^Worker #[0-9A-F]{16,}$/, `Expected 16+ hex Worker tag for WhatsApp fallback, got "${wa1NameEn}"`);
+    assert.match(legacyNumNameEn, /^Worker #[0-9A-F]{16,}$/, `Expected 16+ hex Worker tag for legacy numeric fake, got "${legacyNumNameEn}"`);
+    assert.match(tgConvFakeNameEn, /^Worker #[0-9A-F]{16,}$/, `Expected 16+ hex Worker tag for conv_tg fake phone, got "${tgConvFakeNameEn}"`);
+    assert.equal(new Set([tg1NameEn, tg2NameEn, wa1NameEn, legacyNumNameEn, tgConvFakeNameEn]).size, 5, "All 5 distinct workers must have distinct 16+ hex board names");
 
     // Open Telegram case -> Channel label (NOT Phone) + "Telegram (ID hidden)", zero "Telegram (opaque)"
     const tgDetailEn = await en.openCase(tgCase1Id);
@@ -604,7 +604,7 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assert.equal(nlBoard.includes("··rker"), false);
     const tg1NameNl = cardNameFor(nlBoard, tgCase1Id);
     const tg2NameNl = cardNameFor(nlBoard, tgCase2Id);
-    assert.match(tg1NameNl, /^Medewerker #[0-9A-F]{8,}$/, `Expected 8+ hex Medewerker tag in NL, got "${tg1NameNl}"`);
+    assert.match(tg1NameNl, /^Medewerker #[0-9A-F]{16,}$/, `Expected 16+ hex Medewerker tag in NL, got "${tg1NameNl}"`);
     assert.notEqual(tg1NameNl, tg2NameNl);
 
     const tgDetailNl = await nl.openCase(tgCase1Id);
