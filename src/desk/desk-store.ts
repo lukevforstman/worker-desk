@@ -699,14 +699,62 @@ export async function reconcileUnknownReply(
   });
 }
 
-function defaultWorkerProfile(workerRef: string, environment: Environment, language: WorkerLanguage = "en"): WorkerProfileRow {
-  const short = workerRef.slice(0, 6);
+const RAW_WORKER_ID_RE =
+  /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const DEFAULT_WORKER_REF_NAME_RE = /^Worker\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,}|··[a-z]+)$/i;
+
+/**
+ * Returns true ONLY for a genuine masked phone number:
+ *   - allowed phone/mask characters only (+, digits, spaces, (), ., -, *, •)
+ *   - at least two mask characters (* or •)
+ *   - no contiguous 5+ digit run and at most 7 visible digits total
+ *   - ends in 2-4 ASCII digits (e.g. "+31 6 **** 4821")
+ * Rejects broken slices ("+31 6 **** rker"), opaque labels ("Telegram (opaque)"),
+ * unmasked raw phone numbers ("+31600009999"), and over-exposed masked strings.
+ */
+export function isGenuineMaskedPhone(raw: string | null | undefined): boolean {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return false;
+  if (!/^[+\d\s().*•-]+$/.test(trimmed)) return false;
+  if (!/[*•]{2,}/.test(trimmed)) return false;
+  if (/\d{5,}/.test(trimmed)) return false;
+  const digitCount = (trimmed.match(/\d/g) ?? []).length;
+  if (digitCount > 7) return false;
+  return /(?<!\d)\d{2,4}$/.test(trimmed);
+}
+
+export function sanitizeMaskedPhone(raw: string | null | undefined): string {
+  const trimmed = String(raw ?? "").trim();
+  return isGenuineMaskedPhone(trimmed) ? trimmed : "";
+}
+
+export function sanitizeWorkerDisplayName(raw: string | null | undefined): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || RAW_WORKER_ID_RE.test(trimmed) || DEFAULT_WORKER_REF_NAME_RE.test(trimmed)) {
+    return "Worker";
+  }
+  return trimmed;
+}
+
+export function sanitizeWorkerProfile(profile: WorkerProfileRow): WorkerProfileRow {
+  return {
+    ...profile,
+    display_name: sanitizeWorkerDisplayName(profile.display_name),
+    masked_phone: sanitizeMaskedPhone(profile.masked_phone),
+  };
+}
+
+export function defaultWorkerProfile(
+  workerRef: string,
+  environment: Environment,
+  language: WorkerLanguage = "en",
+): WorkerProfileRow {
   return {
     worker_ref: workerRef,
     environment,
-    display_name: `Worker ${short}`,
+    display_name: "Worker",
     language,
-    masked_phone: `+31 6 **** ${short.slice(-4).padStart(4, "0")}`,
+    masked_phone: "",
     site_code: null,
     pickup_code: null,
     housing_code: null,
@@ -1045,7 +1093,7 @@ export async function loadScopedDeskState(
     const prof = profileMap.get(c.worker_ref);
     const language: WorkerLanguage = meta?.language ?? prof?.language ?? "en";
     const workerProfile: WorkerProfileRow = prof
-      ? {
+      ? sanitizeWorkerProfile({
           worker_ref: prof.worker_ref,
           environment: prof.environment,
           display_name: prof.display_name,
@@ -1055,7 +1103,7 @@ export async function loadScopedDeskState(
           pickup_code: prof.pickup_code,
           housing_code: prof.housing_code,
           opt_in_status: prof.opt_in_status,
-        }
+        })
       : defaultWorkerProfile(c.worker_ref, environment, language);
 
     const caseTasks = tasksByCase.get(c.case_id) ?? [];
@@ -1315,7 +1363,7 @@ export async function loadScopedCaseDetail(
   };
 
   const workerProfile: WorkerProfileRow = profRow
-    ? {
+    ? sanitizeWorkerProfile({
         worker_ref: profRow.worker_ref,
         environment: profRow.environment,
         display_name: profRow.display_name,
@@ -1325,7 +1373,7 @@ export async function loadScopedCaseDetail(
         pickup_code: profRow.pickup_code,
         housing_code: profRow.housing_code,
         opt_in_status: profRow.opt_in_status,
-      }
+      })
     : defaultWorkerProfile(kase.worker_ref, environment, triage.language);
 
   const suggestedAssignee = suggestAssigneeForCase(kase.queue, triage.language, staffDirectory);

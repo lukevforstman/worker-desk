@@ -98,6 +98,7 @@ interface CaseSpec {
   channel: "Telegram" | "WhatsApp";
   worker_ref: string;
   display_name: string;
+  masked_phone?: string;
   sup_id?: string;
   state: "open" | "claimed" | "waiting" | "resolved";
   assignee: string | null;
@@ -156,7 +157,7 @@ function buildCaseData(spec: CaseSpec) {
       worker_ref: spec.worker_ref,
       display_name: spec.display_name,
       language: "en",
-      masked_phone: "+31 6 **** 0001",
+      masked_phone: spec.masked_phone ?? "+31 6 **** 0001",
       site_code: "SITE-01",
       pickup_code: null,
       housing_code: null,
@@ -1683,4 +1684,144 @@ test("Probe (j10): the desk warns before Confirm exactly when the server's save 
   assert.equal(visibleText(pay.getCaseHtml()).includes("The server refuses this save: Approved by must be a role or name, not a number."), true);
   await pay.confirmFaq();
   assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
+});
+
+test("Fix 1 masking probe: defensive UI never renders Worker ··aque / ··rker / +31 6 **** rker / Telegram (opaque) / raw phone, keeps distinct #XXXX tags, and uses Contact label for opaque channels", async () => {
+  const tg1 = "99999999-1111-4111-8111-111111111111";
+  const tg2 = "99999999-2222-4222-8222-222222222222";
+  const waBad = "99999999-3333-4333-8333-333333333333";
+  const waRaw = "99999999-4444-4444-8444-444444444444";
+  const waGood = "99999999-5555-4555-8555-555555555555";
+  const rawSynthPhone = "+31600008888";
+
+  const mounted = await mountBoard([
+    {
+      case_id: tg1,
+      conversation_id: "conv_tg_54c8716e96f79e3e6918f54e",
+      channel: "Telegram",
+      worker_ref: "worker:tg_e84c948d0c891cebd52ab171",
+      display_name: "Worker 2AB171",
+      masked_phone: "Telegram (opaque)",
+      state: "claimed",
+      assignee: "staff-joost",
+      summary: "Shift start question",
+    },
+    {
+      case_id: tg2,
+      conversation_id: "conv_tg_99a11223344556677889900a",
+      channel: "Telegram",
+      worker_ref: "worker:tg_f6f5a8bbfcb9ca563acf72d6",
+      display_name: "Worker CF72D6",
+      masked_phone: "Telegram (opaque)",
+      state: "open",
+      assignee: null,
+      summary: "Housing arrival question",
+    },
+    {
+      case_id: waBad,
+      conversation_id: "conv_waha_fallback_01",
+      channel: "WhatsApp",
+      worker_ref: "worker:waha_a1008eb73e7adaaafa534a0e",
+      display_name: "Worker worker",
+      masked_phone: "+31 6 **** rker",
+      state: "claimed",
+      assignee: "staff-joost",
+      summary: "Missing hours on payslip",
+    },
+    {
+      case_id: waRaw,
+      conversation_id: "conv_waha_raw_02",
+      channel: "WhatsApp",
+      worker_ref: "worker:waha_11223344556677889900ccdd",
+      display_name: "Worker worker",
+      masked_phone: rawSynthPhone,
+      state: "open",
+      assignee: null,
+      summary: "Schedule check",
+    },
+    {
+      case_id: waGood,
+      conversation_id: "conv_wa_good_03",
+      channel: "WhatsApp",
+      worker_ref: "worker:waha_99887766554433221100aabb",
+      display_name: "Worker",
+      masked_phone: "+31 6 **** 4821",
+      state: "open",
+      assignee: null,
+      summary: "Pickup confirmation",
+    },
+  ]);
+
+  const listHtml = mounted.getListHtml();
+  const listText = visibleText(listHtml);
+  assert.equal(listText.includes("··aque"), false, "Must never slice 'aque' from Telegram (opaque)");
+  assert.equal(listText.includes("··rker"), false, "Must never slice 'rker' from +31 6 **** rker");
+  assert.equal(listText.includes("+31 6 **** rker"), false);
+  assert.equal(listText.includes("Telegram (opaque)"), false);
+  assert.equal(listText.includes(rawSynthPhone), false, "Must never show raw unmasked phone");
+  assert.equal(listText.includes("Worker ··4821"), true, "Genuine masked phone keeps last-4 digits disambiguator");
+
+  const cardName = (html: string, id: string) => {
+    const idx = html.indexOf(`data-id="${id}"`);
+    assert.notEqual(idx, -1);
+    const m = html.slice(idx, idx + 800).match(/<b class="dk-card-name">([^<]+)<\/b>/);
+    assert.ok(m);
+    return m[1]!.trim();
+  };
+  const nTg1 = cardName(listHtml, tg1);
+  const nTg2 = cardName(listHtml, tg2);
+  const nWaBad = cardName(listHtml, waBad);
+  assert.match(nTg1, /^Worker #[0-9A-F]{4}$/);
+  assert.match(nTg2, /^Worker #[0-9A-F]{4}$/);
+  assert.match(nWaBad, /^Worker #[0-9A-F]{4}$/);
+  assert.notEqual(nTg1, nTg2, "Separate Telegram workers must never share the same display label");
+  assert.notEqual(nTg1, nWaBad);
+
+  // Search by #XXXX tag finds the matching Telegram case
+  mounted.setSearch(nTg2.split(" ")[1]!);
+  const filteredCols = extractColumns(mounted.getListHtml());
+  assert.deepEqual(filteredCols.unassigned?.cardIds, [tg2]);
+  mounted.setSearch("");
+
+  // Opening Telegram opaque case uses Contact label (not Phone) and "Telegram (ID hidden)"
+  await mounted.openCase(tg1);
+  const tgHtml = mounted.getCaseHtml();
+  assert.equal(tgHtml.includes("<dt>Contact</dt><dd>Telegram (ID hidden)</dd>"), true);
+  assert.equal(tgHtml.includes("<dt>Phone</dt>"), false);
+  assert.equal(visibleText(tgHtml).includes("Telegram (opaque)"), false);
+  assert.equal(visibleText(tgHtml).includes(nTg1), true);
+
+  // Opening WhatsApp legacy broken mask uses Contact label (not Phone) and "WhatsApp (number hidden)"
+  await mounted.openCase(waBad);
+  const waBadHtml = mounted.getCaseHtml();
+  assert.equal(waBadHtml.includes("<dt>Contact</dt><dd>WhatsApp (number hidden)</dd>"), true);
+  assert.equal(waBadHtml.includes("<dt>Phone</dt>"), false);
+  assert.equal(visibleText(waBadHtml).includes("··rker"), false);
+  assert.equal(visibleText(waBadHtml).includes("**** rker"), false);
+
+  // Opening WhatsApp raw phone leak never displays raw phone
+  await mounted.openCase(waRaw);
+  const waRawHtml = mounted.getCaseHtml();
+  assert.equal(waRawHtml.includes(rawSynthPhone), false);
+  assert.equal(waRawHtml.includes("<dt>Contact</dt><dd>WhatsApp (number hidden)</dd>"), true);
+
+  // Opening genuine masked phone keeps Phone label and "+31 6 **** 4821"
+  await mounted.openCase(waGood);
+  const waGoodHtml = mounted.getCaseHtml();
+  assert.equal(waGoodHtml.includes("<dt>Phone</dt><dd>+31 6 **** 4821</dd>"), true);
+
+  // Switch to NL and confirm Dutch labels + Medewerker #XXXX (including bare backend display_name: "Worker")
+  mounted.setLang("nl");
+  const nlList = mounted.getListHtml();
+  assert.equal(visibleText(nlList).includes("··aque"), false);
+  assert.equal(visibleText(nlList).includes("··rker"), false);
+  assert.match(cardName(nlList, tg1), /^Medewerker #[0-9A-F]{4}$/);
+  assert.equal(cardName(nlList, waGood), "Medewerker ··4821", "Bare display_name 'Worker' must localize to 'Medewerker' in NL");
+  await mounted.openCase(tg1);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Contact</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Telefoon</dt>"), false);
+  await mounted.openCase(waBad);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Contact</dt><dd>WhatsApp (nummer afgeschermd)</dd>"), true);
+  await mounted.openCase(waGood);
+  assert.equal(mounted.getCaseHtml().includes("<dt>Telefoon</dt><dd>+31 6 **** 4821</dd>"), true);
 });

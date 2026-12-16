@@ -121,7 +121,8 @@
       reopenedPrefix: "Reopened",
       assigneeLabel: "Assigned to", unassignedOpt: "Nobody",
       suggestedLabel: "Suggested", applyBtn: "Assign",
-      kv: { name: "Name", phone: "Phone", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
+      kv: { name: "Name", phone: "Phone", contact: "Contact", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
+      opaqueContact: { Telegram: "Telegram (ID hidden)", WhatsApp: "WhatsApp (number hidden)", fallback: "{channel} (ID hidden)" },
       fields: {
         category: "Topic", priority: "Priority", due: "Due", language: "Language", nextAction: "Next action",
         waitingOn: "Waiting on", nextStep: "Next step", summary: "Summary",
@@ -307,7 +308,8 @@
       reopenedPrefix: "Heropend",
       assigneeLabel: "Toegewezen aan", unassignedOpt: "Niemand",
       suggestedLabel: "Suggestie", applyBtn: "Toewijzen",
-      kv: { name: "Naam", phone: "Telefoon", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
+      kv: { name: "Naam", phone: "Telefoon", contact: "Contact", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
+      opaqueContact: { Telegram: "Telegram (ID afgeschermd)", WhatsApp: "WhatsApp (nummer afgeschermd)", fallback: "{channel} (ID afgeschermd)" },
       fields: {
         category: "Onderwerp", priority: "Prioriteit", due: "Deadline", language: "Taal", nextAction: "Volgende actie",
         waitingOn: "Wacht op", nextStep: "Volgende stap", summary: "Samenvatting",
@@ -383,7 +385,7 @@
   const NEXT_ACTION_CODES = ["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"];
   const QUEUE_CODES = ["intake", "operations", "payroll", "safety", "restricted_welfare"];
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-  const DEFAULT_REF_NAME_RE = /^Worker\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,})/i;
+  const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,}|··[a-z]+))?$/i;
 
   const state = {
     lang: "en",
@@ -511,13 +513,44 @@
     return raw;
   }
 
-  // When no real name is known, add the last 4 characters of the masked phone so cards can be told apart.
+  function genuineMaskedPhone(raw) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed || !/^[+\d\s().*•-]+$/.test(trimmed) || !/[*•]{2,}/.test(trimmed) || /\d{5,}/.test(trimmed)) return "";
+    if ((trimmed.match(/\d/g) || []).length > 7) return "";
+    return /(?<!\d)\d{2,4}$/.test(trimmed) ? trimmed : "";
+  }
+
+  function opaqueWorkerCode(ref) {
+    const s = String(ref ?? "").trim();
+    if (!s) return "";
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    const folded = ((h >>> 16) ^ (h & 0xffff)) & 0xffff;
+    return folded.toString(16).toUpperCase().padStart(4, "0");
+  }
+
+  function opaqueContactLabel(channel) {
+    const ch = String(channel || "").trim() || "Chat";
+    const map = L().opaqueContact || {};
+    return map[ch] || fmt(map.fallback || "{channel} (ID hidden)", { channel: ch });
+  }
+
+  // When no real name is known: use last 2-4 digits of a genuine masked phone ("Worker ··4821"),
+  // or a deterministic 4-hex opaque tag ("Worker #7F2A") for opaque channels. Never slices words like "aque" or "rker".
   function workerLabel(item) {
     const name = workerDisplayName(item);
     if (name !== L().workerFallback) return name;
-    const phone = String(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "");
-    const tail = phone.replace(/[^0-9a-z]/gi, "").slice(-4);
-    return tail ? `${name} ··${tail}` : name;
+    const phone = genuineMaskedPhone(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "");
+    if (phone) {
+      const m = phone.match(/(\d{2,4})$/);
+      if (m) return `${name} ··${m[1]}`;
+    }
+    const ref = item?.worker_ref ?? item?.worker_profile?.worker_ref ?? item?.conversation_id ?? item?.case_id ?? "";
+    const code = opaqueWorkerCode(ref);
+    return code ? `${name} #${code}` : name;
   }
 
   function actorDisplayName(actor, staffDir, workerName) {
@@ -628,6 +661,7 @@
     if (!q) return true;
     const hay = [
       workerDisplayName(c),
+      workerLabel(c),
       channelOf(c),
       c.category || "",
       labelOf(L().categories, c.category),
@@ -1685,13 +1719,17 @@
     const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
     const openTasks = (tasks || []).filter((t) => t.status !== "done").length;
 
+    const cleanPhone = genuineMaskedPhone(wp.masked_phone);
+    const contactLabel = cleanPhone ? kv.phone : kv.contact;
+    const contactValue = cleanPhone || opaqueContactLabel(channelOf(k));
+
     return `
       <aside class="dk-dpane" id="dkDetails" aria-label="${esc(L().details)}">
         <section class="dk-card">
           <h3>${esc(L().workerCard)}</h3>
           <dl class="dk-kv">
             <dt>${esc(kv.name)}</dt><dd>${esc(wName)}</dd>
-            <dt>${esc(kv.phone)}</dt><dd>${esc(wp.masked_phone)}</dd>
+            <dt>${esc(contactLabel)}</dt><dd>${esc(contactValue)}</dd>
             <dt>${esc(kv.language)}</dt><dd>${esc(labelOf(L().languages, wp.language))}</dd>
             ${wp.site_code ? `<dt>${esc(kv.site)}</dt><dd>${esc(wp.site_code)}</dd>` : ""}
             ${wp.pickup_code ? `<dt>${esc(kv.pickup)}</dt><dd>${esc(wp.pickup_code)}</dd>` : ""}
@@ -1853,7 +1891,7 @@
     const channel = channelOf(k);
     // The composer names the channel from case.channel only (never guessed from the conversation id).
     const composerChannel = k.channel === "Telegram" ? "Telegram" : "WhatsApp";
-    const wName = workerLabel(wp);
+    const wName = workerLabel({ ...k, worker_profile: wp });
     const stateLbl = L().stateLabels[k.state] || k.state;
     const prioLbl = L().priorityLabels[triage.priority] || triage.priority;
     const autoLbl = L().autoModeLabels[conv.automation_state] || humanize(conv.automation_state);
