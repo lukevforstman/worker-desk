@@ -96,3 +96,18 @@ jobs:
           REQUIRED_CASES
           grep -Fx '# skipped 0' "$report"
           grep -Fx '# todo 0' "$report"
+      - name: Run and verify Worker Desk masking unit, UI and PostgreSQL tests
+        shell: bash
+        timeout-minutes: 5
+        env:
+          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
+        run: |
+          set -euo pipefail
+          for suite in worker-masking.test.ts moderator-board.test.ts worker-masking.integration.test.ts; do
+            report="$RUNNER_TEMP/$suite.tap"
+            node --test --test-reporter=tap "src/desk/$suite" | tee "$report"
+            grep -Eq '^# tests [1-9][0-9]*$' "$report"
+            grep -Fx '# fail 0' "$report"
+            grep -Fx '# skipped 0' "$report"
+            grep -Fx '# todo 0' "$report"
+          done

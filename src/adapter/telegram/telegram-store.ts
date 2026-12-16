@@ -212,12 +212,11 @@ export async function markTelegramDisclosed(
       SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
     `.execute(exec);
     if (hasProfiles.rows[0]?.exists) {
-      const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
       await sql`
         INSERT INTO worker_profiles
           (worker_ref, environment, display_name, language, masked_phone, opt_in_status, updated_at)
         VALUES
-          (${input.workerRef}, ${input.environment}, ${label}, ${lang}, 'Telegram (opaque)', 'opted_in', ${input.at}::timestamptz)
+          (${input.workerRef}, ${input.environment}, 'Worker', ${lang}, '', 'opted_in', ${input.at}::timestamptz)
         ON CONFLICT (worker_ref)
         DO UPDATE SET
           opt_in_status = CASE WHEN worker_profiles.opt_in_status = 'opted_out' THEN 'opted_out' ELSE 'opted_in' END,
@@ -525,12 +524,11 @@ export async function markTelegramOptedOut(
     `.execute(trx);
     if (hasProfiles.rows[0]?.exists) {
       const lang = input.language ?? "en";
-      const label = `Worker ${input.workerRef.slice(-6).toUpperCase()}`;
       await sql`
         INSERT INTO worker_profiles
           (worker_ref, environment, display_name, language, masked_phone, opt_in_status, updated_at)
         VALUES
-          (${input.workerRef}, ${input.environment}, ${label}, ${lang}, 'Telegram (opaque)', 'opted_out', ${input.at}::timestamptz)
+          (${input.workerRef}, ${input.environment}, 'Worker', ${lang}, '', 'opted_out', ${input.at}::timestamptz)
         ON CONFLICT (worker_ref)
         DO UPDATE SET
           opt_in_status = 'opted_out',

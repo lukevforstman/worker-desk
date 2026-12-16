@@ -121,7 +121,8 @@
       reopenedPrefix: "Reopened",
       assigneeLabel: "Assigned to", unassignedOpt: "Nobody",
       suggestedLabel: "Suggested", applyBtn: "Assign",
-      kv: { name: "Name", phone: "Phone", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
+      kv: { name: "Name", phone: "Phone", channel: "Channel", site: "Site", pickup: "Pickup point", housing: "Housing", messages: "Messages", intro: "Intro", language: "Language" },
+      opaqueContact: { Telegram: "Telegram (ID hidden)", WhatsApp: "WhatsApp (number hidden)", fallback: "{channel} (ID hidden)" },
       fields: {
         category: "Topic", priority: "Priority", due: "Due", language: "Language", nextAction: "Next action",
         waitingOn: "Waiting on", nextStep: "Next step", summary: "Summary",
@@ -307,7 +308,8 @@
       reopenedPrefix: "Heropend",
       assigneeLabel: "Toegewezen aan", unassignedOpt: "Niemand",
       suggestedLabel: "Suggestie", applyBtn: "Toewijzen",
-      kv: { name: "Naam", phone: "Telefoon", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
+      kv: { name: "Naam", phone: "Telefoon", channel: "Kanaal", site: "Locatie", pickup: "Ophaalpunt", housing: "Huisvesting", messages: "Berichten", intro: "Intro", language: "Taal" },
+      opaqueContact: { Telegram: "Telegram (ID afgeschermd)", WhatsApp: "WhatsApp (nummer afgeschermd)", fallback: "{channel} (ID afgeschermd)" },
       fields: {
         category: "Onderwerp", priority: "Prioriteit", due: "Deadline", language: "Taal", nextAction: "Volgende actie",
         waitingOn: "Wacht op", nextStep: "Volgende stap", summary: "Samenvatting",
@@ -383,7 +385,7 @@
   const NEXT_ACTION_CODES = ["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"];
   const QUEUE_CODES = ["intake", "operations", "payroll", "safety", "restricted_welfare"];
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-  const DEFAULT_REF_NAME_RE = /^Worker\s+(?:worker|wk_|tg_|waha_|[0-9a-f]{6,})/i;
+  const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|#[0-9a-f]{4,}|[0-9a-f]{6,}|··[a-z0-9]+))?$/i;
 
   const state = {
     lang: "en",
@@ -505,19 +507,94 @@
 
   // ---------- Display helpers ----------
 
+  function legacyDefaultMaskedPhone(ref) {
+    const s = String(ref ?? "").trim();
+    if (!s) return "";
+    const short = s.slice(0, 6);
+    return `+31 6 **** ${short.slice(-4).padStart(4, "0")}`;
+  }
+
+  function isLegacyDefaultName(raw, ref) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed || RAW_ID_RE.test(trimmed) || DEFAULT_REF_NAME_RE.test(trimmed)) return true;
+    const s = String(ref ?? "").trim();
+    if (!s) return false;
+    const lower = trimmed.toLowerCase();
+    const front6 = s.slice(0, 6).toLowerCase();
+    const back6 = s.slice(-6).toLowerCase();
+    if (front6 && (lower === `worker ${front6}` || lower === `medewerker ${front6}`)) return true;
+    if (back6.length >= 4 && (lower === `worker ${back6}` || lower === `medewerker ${back6}`)) return true;
+    return false;
+  }
+
   function workerDisplayName(item) {
     const raw = String(item?.worker_profile?.display_name ?? item?.display_name ?? "").trim();
-    if (!raw || RAW_ID_RE.test(raw) || DEFAULT_REF_NAME_RE.test(raw)) return L().workerFallback;
+    const ref = item?.worker_ref ?? item?.worker_profile?.worker_ref ?? "";
+    if (isLegacyDefaultName(raw, ref)) return L().workerFallback;
     return raw;
   }
 
-  // When no real name is known, add the last 4 characters of the masked phone so cards can be told apart.
+  function genuineMaskedPhone(raw, item) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed) return "";
+    const ref = String(item?.worker_ref ?? item?.worker_profile?.worker_ref ?? "").trim();
+    if ((item && channelOf(item) === "Telegram") || /^worker:tg_/i.test(ref)) return "";
+    if (/\(opaque\)/i.test(trimmed)) return "";
+    if (ref) {
+      const legacyMask = legacyDefaultMaskedPhone(ref);
+      if (legacyMask && trimmed.toLowerCase() === legacyMask.toLowerCase()) return "";
+      const back4 = ref.slice(-4);
+      const rawName = item?.worker_profile?.display_name ?? item?.display_name ?? "";
+      if ((!rawName || isLegacyDefaultName(rawName, ref)) && /^\d{4}$/.test(back4) && trimmed === `+31 6 **** ${back4}`) return "";
+    }
+    if (!/^[+\d\s().*•-]+$/.test(trimmed) || !/[*•]{2,}/.test(trimmed) || /\d{5,}/.test(trimmed)) return "";
+    if ((trimmed.match(/\d/g) || []).length > 7) return "";
+    return /(?<!\d)\d{2,4}$/.test(trimmed) ? trimmed : "";
+  }
+
+  // Deterministic 16-hex (64-bit) dual-lane cross-mixed finalized tag for opaque workers.
+  function opaqueWorkerCode(ref) {
+    const s = String(ref ?? "").trim();
+    if (!s) return "";
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 ^ (c + Math.imul(i + 1, 31)), 0x85ebca6b);
+      h1 ^= h2 >>> 13;
+      h2 ^= h1 >>> 11;
+    }
+    h1 ^= s.length;
+    h2 ^= Math.imul(s.length, 0x27d4eb2d);
+    h1 ^= h1 >>> 16; h1 = Math.imul(h1, 0x85ebca6b); h1 ^= h1 >>> 13; h1 = Math.imul(h1, 0xc2b2ae35); h1 ^= h1 >>> 16;
+    h2 ^= h2 >>> 16; h2 = Math.imul(h2, 0xc2b2ae35); h2 ^= h2 >>> 13; h2 = Math.imul(h2, 0x27d4eb2d); h2 ^= h2 >>> 16;
+    const hi = ((h1 ^ (h2 >>> 16)) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    const lo = ((h2 ^ (h1 >>> 16)) >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    return hi + lo;
+  }
+
+  function opaqueContactLabel(channel) {
+    const ch = String(channel || "").trim() || "Chat";
+    const map = L().opaqueContact || {};
+    return map[ch] || fmt(map.fallback || "{channel} (ID hidden)", { channel: ch });
+  }
+
+  // When no real name is known: use last 2-4 digits of a genuine masked phone ("Worker ··4821"),
+  // or a deterministic 16-hex opaque tag ("Worker #7F2A91C4B80E135D") for opaque channels. Never slices words like "aque" or "rker".
   function workerLabel(item) {
     const name = workerDisplayName(item);
     if (name !== L().workerFallback) return name;
-    const phone = String(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "");
-    const tail = phone.replace(/[^0-9a-z]/gi, "").slice(-4);
-    return tail ? `${name} ··${tail}` : name;
+    const phone = genuineMaskedPhone(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "", item);
+    if (phone) {
+      const m = phone.match(/(\d{2,4})$/);
+      if (m) return `${name} ··${m[1]}`;
+    }
+    const ref = [item?.worker_ref, item?.worker_profile?.worker_ref, item?.conversation_id, item?.case_id]
+      .map((v) => String(v ?? "").trim())
+      .find(Boolean) || "";
+    const code = opaqueWorkerCode(ref);
+    return code ? `${name} #${code}` : name;
   }
 
   function actorDisplayName(actor, staffDir, workerName) {
@@ -628,6 +705,7 @@
     if (!q) return true;
     const hay = [
       workerDisplayName(c),
+      workerLabel(c),
       channelOf(c),
       c.category || "",
       labelOf(L().categories, c.category),
@@ -1685,13 +1763,17 @@
     const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
     const openTasks = (tasks || []).filter((t) => t.status !== "done").length;
 
+    const cleanPhone = genuineMaskedPhone(wp.masked_phone, { ...k, worker_profile: wp });
+    const contactLabel = cleanPhone ? kv.phone : kv.channel;
+    const contactValue = cleanPhone || opaqueContactLabel(channelOf(k));
+
     return `
       <aside class="dk-dpane" id="dkDetails" aria-label="${esc(L().details)}">
         <section class="dk-card">
           <h3>${esc(L().workerCard)}</h3>
           <dl class="dk-kv">
             <dt>${esc(kv.name)}</dt><dd>${esc(wName)}</dd>
-            <dt>${esc(kv.phone)}</dt><dd>${esc(wp.masked_phone)}</dd>
+            <dt>${esc(contactLabel)}</dt><dd>${esc(contactValue)}</dd>
             <dt>${esc(kv.language)}</dt><dd>${esc(labelOf(L().languages, wp.language))}</dd>
             ${wp.site_code ? `<dt>${esc(kv.site)}</dt><dd>${esc(wp.site_code)}</dd>` : ""}
             ${wp.pickup_code ? `<dt>${esc(kv.pickup)}</dt><dd>${esc(wp.pickup_code)}</dd>` : ""}
@@ -1853,7 +1935,7 @@
     const channel = channelOf(k);
     // The composer names the channel from case.channel only (never guessed from the conversation id).
     const composerChannel = k.channel === "Telegram" ? "Telegram" : "WhatsApp";
-    const wName = workerLabel(wp);
+    const wName = workerLabel({ ...k, worker_profile: wp });
     const stateLbl = L().stateLabels[k.state] || k.state;
     const prioLbl = L().priorityLabels[triage.priority] || triage.priority;
     const autoLbl = L().autoModeLabels[conv.automation_state] || humanize(conv.automation_state);
