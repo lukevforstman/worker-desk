@@ -31,6 +31,7 @@ import {
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
 import { containsSensitiveIdentifier } from "../core/routing/route.ts";
 import { isSafeCoreMetaWamid, type MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
+import { sanitizeWorkerProfile } from "./worker-masking.ts";
 
 export const CONTROLLED_TAGS: readonly string[] = [
   "urgent_callback",
@@ -962,12 +963,13 @@ export async function upsertWorkerProfile(
   profile: WorkerProfileRow,
   at: string = new Date().toISOString(),
 ): Promise<WorkerProfileRow> {
+  const clean = sanitizeWorkerProfile(profile);
   await sql`
     INSERT INTO worker_profiles
       (worker_ref, environment, display_name, language, masked_phone, site_code, pickup_code, housing_code, opt_in_status, updated_at)
     VALUES
-      (${profile.worker_ref}, ${profile.environment}, ${profile.display_name}, ${profile.language}, ${profile.masked_phone},
-       ${profile.site_code}, ${profile.pickup_code}, ${profile.housing_code}, ${profile.opt_in_status}, ${at}::timestamptz)
+      (${clean.worker_ref}, ${clean.environment}, ${clean.display_name}, ${clean.language}, ${clean.masked_phone},
+       ${clean.site_code}, ${clean.pickup_code}, ${clean.housing_code}, ${clean.opt_in_status}, ${at}::timestamptz)
     ON CONFLICT (worker_ref)
     DO UPDATE SET
       display_name = EXCLUDED.display_name,
@@ -979,7 +981,7 @@ export async function upsertWorkerProfile(
       opt_in_status = EXCLUDED.opt_in_status,
       updated_at = EXCLUDED.updated_at
   `.execute(db);
-  return profile;
+  return clean;
 }
 
 export async function listWhatsappTemplates(db: Kysely<PersistenceDatabase>): Promise<WhatsappTemplateRow[]> {

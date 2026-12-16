@@ -25,7 +25,7 @@ import {
   openPersistenceDatabase,
 } from "../core/persistence/database.ts";
 import { createDeskServer } from "./desk-server.ts";
-import { backfillWorkerProfileMasks, ensureDeskTables } from "./desk-store.ts";
+import { backfillWorkerProfileMasks, ensureDeskTables, upsertWorkerProfile } from "./desk-store.ts";
 
 const dataPath = "/var/lib/postgresql";
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", windowsHide: true }).trim();
@@ -274,6 +274,8 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
   const realPhoneCaseId = "11111111-1111-4111-8111-111111111104";
   const rawLeakCaseId = "11111111-1111-4111-8111-111111111105";
   const emptyProfileCaseId = "11111111-1111-4111-8111-111111111106";
+  const legacyNumFakeCaseId = "11111111-1111-4111-8111-111111111107";
+  const tgConvFakePhoneCaseId = "11111111-1111-4111-8111-111111111108";
 
   // 1. Exact VPS Case 1 shape: WhatsApp worker with NO worker_profiles row
   await seedCase({
@@ -347,6 +349,30 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assignee: null,
     profile: { displayName: "", maskedPhone: "" },
   });
+  // 7. Legacy defaultWorkerProfile numeric-tail fake mask (worker_ref="wk1234" -> "+31 6 **** 1234")
+  await seedCase({
+    inboxId,
+    caseId: legacyNumFakeCaseId,
+    conversationId: "conv_wa_legacy_num_07",
+    workerRef: "wk1234",
+    queue: "intake",
+    supId: "SUP-11",
+    state: "open",
+    assignee: null,
+    profile: { displayName: "Worker wk1234", maskedPhone: "+31 6 **** 1234" },
+  });
+  // 8. Non-prefixed worker_ref linked to a conv_tg_* conversation carrying a fake masked phone
+  await seedCase({
+    inboxId,
+    caseId: tgConvFakePhoneCaseId,
+    conversationId: "conv_tg_non_prefixed_08",
+    workerRef: "opaque_tg_worker_08",
+    queue: "intake",
+    supId: "SUP-11",
+    state: "open",
+    assignee: null,
+    profile: { displayName: "Worker", maskedPhone: "+31 6 **** 4821" },
+  });
 
   const server = createDeskServer({ db, environment: "staging", inboxId });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -378,6 +404,9 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assert.equal(byId.get(realPhoneCaseId)?.worker_profile.display_name, "Marek Kowalski");
     assert.equal(byId.get(realPhoneCaseId)?.worker_profile.masked_phone, "+31 6 **** 4821");
     assert.equal(byId.get(rawLeakCaseId)?.worker_profile.masked_phone, "");
+    assert.equal(byId.get(legacyNumFakeCaseId)?.worker_profile.display_name, "Worker");
+    assert.equal(byId.get(legacyNumFakeCaseId)?.worker_profile.masked_phone, "");
+    assert.equal(byId.get(tgConvFakePhoneCaseId)?.worker_profile.masked_phone, "");
 
     // Verify GET /api/cases/:id sanitizes identically on detail view + timeline actor
     for (const id of [wahaFallbackCaseId, tgCase1Id, tgCase2Id, rawLeakCaseId]) {
@@ -447,7 +476,12 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
       const langBtnNl = makeEl(undefined, { lang: "nl" });
 
       vm.runInNewContext(deskJs, {
-        window: { location: { hash: "", href: `${baseUrl}/` }, addEventListener: () => {}, confirm: () => false },
+        window: {
+          matchMedia: () => ({ matches: false }),
+          location: { pathname: "/", hash: "", href: `${baseUrl}/` },
+          addEventListener: () => {},
+          confirm: () => false,
+        },
         document: {
           documentElement: { lang, dataset: {} },
           activeElement: null,
@@ -471,8 +505,10 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
           pendingFetches.push(p);
           return p;
         },
+        confirm: () => false,
+        crypto: globalThis.crypto,
         setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
-        URL, URLSearchParams, encodeURIComponent, decodeURIComponent, Date, Math, JSON, Array, Object, Map, Set, Promise, console,
+        URL, URLSearchParams, encodeURIComponent, decodeURIComponent, Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, Promise, console,
       });
 
       const flush = async () => {
@@ -484,10 +520,7 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
       await flush();
 
       if (lang === "nl") {
-        // Trigger NL switch if default booted in EN
-        for (const fn of listeners.get("click") ?? []) {
-          fn({ target: { closest: (sel: string) => (sel === "[data-lang]" ? langBtnNl : null) }, preventDefault: () => {} });
-        }
+        langBtnNl.onclick?.();
         await flush();
       }
 
@@ -531,12 +564,15 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     const tg1NameEn = cardNameFor(enBoard, tgCase1Id);
     const tg2NameEn = cardNameFor(enBoard, tgCase2Id);
     const wa1NameEn = cardNameFor(enBoard, wahaFallbackCaseId);
+    const legacyNumNameEn = cardNameFor(enBoard, legacyNumFakeCaseId);
+    const tgConvFakeNameEn = cardNameFor(enBoard, tgConvFakePhoneCaseId);
 
-    assert.match(tg1NameEn, /^Worker #[0-9A-F]{4}$/, `Expected Worker #XXXX for Telegram 1, got "${tg1NameEn}"`);
-    assert.match(tg2NameEn, /^Worker #[0-9A-F]{4}$/, `Expected Worker #XXXX for Telegram 2, got "${tg2NameEn}"`);
-    assert.match(wa1NameEn, /^Worker #[0-9A-F]{4}$/, `Expected Worker #XXXX for WhatsApp fallback, got "${wa1NameEn}"`);
-    assert.notEqual(tg1NameEn, tg2NameEn, "Two distinct Telegram workers must have distinct board names");
-    assert.notEqual(tg1NameEn, wa1NameEn, "Telegram and WhatsApp workers must have distinct board names");
+    assert.match(tg1NameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for Telegram 1, got "${tg1NameEn}"`);
+    assert.match(tg2NameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for Telegram 2, got "${tg2NameEn}"`);
+    assert.match(wa1NameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for WhatsApp fallback, got "${wa1NameEn}"`);
+    assert.match(legacyNumNameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for legacy numeric fake, got "${legacyNumNameEn}"`);
+    assert.match(tgConvFakeNameEn, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex Worker tag for conv_tg fake phone, got "${tgConvFakeNameEn}"`);
+    assert.equal(new Set([tg1NameEn, tg2NameEn, wa1NameEn, legacyNumNameEn, tgConvFakeNameEn]).size, 5, "All 5 distinct workers must have distinct 8+ hex board names");
 
     // Open Telegram case -> Channel label (NOT Phone) + "Telegram (ID hidden)", zero "Telegram (opaque)"
     const tgDetailEn = await en.openCase(tgCase1Id);
@@ -568,7 +604,7 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assert.equal(nlBoard.includes("··rker"), false);
     const tg1NameNl = cardNameFor(nlBoard, tgCase1Id);
     const tg2NameNl = cardNameFor(nlBoard, tgCase2Id);
-    assert.match(tg1NameNl, /^Medewerker #[0-9A-F]{4}$/, `Expected Medewerker #XXXX in NL, got "${tg1NameNl}"`);
+    assert.match(tg1NameNl, /^Medewerker #[0-9A-F]{8,}$/, `Expected 8+ hex Medewerker tag in NL, got "${tg1NameNl}"`);
     assert.notEqual(tg1NameNl, tg2NameNl);
 
     const tgDetailNl = await nl.openCase(tgCase1Id);
@@ -586,11 +622,39 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     const realPhoneDetailNl = await nl.openCase(realPhoneCaseId);
     assert.equal(realPhoneDetailNl.includes("<dt>Telefoon</dt><dd>+31 6 **** 4821</dd>"), true);
 
-    // Now backfill existing legacy rows in PostgreSQL and prove idempotency + preservation of genuine row
+    // Backfill existing legacy rows in PostgreSQL and prove provenance reasons, idempotency, and preservation of genuine row
     const firstBackfill = await backfillWorkerProfileMasks(db);
-    assert.equal(firstBackfill.updated, 4, "Backfill must clean the 2 Telegram legacy rows + 1 raw-leak row + 1 empty display_name row");
+    assert.equal(firstBackfill.checked, 7);
+    assert.equal(firstBackfill.updated, 6, "Backfill must clean all 6 legacy/opaque/raw/empty rows while preserving Marek Kowalski");
+    assert.deepEqual(firstBackfill.reasons, {
+      opaque_channel_phone: 3, // tgCase1 + tgCase2 + tgConvFakePhone (via conv_tg_% provenance)
+      legacy_fabricated_mask: 1, // wk1234 (+31 6 **** 1234)
+      invalid_or_raw_phone: 1, // rawLeakCase (+31600009999)
+      legacy_default_name: 5, // tgCase1 + tgCase2 + rawLeakCase + emptyProfile + wk1234
+    });
     const secondBackfill = await backfillWorkerProfileMasks(db);
     assert.equal(secondBackfill.updated, 0, "Second backfill run must be idempotent (0 rows updated)");
+    assert.deepEqual(secondBackfill.reasons, {
+      opaque_channel_phone: 0,
+      legacy_fabricated_mask: 0,
+      invalid_or_raw_phone: 0,
+      legacy_default_name: 0,
+    });
+
+    // Write-time provenance enforcement: upsertWorkerProfile must never persist a Telegram or legacy fake mask
+    const upsertedTg = await upsertWorkerProfile(db, {
+      worker_ref: "worker:tg_write_guard_09",
+      environment: "staging",
+      display_name: "Worker ARD_09",
+      language: "en",
+      masked_phone: "+31 6 **** 4821",
+      site_code: null,
+      pickup_code: null,
+      housing_code: null,
+      opt_in_status: "opted_in",
+    });
+    assert.equal(upsertedTg.display_name, "Worker");
+    assert.equal(upsertedTg.masked_phone, "");
 
     const cleanedRows = await db
       .selectFrom("worker_profiles")
@@ -605,6 +669,11 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     assert.equal(cleanedByRef.get("worker:waha_99887766554433221100aabb")?.masked_phone, "+31 6 **** 4821");
     assert.equal(cleanedByRef.get("worker:tg_00000000000000000000eeee")?.display_name, "Worker");
     assert.equal(cleanedByRef.get("worker:tg_00000000000000000000eeee")?.masked_phone, "");
+    assert.equal(cleanedByRef.get("wk1234")?.display_name, "Worker");
+    assert.equal(cleanedByRef.get("wk1234")?.masked_phone, "");
+    assert.equal(cleanedByRef.get("opaque_tg_worker_08")?.masked_phone, "");
+    assert.equal(cleanedByRef.get("worker:tg_write_guard_09")?.display_name, "Worker");
+    assert.equal(cleanedByRef.get("worker:tg_write_guard_09")?.masked_phone, "");
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

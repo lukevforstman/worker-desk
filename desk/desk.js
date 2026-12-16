@@ -385,7 +385,7 @@
   const NEXT_ACTION_CODES = ["review", "call", "reply", "escalate", "follow_up", "verify_docs", "cover_shift"];
   const QUEUE_CODES = ["intake", "operations", "payroll", "safety", "restricted_welfare"];
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-  const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|[0-9a-f]{6,}|··[a-z]+))?$/i;
+  const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|#[0-9a-f]{4,}|[0-9a-f]{6,}|··[a-z0-9]+))?$/i;
 
   const state = {
     lang: "en",
@@ -507,29 +507,67 @@
 
   // ---------- Display helpers ----------
 
+  function legacyDefaultMaskedPhone(ref) {
+    const s = String(ref ?? "").trim();
+    if (!s) return "";
+    const short = s.slice(0, 6);
+    return `+31 6 **** ${short.slice(-4).padStart(4, "0")}`;
+  }
+
+  function isLegacyDefaultName(raw, ref) {
+    const trimmed = String(raw ?? "").trim();
+    if (!trimmed || RAW_ID_RE.test(trimmed) || DEFAULT_REF_NAME_RE.test(trimmed)) return true;
+    const s = String(ref ?? "").trim();
+    if (!s) return false;
+    const lower = trimmed.toLowerCase();
+    const front6 = s.slice(0, 6).toLowerCase();
+    const back6 = s.slice(-6).toLowerCase();
+    if (front6 && (lower === `worker ${front6}` || lower === `medewerker ${front6}`)) return true;
+    if (back6.length >= 4 && (lower === `worker ${back6}` || lower === `medewerker ${back6}`)) return true;
+    return false;
+  }
+
   function workerDisplayName(item) {
     const raw = String(item?.worker_profile?.display_name ?? item?.display_name ?? "").trim();
-    if (!raw || RAW_ID_RE.test(raw) || DEFAULT_REF_NAME_RE.test(raw)) return L().workerFallback;
+    const ref = item?.worker_ref ?? item?.worker_profile?.worker_ref ?? "";
+    if (isLegacyDefaultName(raw, ref)) return L().workerFallback;
     return raw;
   }
 
-  function genuineMaskedPhone(raw) {
+  function genuineMaskedPhone(raw, item) {
     const trimmed = String(raw ?? "").trim();
-    if (!trimmed || !/^[+\d\s().*•-]+$/.test(trimmed) || !/[*•]{2,}/.test(trimmed) || /\d{5,}/.test(trimmed)) return "";
+    if (!trimmed) return "";
+    const ref = String(item?.worker_ref ?? item?.worker_profile?.worker_ref ?? "").trim();
+    if ((item && channelOf(item) === "Telegram") || /^worker:tg_/i.test(ref)) return "";
+    if (/\(opaque\)/i.test(trimmed)) return "";
+    if (ref) {
+      const legacyMask = legacyDefaultMaskedPhone(ref);
+      if (legacyMask && trimmed.toLowerCase() === legacyMask.toLowerCase()) return "";
+      const back4 = ref.slice(-4);
+      const rawName = item?.worker_profile?.display_name ?? item?.display_name ?? "";
+      if ((!rawName || isLegacyDefaultName(rawName, ref)) && /^\d{4}$/.test(back4) && trimmed === `+31 6 **** ${back4}`) return "";
+    }
+    if (!/^[+\d\s().*•-]+$/.test(trimmed) || !/[*•]{2,}/.test(trimmed) || /\d{5,}/.test(trimmed)) return "";
     if ((trimmed.match(/\d/g) || []).length > 7) return "";
     return /(?<!\d)\d{2,4}$/.test(trimmed) ? trimmed : "";
   }
 
+  // Deterministic 8-hex (32-bit) dual-lane finalized tag for opaque workers.
   function opaqueWorkerCode(ref) {
     const s = String(ref ?? "").trim();
     if (!s) return "";
-    let h = 0x811c9dc5;
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
     for (let i = 0; i < s.length; i += 1) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
+      const c = s.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (c + Math.imul(i + 1, 31)) | 0;
+      h2 = Math.imul(h2, 0x85ebca6b);
     }
-    const folded = ((h >>> 16) ^ (h & 0xffff)) & 0xffff;
-    return folded.toString(16).toUpperCase().padStart(4, "0");
+    h1 ^= h1 >>> 16; h1 = Math.imul(h1, 0x85ebca6b); h1 ^= h1 >>> 13; h1 = Math.imul(h1, 0xc2b2ae35); h1 ^= h1 >>> 16;
+    h2 ^= h2 >>> 16; h2 = Math.imul(h2, 0xc2b2ae35); h2 ^= h2 >>> 13; h2 = Math.imul(h2, 0x27d4eb2d); h2 ^= h2 >>> 16;
+    return ((h1 ^ h2) >>> 0).toString(16).toUpperCase().padStart(8, "0");
   }
 
   function opaqueContactLabel(channel) {
@@ -539,11 +577,11 @@
   }
 
   // When no real name is known: use last 2-4 digits of a genuine masked phone ("Worker ··4821"),
-  // or a deterministic 4-hex opaque tag ("Worker #7F2A") for opaque channels. Never slices words like "aque" or "rker".
+  // or a deterministic 8-hex opaque tag ("Worker #7F2A91C4") for opaque channels. Never slices words like "aque" or "rker".
   function workerLabel(item) {
     const name = workerDisplayName(item);
     if (name !== L().workerFallback) return name;
-    const phone = genuineMaskedPhone(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "");
+    const phone = genuineMaskedPhone(item?.worker_profile?.masked_phone ?? item?.masked_phone ?? "", item);
     if (phone) {
       const m = phone.match(/(\d{2,4})$/);
       if (m) return `${name} ··${m[1]}`;
@@ -1721,7 +1759,7 @@
     const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
     const openTasks = (tasks || []).filter((t) => t.status !== "done").length;
 
-    const cleanPhone = genuineMaskedPhone(wp.masked_phone);
+    const cleanPhone = genuineMaskedPhone(wp.masked_phone, { ...k, worker_profile: wp });
     const contactLabel = cleanPhone ? kv.phone : kv.channel;
     const contactValue = cleanPhone || opaqueContactLabel(channelOf(k));
 

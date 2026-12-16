@@ -35,6 +35,19 @@ import {
 } from "../core/persistence/database.ts";
 import { dispatchPendingReplies, type OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
+  classifyMaskedPhoneRejection,
+  defaultWorkerProfile,
+  isGenuineMaskedPhone,
+  isLegacyDefaultWorkerName,
+  isOpaqueNonPhoneRef,
+  legacyDefaultMaskedPhone,
+  sanitizeMaskedPhone,
+  sanitizeWorkerDisplayName,
+  sanitizeWorkerProfile,
+  type MaskSanitizeContext,
+  type MaskedPhoneRejectionReason,
+} from "./worker-masking.ts";
+import {
   CONTROLLED_TAGS,
   assignOrReassignCase,
   computeTaskDeskGroups,
@@ -292,39 +305,105 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
   await backfillWorkerProfileMasks(db);
 }
 
+export interface BackfillMaskProvenanceResult {
+  checked: number;
+  updated: number;
+  reasons: {
+    opaque_channel_phone: number;
+    legacy_fabricated_mask: number;
+    invalid_or_raw_phone: number;
+    legacy_default_name: number;
+  };
+}
+
 /**
- * Idempotently cleans existing worker_profiles rows in PostgreSQL so legacy broken masks
- * ("+31 6 **** rker", "Telegram (opaque)", unmasked phone digits) and default ref names
- * ("Worker worker", "Worker 2AB171") are backfilled to clean values without touching
- * genuine masked phone numbers or real worker names.
+ * Idempotently cleans existing worker_profiles rows in PostgreSQL using channel and legacy
+ * provenance checks (Telegram worker_ref / conv_tg_* / desk_telegram_routes, legacy
+ * defaultWorkerProfile fabricated masks including numeric-tail slices, opaque placeholders,
+ * and raw phone digits) without touching genuine masked phone numbers or real worker names.
  */
 export async function backfillWorkerProfileMasks(
   db: Kysely<PersistenceDatabase>,
-): Promise<{ updated: number }> {
-  const exists = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.worker_profiles') IS NOT NULL AS exists
+): Promise<BackfillMaskProvenanceResult> {
+  const reasons = {
+    opaque_channel_phone: 0,
+    legacy_fabricated_mask: 0,
+    invalid_or_raw_phone: 0,
+    legacy_default_name: 0,
+  };
+  const tables = await sql<{
+    has_profiles: boolean;
+    has_conversations: boolean;
+    has_tg_routes: boolean;
+  }>`
+    SELECT
+      to_regclass('public.worker_profiles') IS NOT NULL AS has_profiles,
+      to_regclass('public.persistence_conversations') IS NOT NULL AS has_conversations,
+      to_regclass('public.desk_telegram_routes') IS NOT NULL AS has_tg_routes
   `.execute(db);
-  if (!exists.rows[0]?.exists) {
-    return { updated: 0 };
+  const probe = tables.rows[0];
+  if (!probe?.has_profiles) {
+    return { checked: 0, updated: 0, reasons };
   }
+
+  const telegramRefs = new Set<string>();
+  if (probe.has_conversations) {
+    const convRows = await sql<{ worker_ref: string }>`
+      SELECT DISTINCT worker_ref
+      FROM persistence_conversations
+      WHERE conversation_id LIKE 'conv_tg_%'
+    `.execute(db);
+    for (const r of convRows.rows) telegramRefs.add(r.worker_ref);
+  }
+  if (probe.has_tg_routes) {
+    const routeRows = await sql<{ worker_ref: string }>`
+      SELECT DISTINCT worker_ref
+      FROM desk_telegram_routes
+    `.execute(db);
+    for (const r of routeRows.rows) telegramRefs.add(r.worker_ref);
+  }
+
   const rows = await db
     .selectFrom("worker_profiles")
     .select(["worker_ref", "display_name", "masked_phone"])
     .execute();
-  let updated = 0;
+
+  const pendingUpdates: Array<{ worker_ref: string; display_name: string; masked_phone: string }> = [];
   for (const row of rows) {
-    const nextName = sanitizeWorkerDisplayName(row.display_name);
-    const nextPhone = sanitizeMaskedPhone(row.masked_phone);
-    if (nextName !== row.display_name || nextPhone !== row.masked_phone) {
-      await sql`
-        UPDATE worker_profiles
-        SET display_name = ${nextName}, masked_phone = ${nextPhone}, updated_at = NOW()
-        WHERE worker_ref = ${row.worker_ref}
-      `.execute(db);
-      updated += 1;
+    const channel = telegramRefs.has(row.worker_ref) ? "Telegram" : undefined;
+    const phoneCtx = { workerRef: row.worker_ref, channel, displayName: row.display_name };
+    const nextName = sanitizeWorkerDisplayName(row.display_name, row.worker_ref);
+    const rejection = classifyMaskedPhoneRejection(row.masked_phone, phoneCtx);
+    const nextPhone = rejection === null ? String(row.masked_phone).trim() : "";
+
+    const nameChanged = nextName !== row.display_name;
+    const phoneChanged = nextPhone !== row.masked_phone;
+    if (nameChanged || phoneChanged) {
+      if (nameChanged) reasons.legacy_default_name += 1;
+      if (phoneChanged && rejection && rejection !== "empty") {
+        reasons[rejection] += 1;
+      }
+      pendingUpdates.push({
+        worker_ref: row.worker_ref,
+        display_name: nextName,
+        masked_phone: nextPhone,
+      });
     }
   }
-  return { updated };
+
+  if (pendingUpdates.length > 0) {
+    await db.transaction().execute(async (trx) => {
+      for (const upd of pendingUpdates) {
+        await sql`
+          UPDATE worker_profiles
+          SET display_name = ${upd.display_name}, masked_phone = ${upd.masked_phone}, updated_at = NOW()
+          WHERE worker_ref = ${upd.worker_ref}
+        `.execute(trx);
+      }
+    });
+  }
+
+  return { checked: rows.length, updated: pendingUpdates.length, reasons };
 }
 
 export async function storeProtectedTranscript(
@@ -738,68 +817,19 @@ export async function reconcileUnknownReply(
   });
 }
 
-const RAW_WORKER_ID_RE =
-  /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-const DEFAULT_WORKER_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|[0-9a-f]{6,}|··[a-z]+))?$/i;
-
-/**
- * Returns true ONLY for a genuine masked phone number:
- *   - allowed phone/mask characters only (+, digits, spaces, (), ., -, *, •)
- *   - at least two mask characters (* or •)
- *   - no contiguous 5+ digit run and at most 7 visible digits total
- *   - ends in 2-4 ASCII digits (e.g. "+31 6 **** 4821")
- * Rejects broken slices ("+31 6 **** rker"), opaque labels ("Telegram (opaque)"),
- * unmasked raw phone numbers ("+31600009999"), and over-exposed masked strings.
- */
-export function isGenuineMaskedPhone(raw: string | null | undefined): boolean {
-  const trimmed = String(raw ?? "").trim();
-  if (!trimmed) return false;
-  if (!/^[+\d\s().*•-]+$/.test(trimmed)) return false;
-  if (!/[*•]{2,}/.test(trimmed)) return false;
-  if (/\d{5,}/.test(trimmed)) return false;
-  const digitCount = (trimmed.match(/\d/g) ?? []).length;
-  if (digitCount > 7) return false;
-  return /(?<!\d)\d{2,4}$/.test(trimmed);
-}
-
-export function sanitizeMaskedPhone(raw: string | null | undefined): string {
-  const trimmed = String(raw ?? "").trim();
-  return isGenuineMaskedPhone(trimmed) ? trimmed : "";
-}
-
-export function sanitizeWorkerDisplayName(raw: string | null | undefined): string {
-  const trimmed = String(raw ?? "").trim();
-  if (!trimmed || RAW_WORKER_ID_RE.test(trimmed) || DEFAULT_WORKER_REF_NAME_RE.test(trimmed)) {
-    return "Worker";
-  }
-  return trimmed;
-}
-
-export function sanitizeWorkerProfile(profile: WorkerProfileRow): WorkerProfileRow {
-  return {
-    ...profile,
-    display_name: sanitizeWorkerDisplayName(profile.display_name),
-    masked_phone: sanitizeMaskedPhone(profile.masked_phone),
-  };
-}
-
-export function defaultWorkerProfile(
-  workerRef: string,
-  environment: Environment,
-  language: WorkerLanguage = "en",
-): WorkerProfileRow {
-  return {
-    worker_ref: workerRef,
-    environment,
-    display_name: "Worker",
-    language,
-    masked_phone: "",
-    site_code: null,
-    pickup_code: null,
-    housing_code: null,
-    opt_in_status: "opted_in",
-  };
-}
+export {
+  classifyMaskedPhoneRejection,
+  defaultWorkerProfile,
+  isGenuineMaskedPhone,
+  isLegacyDefaultWorkerName,
+  isOpaqueNonPhoneRef,
+  legacyDefaultMaskedPhone,
+  sanitizeMaskedPhone,
+  sanitizeWorkerDisplayName,
+  sanitizeWorkerProfile,
+  type MaskSanitizeContext,
+  type MaskedPhoneRejectionReason,
+};
 
 export async function buildStaffAssigneeDirectory(
   db: Kysely<PersistenceDatabase>,
@@ -1129,20 +1159,24 @@ export async function loadScopedDeskState(
       meta?.waiting_since instanceof Date
         ? meta.waiting_since.toISOString()
         : (meta?.waiting_since ?? (c.state === "waiting" ? createdAtIso : null));
+    const caseChannel = deriveCaseChannel(c.conversation_id);
     const prof = profileMap.get(c.worker_ref);
     const language: WorkerLanguage = meta?.language ?? prof?.language ?? "en";
     const workerProfile: WorkerProfileRow = prof
-      ? sanitizeWorkerProfile({
-          worker_ref: prof.worker_ref,
-          environment: prof.environment,
-          display_name: prof.display_name,
-          language: prof.language,
-          masked_phone: prof.masked_phone,
-          site_code: prof.site_code,
-          pickup_code: prof.pickup_code,
-          housing_code: prof.housing_code,
-          opt_in_status: prof.opt_in_status,
-        })
+      ? sanitizeWorkerProfile(
+          {
+            worker_ref: prof.worker_ref,
+            environment: prof.environment,
+            display_name: prof.display_name,
+            language: prof.language,
+            masked_phone: prof.masked_phone,
+            site_code: prof.site_code,
+            pickup_code: prof.pickup_code,
+            housing_code: prof.housing_code,
+            opt_in_status: prof.opt_in_status,
+          },
+          { channel: caseChannel },
+        )
       : defaultWorkerProfile(c.worker_ref, environment, language);
 
     const caseTasks = tasksByCase.get(c.case_id) ?? [];
@@ -1150,7 +1184,7 @@ export async function loadScopedDeskState(
     return {
       case_id: c.case_id,
       conversation_id: c.conversation_id,
-      channel: deriveCaseChannel(c.conversation_id),
+      channel: caseChannel,
       worker_ref: c.worker_ref,
       sup_id: c.sup_id,
       queue: c.queue,
@@ -1401,18 +1435,22 @@ export async function loadScopedCaseDetail(
     updated_at: metaRow?.updated_at ? new Date(metaRow.updated_at).toISOString() : createdAtIso,
   };
 
+  const detailChannel = deriveCaseChannel(kase.conversation_id);
   const workerProfile: WorkerProfileRow = profRow
-    ? sanitizeWorkerProfile({
-        worker_ref: profRow.worker_ref,
-        environment: profRow.environment,
-        display_name: profRow.display_name,
-        language: profRow.language,
-        masked_phone: profRow.masked_phone,
-        site_code: profRow.site_code,
-        pickup_code: profRow.pickup_code,
-        housing_code: profRow.housing_code,
-        opt_in_status: profRow.opt_in_status,
-      })
+    ? sanitizeWorkerProfile(
+        {
+          worker_ref: profRow.worker_ref,
+          environment: profRow.environment,
+          display_name: profRow.display_name,
+          language: profRow.language,
+          masked_phone: profRow.masked_phone,
+          site_code: profRow.site_code,
+          pickup_code: profRow.pickup_code,
+          housing_code: profRow.housing_code,
+          opt_in_status: profRow.opt_in_status,
+        },
+        { channel: detailChannel },
+      )
     : defaultWorkerProfile(kase.worker_ref, environment, triage.language);
 
   const suggestedAssignee = suggestAssigneeForCase(kase.queue, triage.language, staffDirectory);

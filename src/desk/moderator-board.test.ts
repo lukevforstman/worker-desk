@@ -783,9 +783,10 @@ test("Probe (c) & (d): unassigned card shows Take case button, zero raw IDs on c
   const initialCaseHtml = mounted.getCaseHtml();
   assert.equal(/<aside class="dk-dpane" id="dkDetails"/.test(initialCaseHtml), true, "Details pane must render");
   assert.equal(/<details\b/.test(initialCaseHtml), false, "Case details must not hide in a <details> drawer");
-  for (const label of ["Worker", "Phone", "Messages", "Topic", "Next action", "To do", "History"]) {
+  for (const label of ["Worker", "Channel", "Messages", "Topic", "Next action", "To do", "History"]) {
     assert.equal(visibleText(initialCaseHtml).includes(label), true, `Details must show plain label "${label}"`);
   }
+  assert.equal(initialCaseHtml.includes("<dt>Phone</dt>"), false, "Telegram case must show Channel, never Phone");
 
   // Unclaimed case has disabled reply textarea before claiming
   assert.equal(/<textarea[^>]*id="dkDraft"[^>]*\bdisabled\b/.test(initialCaseHtml), true, "Reply must stay locked before claim");
@@ -1686,13 +1687,15 @@ test("Probe (j10): the desk warns before Confirm exactly when the server's save 
   assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
 });
 
-test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty shapes — zero ··aque/··rker/fake phone mask, distinct #XXXX tags, Channel/Kanaal label for opaque channels", async () => {
+test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fake, phone, and empty shapes — 8+ hex distinct tags, zero ··aque/··rker/fake phone mask, Channel/Kanaal label for opaque channels", async () => {
   const tg1 = "99999999-1111-4111-8111-111111111111";
   const tg2 = "99999999-2222-4222-8222-222222222222";
   const waBad = "99999999-3333-4333-8333-333333333333";
   const waRaw = "99999999-4444-4444-8444-444444444444";
   const waGood = "99999999-5555-4555-8555-555555555555";
   const emptyCase = "99999999-6666-4666-8666-666666666666";
+  const legacyNumFake = "99999999-7777-4777-8777-777777777777";
+  const tgFakePhone = "99999999-8888-4888-8888-888888888888";
   const rawSynthPhone = "+31600008888";
 
   const mounted = await mountBoard([
@@ -1762,6 +1765,28 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty 
       assignee: null,
       summary: "Empty profile fields check",
     },
+    {
+      case_id: legacyNumFake,
+      conversation_id: "conv_wa_legacy_num",
+      channel: "WhatsApp",
+      worker_ref: "wk1234",
+      display_name: "Worker wk1234",
+      masked_phone: "+31 6 **** 1234",
+      state: "open",
+      assignee: null,
+      summary: "Legacy numeric fake mask provenance check",
+    },
+    {
+      case_id: tgFakePhone,
+      conversation_id: "conv_tg_fake_phone",
+      channel: "Telegram",
+      worker_ref: "worker:tg_9999000011112222",
+      display_name: "Worker 112222",
+      masked_phone: "+31 6 **** 4821",
+      state: "open",
+      assignee: null,
+      summary: "Telegram with fake phone provenance check",
+    },
   ]);
 
   const listHtml = mounted.getListHtml();
@@ -1772,6 +1797,7 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty 
   assert.equal(listText.includes("Telegram (opaque)"), false);
   assert.equal(listText.includes(rawSynthPhone), false, "Must never show raw unmasked phone");
   assert.equal(listText.includes("Worker ··4821"), true, "Genuine masked phone keeps last-4 digits disambiguator");
+  assert.equal(listText.includes("Worker ··1234"), false, "Legacy numeric fake mask (+31 6 **** 1234 for wk1234) must be rejected");
 
   const cardName = (html: string, id: string) => {
     const idx = html.indexOf(`data-id="${id}"`);
@@ -1784,15 +1810,22 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty 
   const nTg2 = cardName(listHtml, tg2);
   const nWaBad = cardName(listHtml, waBad);
   const nEmpty = cardName(listHtml, emptyCase);
-  assert.match(nTg1, /^Worker #[0-9A-F]{4}$/);
-  assert.match(nTg2, /^Worker #[0-9A-F]{4}$/);
-  assert.match(nWaBad, /^Worker #[0-9A-F]{4}$/);
-  assert.match(nEmpty, /^Worker #[0-9A-F]{4}$/, "Empty worker_ref falls back cleanly to case_id #XXXX tag");
-  assert.notEqual(nTg1, nTg2, "Separate Telegram workers must never share the same display label");
-  assert.notEqual(nTg1, nWaBad);
-  assert.notEqual(nTg1, nEmpty);
+  const nLegacyNum = cardName(listHtml, legacyNumFake);
+  const nTgFake = cardName(listHtml, tgFakePhone);
+  for (const [label, got] of [
+    ["tg1", nTg1],
+    ["tg2", nTg2],
+    ["waBad", nWaBad],
+    ["empty", nEmpty],
+    ["legacyNum", nLegacyNum],
+    ["tgFake", nTgFake],
+  ] as const) {
+    assert.match(got, /^Worker #[0-9A-F]{8,}$/, `Expected 8+ hex tag for ${label}, got "${got}"`);
+  }
+  const distinct = new Set([nTg1, nTg2, nWaBad, nEmpty, nLegacyNum, nTgFake]);
+  assert.equal(distinct.size, 6, "All 6 distinct opaque/legacy workers must have distinct 8+ hex labels");
 
-  // Search by #XXXX tag finds the matching Telegram case
+  // Search by 8+ hex tag finds the matching Telegram case
   mounted.setSearch(nTg2.split(" ")[1]!);
   const filteredCols = extractColumns(mounted.getListHtml());
   assert.deepEqual(filteredCols.unassigned?.cardIds, [tg2]);
@@ -1805,6 +1838,20 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty 
   assert.equal(tgHtml.includes("<dt>Phone</dt>"), false);
   assert.equal(visibleText(tgHtml).includes("Telegram (opaque)"), false);
   assert.equal(visibleText(tgHtml).includes(nTg1), true);
+
+  // Opening Telegram case with fake numeric phone STILL uses Channel label (never Phone)
+  await mounted.openCase(tgFakePhone);
+  const tgFakeHtml = mounted.getCaseHtml();
+  assert.equal(tgFakeHtml.includes("<dt>Channel</dt><dd>Telegram (ID hidden)</dd>"), true);
+  assert.equal(tgFakeHtml.includes("<dt>Phone</dt>"), false);
+  assert.equal(tgFakeHtml.includes("4821"), false);
+
+  // Opening WhatsApp legacy numeric fake mask uses Channel label (never Phone)
+  await mounted.openCase(legacyNumFake);
+  const legacyNumHtml = mounted.getCaseHtml();
+  assert.equal(legacyNumHtml.includes("<dt>Channel</dt><dd>WhatsApp (number hidden)</dd>"), true);
+  assert.equal(legacyNumHtml.includes("<dt>Phone</dt>"), false);
+  assert.equal(legacyNumHtml.includes("+31 6 **** 1234"), false);
 
   // Opening WhatsApp legacy broken mask uses Channel label (not Phone) and "WhatsApp (number hidden)"
   await mounted.openCase(waBad);
@@ -1832,13 +1879,13 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty 
   assert.equal(emptyHtml.includes("<dt>Phone</dt>"), false);
   assert.equal(visibleText(emptyHtml).includes(nEmpty), true);
 
-  // Switch to NL and confirm Dutch Kanaal/Telefoon labels + Medewerker #XXXX
+  // Switch to NL and confirm Dutch Kanaal/Telefoon labels + Medewerker #XXXXXXXX
   mounted.setLang("nl");
   const nlList = mounted.getListHtml();
   assert.equal(visibleText(nlList).includes("··aque"), false);
   assert.equal(visibleText(nlList).includes("··rker"), false);
-  assert.match(cardName(nlList, tg1), /^Medewerker #[0-9A-F]{4}$/);
-  assert.match(cardName(nlList, emptyCase), /^Medewerker #[0-9A-F]{4}$/);
+  assert.match(cardName(nlList, tg1), /^Medewerker #[0-9A-F]{8,}$/);
+  assert.match(cardName(nlList, emptyCase), /^Medewerker #[0-9A-F]{8,}$/);
   assert.equal(cardName(nlList, waGood), "Medewerker ··4821", "Bare display_name 'Worker' must localize to 'Medewerker' in NL");
   await mounted.openCase(tg1);
   assert.equal(mounted.getCaseHtml().includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
@@ -1849,4 +1896,25 @@ test("Fix 1 masking probe: defensive UI covers telegram, waha, phone, and empty 
   assert.equal(mounted.getCaseHtml().includes("<dt>Kanaal</dt><dd>Telegram (ID afgeschermd)</dd>"), true);
   await mounted.openCase(waGood);
   assert.equal(mounted.getCaseHtml().includes("<dt>Telefoon</dt><dd>+31 6 **** 4821</dd>"), true);
+
+  // Collision stress check: 200 sequential opaque workers render 200 distinct 8+ hex tags on the board
+  const bulkSpecs: CaseSpec[] = Array.from({ length: 200 }, (_, idx) => ({
+    case_id: `88880000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
+    conversation_id: idx % 2 === 0 ? `conv_tg_bulk_${idx}` : `conv_waha_bulk_${idx}`,
+    channel: idx % 2 === 0 ? "Telegram" : "WhatsApp",
+    worker_ref: idx % 2 === 0 ? `worker:tg_bulk_${idx}` : `worker:waha_bulk_${idx}`,
+    display_name: "Worker",
+    masked_phone: "",
+    state: "open",
+    assignee: null,
+    summary: `Bulk collision test ${idx}`,
+  }));
+  const bulkMounted = await mountBoard(bulkSpecs);
+  const bulkHtml = bulkMounted.getListHtml();
+  const bulkNames = [...bulkHtml.matchAll(/<b class="dk-card-name">([^<]+)<\/b>/g)].map((m) => m[1]!.trim());
+  assert.equal(bulkNames.length, 200);
+  for (const name of bulkNames) {
+    assert.match(name, /^Worker #[0-9A-F]{8,}$/);
+  }
+  assert.equal(new Set(bulkNames).size, 200, "200 sequential workers must produce 200 distinct 8+ hex tags with 0 collisions");
 });
