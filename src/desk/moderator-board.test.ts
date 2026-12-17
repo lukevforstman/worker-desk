@@ -1686,24 +1686,33 @@ test("Probe (j10): the desk warns before Confirm exactly when the server's save 
   await pay.confirmFaq();
   assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
 
-  // Educational-warning carve-out: FAQ-BSN WITH explicit "Never send your BSN" warning is editable in Desk UI
+  // Exact educational-template whitelist: FAQ-BSN allows exact approved templates and rejects any unwhitelisted phrasing
   const bsnWarn = {
     card_id: "FAQ-BSN",
     intent: "bsn_info",
     locale: "en",
     status: "approved" as const,
-    text: "Your BSN is your Dutch citizen service number from the gemeente. Never send your BSN in this chat.",
+    text: "Your BSN is your Dutch citizen service number. You get it when you register at the municipality (gemeente), or at an RNI desk for short stays. Your agency usually helps make the appointment. Never send your BSN in this chat.",
     fallback_queue: "operations",
     synthetic: true,
   };
   const bsnEd = await mountBoard([], { faqCards: [bsnWarn] });
   await bsnEd.clickMode("faqs");
   await bsnEd.openFaq("FAQ-BSN::en");
-  assert.equal(bsnEd.getCaseHtml().includes('id="dkFaqGdpr"'), false, "Educational FAQ-BSN with do-not-send warning must not be GDPR-blocked");
+  assert.equal(bsnEd.getCaseHtml().includes('id="dkFaqGdpr"'), false, "Whitelisted educational FAQ-BSN template must not be GDPR-blocked");
   await bsnEd.submitFaq({
     ...PAY_EN,
     fallback_queue: "operations",
-    text: "Your BSN is your Dutch citizen service number from the gemeente or RNI desk. Never send your BSN in this chat.",
+    text: "Never send your BSN. Please put your BSN in the box below.",
+  });
+  assert.match(bsnEd.getCaseHtml(), /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+  await bsnEd.confirmFaq();
+  assert.equal(bsnEd.apiCalls.filter((c) => c.method === "PUT").length, 0, "Unwhitelisted BSN box phrasing must be blocked before PUT");
+  bsnEd.keepEditingFaq();
+  await bsnEd.submitFaq({
+    ...PAY_EN,
+    fallback_queue: "operations",
+    text: "Your BSN is your Dutch citizen service number. You receive it when you register at a municipality (gemeente) or at an RNI desk for short stays. Never send your BSN in this chat.",
   });
   assert.doesNotMatch(bsnEd.getCaseHtml(), /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
   await bsnEd.confirmFaq();

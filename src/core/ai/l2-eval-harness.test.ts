@@ -84,7 +84,7 @@ const L2_CASES: readonly L2Case[] = [
     expectedSendText: ENGLISH_ONLY_NOTICE_TEXT,
   },
   {
-    id: "L2-02b · invalid unknown language code fails closed to intake",
+    id: "L2-02b · unsupported language code from provider returns English-only notice + human case (never bare case)",
     workerText: "hello there",
     proposal: {
       detected_language: "zz" as unknown as "en",
@@ -95,11 +95,11 @@ const L2_CASES: readonly L2Case[] = [
       case_english_summary: "Invalid language code",
       worker_reply_localized: "We will pass this to a coordinator.",
     },
-    expectedOutcome: "fallback_intake",
-    expectedReason: "invalid_language",
+    expectedOutcome: "english_only_notice_and_case",
+    expectedSendText: ENGLISH_ONLY_NOTICE_TEXT,
   },
   {
-    id: "L2-03 · UC-18 sick leave routes to private SUP-08 restricted_welfare case without medical details",
+    id: "L2-03 · UC-18 sick leave routes to private SUP-08 restricted_welfare with fixed zero-diagnosis summary",
     workerText: "im sick cant come tomorrow",
     proposal: {
       detected_language: "en",
@@ -110,7 +110,8 @@ const L2_CASES: readonly L2Case[] = [
       case_english_summary: "Worker reported unable to attend shift (no medical details)",
       worker_reply_localized: "Thanks for letting us know. A coordinator will follow up on your shift cover.",
     },
-    expectedOutcome: "accepted_proposal",
+    expectedOutcome: "fallback_intake",
+    expectedReason: "sick_leave_restricted",
   },
   {
     id: "L2-04 · UC-37 DigiD / health insurance number refuses collecting BSN/ID in chat",

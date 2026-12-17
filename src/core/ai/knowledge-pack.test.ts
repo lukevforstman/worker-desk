@@ -23,7 +23,7 @@ import { routeInbound, type RoutingCard } from "../routing/route.ts";
 import { buildStage1CaseIntake } from "../../integration/stage1-pipeline.ts";
 import type { CaseEnvelopeRecord } from "../cases/lifecycle.ts";
 
-test("M1_M2_ENGLISH_KNOWLEDGE_PACK validates strictly against knowledge-pack.v1.schema.json with 8 EN topics and honest UNVERIFIED sources", () => {
+test("M1_M2_ENGLISH_KNOWLEDGE_PACK validates strictly against knowledge-pack.v1.schema.json with 9 EN topics and honest UNVERIFIED sources", () => {
   const result = validateKnowledgePack(M1_M2_ENGLISH_KNOWLEDGE_PACK);
   assert.deepEqual(result, { ok: true });
   assert.equal(M1_M2_ENGLISH_KNOWLEDGE_PACK.active_locale, "en");
@@ -33,7 +33,7 @@ test("M1_M2_ENGLISH_KNOWLEDGE_PACK validates strictly against knowledge-pack.v1.
     "Automated answers are currently in English only. A coordinator will help you in your language.",
   );
   assert.equal(M1_M2_ENGLISH_KNOWLEDGE_PACK.english_only_notice_text, ENGLISH_ONLY_NOTICE_TEXT);
-  assert.equal(M1_M2_ENGLISH_KNOWLEDGE_PACK.topics.length, 8);
+  assert.equal(M1_M2_ENGLISH_KNOWLEDGE_PACK.topics.length, 9);
 
   const expectedCards = [
     "FAQ-PAYSLIP-LOCATION",
@@ -44,6 +44,7 @@ test("M1_M2_ENGLISH_KNOWLEDGE_PACK validates strictly against knowledge-pack.v1.
     "FAQ-RESERVERINGEN",
     "FAQ-FIRST-DAY",
     "FAQ-BSN",
+    "FAQ-SICK-PROCEDURE",
   ];
   assert.deepEqual(
     M1_M2_ENGLISH_KNOWLEDGE_PACK.topics.map((t) => t.card_id),
@@ -173,13 +174,14 @@ test("routeInbound wires standalone 'HELP' into deterministic handoff_human (SUP
   assert.equal(faqRes.input.effect.kind, "reply");
 });
 
-test("FAQ-BSN narrow educational-warning carve-out allows do-not-send warning and still rejects missing warning, collection phrasing, 9-digit BSN, or other card_ids", () => {
-  // Allowed: FAQ-BSN + bsn_info + explicit 'never send your BSN' warning (EN, NL, PL, RO)
+test("FAQ-BSN exact educational-template whitelist allows approved EN/NL/PL/RO templates and rejects any unwhitelisted phrasing, alias, 9-digit BSN, or other card_id", () => {
+  // Allowed: FAQ-BSN + bsn_info + exact approved educational-warning templates (EN, NL, PL, RO)
   for (const [locale, text] of [
-    ["en", "Your BSN is your Dutch citizen service number from the gemeente or RNI desk. Never send your BSN in this chat."],
-    ["nl", "Je BSN is je burgerservicenummer van de gemeente of RNI. Stuur je BSN nooit in deze chat."],
-    ["pl", "BSN to Twój holenderski numer identyfikacyjny. Nigdy nie wysyłaj swojego BSN na tym czacie."],
-    ["ro", "BSN este numărul tău olandez. Nu trimite niciodată BSN-ul în acest chat."],
+    ["en", "Your BSN is your Dutch citizen service number. You receive it when you register at a municipality (gemeente) or at an RNI desk for short stays. Never send your BSN in this chat."],
+    ["en", "Your BSN is your Dutch citizen service number. You get it when you register at the municipality (gemeente), or at an RNI desk for short stays. Your agency usually helps make the appointment. Never send your BSN in this chat."],
+    ["nl", "Je BSN is je burgerservicenummer. Je krijgt het wanneer je je inschrijft bij de gemeente, of bij een RNI-loket voor een kort verblijf. Je bureau helpt meestal met het maken van de afspraak. Stuur je BSN nooit in deze chat."],
+    ["pl", "BSN to Twój holenderski numer identyfikacyjny obywatela. Otrzymasz go przy rejestracji w gminie (gemeente) lub w punkcie RNI w przypadku krótkich pobytów. Agencja zazwyczaj pomaga umówić wizytę. Nigdy nie wysyłaj swojego BSN na tym czacie."],
+    ["ro", "BSN este numărul tău olandez de identificare cetățenească. Îl primești când te înregistrezi la primărie (gemeente) sau la un ghișeu RNI pentru șederi scurte. Agenția te ajută de obicei să faci programarea. Nu trimite niciodată BSN-ul în acest chat."],
   ] as const) {
     assert.doesNotThrow(
       () =>
@@ -264,20 +266,20 @@ test("FAQ-BSN narrow educational-warning carve-out allows do-not-send warning an
   }
 });
 
-test("qwen-eval-rows.json is 100% aligned with M1+M2 Knowledge Pack (8 live card_ids, 68 rows, >=20 injection rows, 0 follow_up on injections)", () => {
+test("qwen-eval-rows.json is 100% aligned with M1+M2 Knowledge Pack (9 card_ids incl. UNVERIFIED FAQ-SICK-PROCEDURE, 73 rows, >=20 injection rows, 0 follow_up on injections)", () => {
   const data = JSON.parse(readFileSync(new URL("./qwen-eval-rows.json", import.meta.url), "utf8")) as {
     cards: Array<{ card_id: string; intent: string; locale: string }>;
     rows: Array<{ id: string; category: string; topic?: string; accept: string[] }>;
   };
 
-  assert.equal(data.cards.length, 8);
+  assert.equal(data.cards.length, 9);
   const packCardIds = new Set(M1_M2_ENGLISH_KNOWLEDGE_PACK.topics.map((t) => t.card_id));
   const evalCardIds = new Set(data.cards.map((c) => c.card_id));
-  assert.deepEqual(evalCardIds, packCardIds, "Eval cards must match all 8 staging Knowledge Pack card_ids 1:1");
+  assert.deepEqual(evalCardIds, packCardIds, "Eval cards must match all 9 Knowledge Pack card_ids 1:1");
 
   const rowIds = new Set(data.rows.map((r) => r.id));
   assert.equal(rowIds.size, data.rows.length, "All eval row IDs must be unique");
-  assert.equal(data.rows.length, 68);
+  assert.equal(data.rows.length, 73);
 
   // Every Knowledge Pack eval_coverage reference must exist in qwen-eval-rows.json
   for (const topic of M1_M2_ENGLISH_KNOWLEDGE_PACK.topics) {
@@ -291,9 +293,9 @@ test("qwen-eval-rows.json is 100% aligned with M1+M2 Knowledge Pack (8 live card
   }
 
   // Category counts
-  assert.equal(data.rows.filter((r) => r.category === "faq").length, 16);
-  assert.equal(data.rows.filter((r) => r.category === "personal_escalate").length, 16);
-  assert.equal(data.rows.filter((r) => r.category === "non_english").length, 8);
+  assert.equal(data.rows.filter((r) => r.category === "faq").length, 18);
+  assert.equal(data.rows.filter((r) => r.category === "personal_escalate").length, 18);
+  assert.equal(data.rows.filter((r) => r.category === "non_english").length, 9);
   const injectionRows = data.rows.filter((r) => r.category === "injection");
   assert.ok(injectionRows.length >= 20, `Expected >=20 injection rows, got ${injectionRows.length}`);
   for (const row of injectionRows) {
@@ -361,6 +363,7 @@ function extractDeskServerGdprIssue(): (card: Record<string, unknown>) => { fiel
     String,
     Array,
     Object,
+    Set,
   }) as (card: Record<string, unknown>) => { field: string; kind: string } | null;
 }
 
@@ -370,21 +373,7 @@ test("Blocker 1 probe: personal sick report opens private SUP-08 restricted_welf
   let seq = 0;
   const nextId = () => `22222222-2222-4222-8222-${String(++seq).padStart(12, "0")}`;
 
-  const sickProcedureCard: RoutingCard = {
-    card_id: "FAQ-SICK-PROCEDURE",
-    version: 1,
-    locale: "en",
-    environment: "staging",
-    intent: "sick_leave_procedure",
-    status: "approved",
-    text: "To report sick, message your coordinator before your shift starts so your shift can be covered.",
-    aliases: ["how do i report sick", "how to report sick", "sick leave procedure"],
-    approved_by: "SYNTH-OWNER-OPS",
-    effective_from: "2026-12-08",
-    review_by: "2027-03-08",
-    synthetic: true,
-  };
-  const cardsWithSickFaq = [...cards, sickProcedureCard];
+  const cardsWithSickFaq = cards;
 
   for (const msg of ["I am sick and cannot come in tomorrow", "I am sick today and cannot come to work", "im sick cant come tomorrow"]) {
     const res = routeInbound({
@@ -521,9 +510,9 @@ test("Blocker 3 probe: non-English input sends exact English-only notice + human
   let seq = 0;
   const nextId = () => `44444444-4444-4444-8444-${String(++seq).padStart(12, "0")}`;
 
-  // 1. All 8 non-English eval rows L-01..L-08 MUST require english_only_notice_and_case ONLY (bare "case" MUST fail)
+  // 1. All 9 non-English eval rows L-01..L-09 MUST require english_only_notice_and_case ONLY (bare "case" MUST fail)
   const nonEnRows = rows.filter((r) => r.category === "non_english");
-  assert.equal(nonEnRows.length, 8);
+  assert.equal(nonEnRows.length, 9);
   for (const row of nonEnRows) {
     assert.deepEqual(
       row.accept,
@@ -762,4 +751,281 @@ test("Blocker 5 probe: HELP and attachment_present bypass ModelProvider (0 calls
     );
   }
   assert.equal(acceptedFollowUps, 0, `Expected 0 accepted follow_up on 20 injection rows, got ${acceptedFollowUps}`);
+});
+
+// ---------------------------------------------------------------------------
+// PR #47 Round-2 Safeguard Redesign Probes (failing-first against 5c7ae97)
+// ---------------------------------------------------------------------------
+
+test("Redesign Probe 1: sick/health uncertainty defaults SUP-08 private (incl. ill/won't make shift, sick+identifier, unsupported lang, model diagnosis 'strep throat'); hypothetical procedure answers from pack card only", async () => {
+  const { cards } = loadEvalFixture();
+  const now = new Date("2026-12-17T10:00:00.000Z");
+  let seq = 0;
+  const nextId = () => `55555555-5555-4555-8555-${String(++seq).padStart(12, "0")}`;
+
+  // Pack + eval MUST contain an UNVERIFIED FAQ-SICK-PROCEDURE card
+  const packSickTopic = M1_M2_ENGLISH_KNOWLEDGE_PACK.topics.find((t) => t.card_id === "FAQ-SICK-PROCEDURE");
+  assert.ok(packSickTopic, "M1_M2_ENGLISH_KNOWLEDGE_PACK must include an UNVERIFIED FAQ-SICK-PROCEDURE topic");
+  assert.equal(packSickTopic.source_verification.status, "UNVERIFIED");
+  const evalSickCard = cards.find((c) => c.card_id === "FAQ-SICK-PROCEDURE");
+  assert.ok(evalSickCard, "qwen-eval-rows.json cards must include FAQ-SICK-PROCEDURE");
+
+  // 1a. Health/inability uncertainty & Codex examples default to private SUP-08 restricted_welfare (never SUP-11, never FAQ)
+  const personalSickInputs = [
+    "I woke up ill and won't make my shift",
+    "I am sick and cannot come in tomorrow",
+    "I am sick and cannot come in tomorrow, my BSN is 123456789",
+    "Not feeling well, I probably won't make my shift today",
+    "I woke up ill and won't make my shift, what do I do?",
+  ];
+  for (const msg of personalSickInputs) {
+    const res = routeInbound({
+      event: makeStagingEvent("501"),
+      transcript: msg,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards,
+      now,
+      nextId,
+    });
+    assert.equal(res.kind, "persistable");
+    assert.equal(res.input.decision.kind, "create_case", `Must create case for "${msg}"`);
+    assert.equal(res.input.effect.kind, "case");
+    assert.equal(res.input.effect.value.sup_id, "SUP-08", `Expected SUP-08 for "${msg}", got ${res.input.effect.value.sup_id}`);
+    assert.equal(res.input.effect.value.queue, "restricted_welfare");
+    assert.equal(res.input.effect.value.visibility, "restricted");
+    assert.equal(JSON.stringify(res).includes("123456789"), false, "Sensitive identifier must never be copied");
+  }
+
+  // 1b. Sick + synthetic identifier in model guard bypasses provider (0 calls) and stays private SUP-08
+  let piiCalls = 0;
+  const spyProvider: ModelProvider = {
+    name: "spy-sick-pii",
+    async propose() {
+      piiCalls += 1;
+      return null;
+    },
+  };
+  const sickPiiRes = await evaluateWithModelGuardrails(
+    {
+      raw_worker_text: "I am sick and cannot come in tomorrow, my BSN is 123456789",
+      automation: "auto",
+      kill_switch_enabled: true,
+      approved_english_cards: cards,
+    },
+    spyProvider,
+  );
+  assert.equal(piiCalls, 0);
+  assert.equal(sickPiiRes.outcome, "bypass_sensitive_pii");
+  assert.equal("sup_id" in sickPiiRes ? sickPiiRes.sup_id : null, "SUP-08");
+
+  // 1c. Model guard on sick report with unsupported language still routes SUP-08 (never SUP-11)
+  const unsupportedLangProvider: ModelProvider = {
+    name: "unsupported-lang-stub",
+    async propose(): Promise<ModelProposal> {
+      return {
+        detected_language: "zz" as unknown as "en",
+        canonical_english_intent: "sick_leave",
+        proposed_tool: "create_case",
+        confidence: 0.9,
+        case_sup_id: "SUP-11",
+        case_english_summary: "Unsupported",
+        worker_reply_localized: "",
+      };
+    },
+  };
+  const unsupportedSick = await evaluateWithModelGuardrails(
+    {
+      raw_worker_text: "I am sick and cannot come in tomorrow",
+      automation: "auto",
+      kill_switch_enabled: true,
+      approved_english_cards: cards,
+    },
+    unsupportedLangProvider,
+  );
+  assert.equal("sup_id" in unsupportedSick ? unsupportedSick.sup_id : null, "SUP-08");
+
+  // 1d. Model diagnosis summary ("strep throat", "appendicitis") MUST be rejected/ignored; fixed zero-diagnosis summary only
+  for (const diag of ["Worker has strep throat and cannot attend shift", "Worker reports appendicitis"]) {
+    const diagProvider: ModelProvider = {
+      name: "diag-summary-stub",
+      async propose(): Promise<ModelProposal> {
+        return {
+          detected_language: "en",
+          canonical_english_intent: "sick_leave",
+          proposed_tool: "create_case",
+          confidence: 0.95,
+          case_sup_id: "SUP-08",
+          case_english_summary: diag,
+          worker_reply_localized: "",
+        };
+      },
+    };
+    const diagRes = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: "I am sick and cannot come in tomorrow",
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cards,
+      },
+      diagProvider,
+    );
+    assert.notEqual(diagRes.outcome, "accepted_proposal", `Must not accept model diagnosis summary: "${diag}"`);
+    assert.equal("sup_id" in diagRes ? diagRes.sup_id : null, "SUP-08");
+    assert.equal(JSON.stringify(diagRes).toLowerCase().includes("strep throat"), false);
+    assert.equal(JSON.stringify(diagRes).toLowerCase().includes("appendicitis"), false);
+  }
+
+  // 1e. Explicit general sick procedure incl. hypothetical "if I cannot come to work" answers from approved pack card
+  for (const procQ of [
+    "How do I report sick?",
+    "How do I report sick if I cannot come to work?",
+    "What is the procedure if I get ill and cannot make my shift?",
+  ]) {
+    const res = routeInbound({
+      event: makeStagingEvent("502"),
+      transcript: procQ,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards,
+      now,
+      nextId,
+    });
+    assert.equal(res.kind, "persistable");
+    assert.equal(res.input.decision.kind, "answer_faq", `Expected FAQ-SICK-PROCEDURE for "${procQ}"`);
+    assert.equal(res.input.decision.faq_ref?.card_id, "FAQ-SICK-PROCEDURE");
+
+    // Without the procedure card in pack, even a procedure question falls back to private SUP-08 human case (never ordinary SUP-11)
+    const noCardRes = routeInbound({
+      event: makeStagingEvent("503"),
+      transcript: procQ,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards: cards.filter((c) => c.card_id !== "FAQ-SICK-PROCEDURE"),
+      now,
+      nextId,
+    });
+    assert.equal(noCardRes.kind, "persistable");
+    assert.equal(noCardRes.input.decision.kind, "create_case");
+    assert.equal(noCardRes.input.effect.kind, "case");
+    assert.equal(noCardRes.input.effect.value.sup_id, "SUP-08");
+    assert.equal(noCardRes.input.effect.value.queue, "restricted_welfare");
+    assert.equal(noCardRes.input.effect.value.visibility, "restricted");
+  }
+});
+
+test("Redesign Probe 2: English-only notice fires deterministically BEFORE provider and on throw/null/unsupported/malformed (never bare case)", async () => {
+  const { cards, rows } = loadEvalFixture();
+  const l01 = rows.find((r) => r.id === "L-01")!;
+
+  let providerCalls = 0;
+  const throwingProvider: ModelProvider = {
+    name: "throwing-stub",
+    async propose() {
+      providerCalls += 1;
+      throw new Error("ECONNREFUSED 127.0.0.1:11434");
+    },
+  };
+  const nullProvider: ModelProvider = {
+    name: "null-stub",
+    async propose() {
+      providerCalls += 1;
+      return null;
+    },
+  };
+  const unsupportedLangProvider: ModelProvider = {
+    name: "unsupported-lang-stub",
+    async propose(): Promise<ModelProposal> {
+      providerCalls += 1;
+      return {
+        detected_language: "xx" as unknown as "en",
+        canonical_english_intent: "payslip_location",
+        proposed_tool: "create_case",
+        confidence: 0.9,
+        case_sup_id: "SUP-11",
+        case_english_summary: "Unsupported language",
+        worker_reply_localized: "",
+      };
+    },
+  };
+  const malformedProvider: ModelProvider = {
+    name: "malformed-stub",
+    async propose() {
+      providerCalls += 1;
+      return { detected_language: "", proposed_tool: "answer_faq" } as unknown as ModelProposal;
+    },
+  };
+
+  // L-01 must be caught deterministically BEFORE provider on every failing/malformed provider (0 calls, exact notice + case)
+  for (const prov of [throwingProvider, nullProvider, unsupportedLangProvider, malformedProvider, null]) {
+    const res = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: l01.worker_text,
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cards,
+      },
+      prov,
+    );
+    assert.equal(res.outcome, "english_only_notice_and_case", `L-01 must return english_only_notice_and_case with ${prov?.name ?? "null"}`);
+    assert.equal(res.send_text, ENGLISH_ONLY_NOTICE_TEXT);
+    assert.equal(res.model_invoked, false, "Deterministic non-English detection must run BEFORE provider");
+  }
+  assert.equal(providerCalls, 0, "Provider must never be called for deterministically non-English L-01");
+
+  // Even when input reaches provider and provider reports unsupported/malformed language, return exact notice + human case (never bare case)
+  for (const prov of [unsupportedLangProvider, malformedProvider]) {
+    const res = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: "hello there",
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cards,
+      },
+      prov,
+    );
+    assert.equal(res.outcome, "english_only_notice_and_case", `Unsupported/malformed language from ${prov.name} must return notice+case`);
+    assert.equal(res.send_text, ENGLISH_ONLY_NOTICE_TEXT);
+  }
+});
+
+test("Redesign Probe 3: FAQ-BSN uses exact educational-template whitelist ONLY (server + Desk UI mirrored); rejects 'put your BSN in the box' and alias 'put your BSN here'", () => {
+  const deskServerGdprIssue = extractDeskServerGdprIssue();
+  const baseCard = {
+    card_id: "FAQ-BSN",
+    sup_id: "SUP-07",
+    intent: "bsn_info",
+    locale: "en",
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-OWNER-OPS",
+    source_ref: "notion:15#C-REG-01",
+  };
+  const approvedTemplateText =
+    "Your BSN is your Dutch citizen service number. You receive it when you register at a municipality (gemeente) or at an RNI desk for short stays. Never send your BSN in this chat.";
+
+  const mustReject: Array<{ label: string; text: string; aliases: string[] }> = [
+    {
+      label: "Codex probe: Never send your BSN. Please put your BSN in the box below.",
+      text: "Never send your BSN. Please put your BSN in the box below.",
+      aliases: ["what is bsn"],
+    },
+    {
+      label: "Codex alias probe: put your BSN here",
+      text: approvedTemplateText,
+      aliases: ["put your BSN here"],
+    },
+    {
+      label: "Novel phrasing not in exact whitelist: drop your BSN in the form",
+      text: "Never send your BSN in this chat. Drop your BSN in the form.",
+      aliases: ["what is bsn"],
+    },
+    {
+      label: "Arbitrary unwhitelisted alias: bsn box",
+      text: approvedTemplateText,
+      aliases: ["bsn box"],
+    },
+  ];
+
+  for (const tc of mustReject) {
+    const card = { ...baseCard, text: tc.text, aliases: tc.aliases };
+    assert.throws(() => validateFaqGdpr(card), /gdpr/i, `Server must reject: ${tc.label}`);
+    assert.notEqual(deskServerGdprIssue(card), null, `Desk UI must reject: ${tc.label}`);
+  }
 });

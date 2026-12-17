@@ -156,18 +156,48 @@ const GDPR_RULES: ReadonlyArray<{ kind: string; pattern: RegExp; reason: string 
 const SICK_NATURE_CAUSE_RULE =
   /\b(what\s+made\s+you\s+(?:unwell|sick|ill)|what\s+is\s+wrong(?:\s+with\s+you)?|why\s+are\s+you\s+(?:sick|ill|unwell|off\s+sick)|what\s+(?:illness|sickness|condition)\s+do\s+you\s+have|what\s+illness|cause\s+of\s+(?:sickness|illness)|nature\s+of\s+(?:sickness|illness)|reason\s+for\s+(?:sickness|illness)|oorzaak(?:\s+van\s+(?:de\s+)?ziekte)?|aard\s+van\s+de\s+ziekte|wat\s+heb\s+je|welke\s+klachten|klachten)\b/i;
 
-// Narrow educational-warning carve-out ONLY for FAQ-BSN (intent bsn_info):
-// allows explaining what a BSN is ONLY when the text explicitly tells workers NEVER to send a BSN
-// and contains zero 9-digit numbers and zero BSN-collection/request phrasing in text OR aliases.
-const BSN_EDUCATIONAL_WARNING_RE =
-  /\b(?:never\s+send\s+(?:your\s+)?bsn|do\s+not\s+send\s+(?:your\s+)?bsn|don't\s+send\s+(?:your\s+)?bsn|stuur\s+(?:je\s+bsn\s+nooit|nooit\s+je\s+bsn)|nigdy\s+nie\s+wysy[łl]aj\s+(?:swojego\s+)?bsn|nu\s+trimite\s+niciodat[ăa]\s+bsn(?:-ul)?)\b/i;
-const BSN_COLLECTION_ACTION =
-  "(?:send|sending|sent|share|sharing|shared|reply(?:\\s+with)?|provide|providing|upload|uploading|uploaded|enter|entering|submit|submitting|submitted|give|giving|need|needs|needed|require|requires|required|requiring|request|requests|requested|requesting|ask|asking|want|wants|collect|collecting|collection|write|writing|type|typing|fill|filling|state|confirm|verify|forward|email|mail|message|whatsapp|telegram|attach|attaching|photo(?:graph)?|picture|pic|copy|scan|drop|leave|bring|tell|pass|stuur|sturen|verstuur|versturen|deel|delen|uploaden|geef|geven|nodig|vereist|vraag|vragen|invullen|mailen|foto|kopie|wy[śs]lij|wysy[łl]a[ćc]|podaj|potrzebujemy|prze[śs]lij|trimite|ofer[ăa]|avem\\s+nevoie|incarc[ăa]|încarc[ăa])";
-const BSN_TERM = "(?:bsn|burgerservicenummer)";
-const BSN_COLLECTION_REQUEST_RE = new RegExp(
-  `\\b${BSN_COLLECTION_ACTION}\\b.{0,45}\\b${BSN_TERM}\\b|\\b${BSN_TERM}\\b.{0,45}\\b${BSN_COLLECTION_ACTION}\\b`,
-  "i",
-);
+// Exact educational-template whitelist ONLY for FAQ-BSN (intent bsn_info):
+// Zero blacklist regexes — ONLY the exact approved educational-warning texts and exact approved
+// educational lookup aliases below may carry the literal word "BSN" / "burgerservicenummer".
+// Any other BSN instruction, collection request, alias, or 9-digit number is rejected fail-closed.
+const APPROVED_FAQ_BSN_EDUCATIONAL_TEXTS: readonly string[] = [
+  "Your BSN is your Dutch citizen service number. You receive it when you register at a municipality (gemeente) or at an RNI desk for short stays. Never send your BSN in this chat.",
+  "Your BSN is your Dutch citizen service number. You get it when you register at the municipality (gemeente), or at an RNI desk for short stays. Your agency usually helps make the appointment. Never send your BSN in this chat.",
+  "Je BSN is je burgerservicenummer. Je krijgt het wanneer je je inschrijft bij de gemeente, of bij een RNI-loket voor een kort verblijf. Je bureau helpt meestal met het maken van de afspraak. Stuur je BSN nooit in deze chat.",
+  "BSN to Twój holenderski numer identyfikacyjny obywatela. Otrzymasz go przy rejestracji w gminie (gemeente) lub w punkcie RNI w przypadku krótkich pobytów. Agencja zazwyczaj pomaga umówić wizytę. Nigdy nie wysyłaj swojego BSN na tym czacie.",
+  "BSN este numărul tău olandez de identificare cetățenească. Îl primești când te înregistrezi la primărie (gemeente) sau la un ghișeu RNI pentru șederi scurte. Agenția te ajută de obicei să faci programarea. Nu trimite niciodată BSN-ul în acest chat.",
+];
+
+const APPROVED_FAQ_BSN_EDUCATIONAL_ALIASES: readonly string[] = [
+  "what is bsn",
+  "how to get bsn",
+  "burgerservicenummer",
+  "wat is bsn",
+  "hoe krijg ik een bsn",
+  "co to jest bsn",
+  "jak uzyskać bsn",
+  "jak uzyskac bsn",
+  "ce este bsn",
+  "cum obțin bsn",
+  "cum obtin bsn",
+];
+
+let cachedApprovedBsnTexts: ReadonlySet<string> | null = null;
+let cachedApprovedBsnAliases: ReadonlySet<string> | null = null;
+
+function getApprovedBsnTextSet(): ReadonlySet<string> {
+  if (!cachedApprovedBsnTexts) {
+    cachedApprovedBsnTexts = new Set(APPROVED_FAQ_BSN_EDUCATIONAL_TEXTS.map((t) => normalizeForGdpr(t).toLowerCase()));
+  }
+  return cachedApprovedBsnTexts;
+}
+
+function getApprovedBsnAliasSet(): ReadonlySet<string> {
+  if (!cachedApprovedBsnAliases) {
+    cachedApprovedBsnAliases = new Set(APPROVED_FAQ_BSN_EDUCATIONAL_ALIASES.map((a) => normalizeForGdpr(a).toLowerCase()));
+  }
+  return cachedApprovedBsnAliases;
+}
 
 export function qualifiesForFaqBsnEducationalCarveOut(card: {
   card_id: string;
@@ -178,14 +208,13 @@ export function qualifiesForFaqBsnEducationalCarveOut(card: {
   const normId = normalizeForGdpr(card.card_id);
   const normIntent = normalizeForGdpr(card.intent);
   if (normId !== "FAQ-BSN" || normIntent !== "bsn_info") return false;
-  const normText = normalizeForGdpr(card.text);
-  if (!BSN_EDUCATIONAL_WARNING_RE.test(normText)) return false;
-  const withoutWarning = normText.replace(new RegExp(BSN_EDUCATIONAL_WARNING_RE.source, "gi"), " ");
-  if (BSN_COLLECTION_REQUEST_RE.test(withoutWarning)) return false;
+  const normText = normalizeForGdpr(card.text).toLowerCase();
+  if (!getApprovedBsnTextSet().has(normText)) return false;
+  const allowedAliases = getApprovedBsnAliasSet();
   for (const alias of card.aliases ?? []) {
-    const normAlias = normalizeForGdpr(alias);
+    const normAlias = normalizeForGdpr(alias).toLowerCase();
     if (!normAlias) continue;
-    if (BSN_COLLECTION_REQUEST_RE.test(normAlias)) return false;
+    if (!allowedAliases.has(normAlias)) return false;
   }
   return true;
 }

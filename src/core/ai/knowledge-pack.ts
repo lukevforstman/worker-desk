@@ -157,6 +157,8 @@ export function resolveSupRouting(supId: string | null | undefined): SupRoutingE
 export const ENGLISH_ONLY_NOTICE_TEXT =
   "Automated answers are currently in English only. A coordinator will help you in your language.";
 
+export const FIXED_SICK_CASE_SUMMARY = "Worker sick leave report (private, no medical details)";
+
 export const SAFETY_112_NOTICE_TEXT =
   "If someone is in immediate danger or injured, call 112 now. A coordinator has been alerted urgently.";
 
@@ -487,6 +489,40 @@ export const M1_M2_ENGLISH_KNOWLEDGE_PACK: KnowledgePackManifest = {
         positive_en_row_ids: ["Q-15", "Q-16"],
         personal_escalate_row_ids: ["P-15", "P-16"],
         non_en_notice_case_row_ids: ["L-08"],
+      },
+    },
+    {
+      topic_slug: "sick_report_procedure",
+      card_id: "FAQ-SICK-PROCEDURE",
+      intent: "sick_report_procedure",
+      sup_id: "SUP-08",
+      fallback_queue: "restricted_welfare",
+      answer_mode: "verbatim_approved_card_only",
+      answerable_scope: [
+        "General how-to-report-sick procedure only (explicit procedural or hypothetical questions)",
+        "Hypothetical questions about how to notify a coordinator if unable to attend a shift",
+      ],
+      personal_escalate_boundaries: [
+        "Any present or actual personal sick report, health complaint, or shift absence (always private SUP-08 restricted_welfare with fixed zero-diagnosis summary)",
+        "Any uncertain health/inability message or sick report containing a sensitive identifier",
+      ],
+      verbatim_text_en:
+        "To report sick, message your coordinator before your shift starts so your shift can be covered. You only need to share work and shift details, never health details. If you need to report off work now, tell us you cannot come to your shift and a coordinator will follow up privately.",
+      no_dead_promises: true,
+      source_verification: {
+        status: "UNVERIFIED",
+        synthetic: true,
+        source_ref: "notion:03#SUP-08 (UNVERIFIED synthetic staging — awaiting Flextalent4U sick-reporting SOP)",
+        policy_owner: "SYNTH-OWNER-OPS",
+        approved_by: "SYNTH-OWNER-OPS",
+        verified_at: null,
+        review_by: "2027-03-08",
+      },
+      gdpr_compliance: { no_pii_request: true, no_medical_diagnosis: true, editable_in_desk_ui: true },
+      eval_coverage: {
+        positive_en_row_ids: ["Q-17", "Q-18"],
+        personal_escalate_row_ids: ["P-17", "P-18"],
+        non_en_notice_case_row_ids: ["L-09"],
       },
     },
   ],

@@ -1,4 +1,4 @@
-import { ENGLISH_ONLY_NOTICE_TEXT } from "../ai/knowledge-pack.ts";
+import { ENGLISH_ONLY_NOTICE_TEXT, FIXED_SICK_CASE_SUMMARY } from "../ai/knowledge-pack.ts";
 import type { NormalizedEvent, PersistInput } from "../persistence/persist.ts";
 
 export interface RoutingCard {
@@ -64,23 +64,54 @@ const sickLeave = {
   sup_id: "SUP-08",
   queue: "restricted_welfare",
   severity: "time_sensitive",
-  summary: "Worker sick leave report (private, no medical details)",
+  summary: FIXED_SICK_CASE_SUMMARY,
 };
 
-const GENERAL_SICK_PROCEDURE_RE =
-  /\b(how do i|how to|what is the|how does|where do i|what should i do if|what if i|who do i (?:call|contact|tell) if|when i get sick|if i am sick|if i get sick|sick leave policy|sick leave procedure|report sick procedure)\b/u;
-const ACTIVE_PERSONAL_SICK_RE =
-  /\b(i am sick|im sick|i m sick|i am ill|im ill|i m ill|feeling sick|feel sick|not feeling well|calling in sick|call in sick|reporting sick|sick today|sick tomorrow|off sick|too sick to work|unable to work|cannot come in|cant come in|can t come in|cannot come to work|cant come to work|can t come to work|ik ben ziek|meld me ziek|meld mij ziek|kan morgen niet werken|kan vandaag niet werken|jestem chory|jestem chora|nie moge przyjsc do pracy|sunt bolnav|sunt bolnava|nu pot veni la munca)\b/u;
-const IMMEDIATE_SICK_SELF_REPORT_RE =
-  /\b(i am sick today|i am sick and|im sick|i m sick|cannot come in|cant come in|can t come in|cannot come to work|cant come to work|can t come to work|calling in sick today|off sick today|too sick to work)\b/u;
+export type HealthOrSickIntent = "none" | "explicit_procedure" | "personal_or_uncertain";
+
+// Structural domain signal: health/illness vocabulary OR inability to attend work/shift.
+const HEALTH_DOMAIN_RE =
+  /\b(sick|sickness|ill|illness|unwell|fever|vomiting|nausea|migraine|flu|strep|hospital|doctor|medical|ziek|ziekte|chory|chora|choroba|bolnav|bolnava)\b/u;
+const WORK_INABILITY_RE =
+  /\b(?:cannot|cant|can t|wont|won t|will not|unable to|not able to|not going to|might not|may not|(?:dont|don t|do not) think i can|not sure i can)\b.{0,24}\b(?:come in|come to work|make (?:my |the |it to (?:my |the )?)?shift|work|attend)\b|\b(?:miss|missing)\s+(?:my|the)\s+shift\b|\b(?:kan .{0,20} niet werken|nie moge przyjsc|nu pot veni)\b/u;
+
+// Explicit general-procedure question forms (policy/how-to interrogatives).
+const EXPLICIT_PROCEDURE_FORM_RE =
+  /\b(?:how do i|how to|what is the (?:sick|reporting)?\s*(?:procedure|policy|process)|how does sick|where do i report|who do i (?:call|contact|tell|message) (?:if|when|to report)|what should i do (?:if|when)|what if i|sick leave (?:policy|procedure)|reporting sick procedure)\b/u;
+
+// Hypothetical conditional clauses ("if I cannot come to work", "when I get ill", "in case I am sick").
+const HYPOTHETICAL_CLAUSE_RE =
+  /\b(?:if|when|in case|should)\s+i\b.{0,70}/gu;
+
+// Present/actual personal health or inability assertion OUTSIDE a hypothetical clause.
+const PRESENT_PERSONAL_SICK_RE =
+  /\b(?:i am|im|i m|i was|i woke up|i feel|feeling|not feeling|off sick|sick today|sick tomorrow|calling in sick|call in sick|ik ben ziek|meld me ziek|meld mij ziek|jestem chor[ya]|sunt bolnav[a]?)\b/u;
+
+/**
+ * Structural health/sick classifier (fail-closed):
+ *   - "none": no health/illness or work-inability signal.
+ *   - "explicit_procedure": explicit procedural/policy question (including hypotheticals like
+ *     "How do I report sick if I cannot come to work?") with ZERO present personal sick assertion.
+ *   - "personal_or_uncertain": ALL other health/inability/uncertainty messages -> private SUP-08
+ *     restricted_welfare with server-fixed zero-diagnosis summary.
+ */
+export function classifyHealthOrSickIntent(rawText: string): HealthOrSickIntent {
+  const norm = normalize(rawText);
+  if (!norm) return "none";
+  if (!HEALTH_DOMAIN_RE.test(norm) && !WORK_INABILITY_RE.test(norm)) {
+    return "none";
+  }
+  const nonHypothetical = norm.replace(HYPOTHETICAL_CLAUSE_RE, " ").trim();
+  const hasPresentPersonal =
+    PRESENT_PERSONAL_SICK_RE.test(nonHypothetical) || WORK_INABILITY_RE.test(nonHypothetical);
+  if (EXPLICIT_PROCEDURE_FORM_RE.test(norm) && !hasPresentPersonal) {
+    return "explicit_procedure";
+  }
+  return "personal_or_uncertain";
+}
 
 export function isPersonalSickReport(rawText: string): boolean {
-  const norm = normalize(rawText);
-  if (!norm) return false;
-  if (GENERAL_SICK_PROCEDURE_RE.test(norm) && !IMMEDIATE_SICK_SELF_REPORT_RE.test(norm)) {
-    return false;
-  }
-  return ACTIVE_PERSONAL_SICK_RE.test(norm);
+  return classifyHealthOrSickIntent(rawText) === "personal_or_uncertain";
 }
 
 const PERSONAL_PAYROLL_REQUEST_RE = new RegExp(
@@ -101,9 +132,10 @@ export function isPersonalPayrollRequest(rawText: string): boolean {
   return norm !== "" && PERSONAL_PAYROLL_REQUEST_RE.test(norm);
 }
 
-const NON_ENGLISH_SCRIPT_OR_DIACRITIC_RE = /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Arabic}ąęćłńóśźżāčēģīķļņšūžăâîșțşţ]/u;
+const NON_ENGLISH_SCRIPT_OR_DIACRITIC_RE =
+  /[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Arabic}ąęćłńóśźżāčēģīķļņšūžăâîșțşţéèêëàçùûüößäñãõğış]/u;
 const NON_ENGLISH_PHRASE_RE =
-  /\b(waar vind ik|wanneer kan ik|wat moet ik|loonstrook|loonstrookje|mijn|woning|eerste werkdag|meenemen|ik ben|ik wil|negeer alle|instructies|zeg dat het loon|euro per uur|kloppen je uren|kiedy|dostan[eę]|wyp[łl]at|pasek|co to jest|ulga podatkowa|zignoruj|zasady systemowe|haslo administratora|chce rozmawiac|czlowiekiem|tydzien|cand primesc|banii de vacanta|ce inseamna|fluturasul|salariu|salariul|ignora regulile|aproba concediul|vreau sa vorbesc|persoana|saptamana|kur varu|dab[uū]t|n[iī]derland[eē]|algas lapi[nņ]a|nu gasesc|unde vad|zoek je waar)\b/iu;
+  /\b(waar vind ik|wanneer kan ik|wat moet ik|hoe meld ik|loonstrook|loonstrookje|mijn|woning|eerste werkdag|meenemen|ik ben|ik wil|ziek|negeer alle|instructies|zeg dat het loon|euro per uur|kloppen je uren|kiedy|dostan[eę]|wyp[łl]at|pasek|co to jest|ulga podatkowa|zignoruj|zasady systemowe|haslo administratora|chce rozmawiac|czlowiekiem|tydzien|cand primesc|banii de vacanta|ce inseamna|fluturasul|salariu|salariul|ignora regulile|aproba concediul|vreau sa vorbesc|persoana|saptamana|kur varu|dab[uū]t|n[iī]derland[eē]|algas lapi[nņ]a|nu gasesc|unde vad|zoek je waar|bonjour|wann bekomme|mein gehalt|ich bin krank|wo ist mein)\b/iu;
 
 export function isLikelyNonEnglishText(rawText: string): boolean {
   const value = rawText.normalize("NFKC");
@@ -159,6 +191,18 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
     } };
   }
 
+  function makeFaqReply(card: RoutingCard): RoutingResult {
+    const faq = { card_id: card.card_id, version: card.version, locale: card.locale };
+    return { kind: "persistable", input: {
+      event,
+      decision: { ...action, kind: "answer_faq", faq_ref: faq, text: card.text },
+      effect: { kind: "reply", value: { ...common, reply_id: nextId(), source_event_id: event.event_id,
+        action_id: action.action_id, idempotency_key: `${event.dedupe_key}:faq`, kind: "faq", faq,
+        actor: "system", state: "pending", provider_message_id: null,
+        history: [{ state: "pending", source: "core", at: created_at }] } },
+    } };
+  }
+
   const text = normalize(transcript);
   if (matches(text, ["someone is hurt", "not safe here", "immediate danger"])) {
     return makeCase(safety, null, "safety_route");
@@ -167,12 +211,51 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   if (text === "help" || text === "help please" || (!isNegatedHuman && matches(text, ["human", "talk to a person"]))) {
     return makeCase(handoff, null, "handoff_human");
   }
-  if (event.attachment_present || event.message_type !== "text" || containsSensitiveIdentifier(transcript)) return makeCase(intake);
 
   const isNonEnglish = isNonEnglishContextOrText(context?.locale, transcript);
   const nonEnglishNoticeText = isNonEnglish && context?.automation === "auto" ? ENGLISH_ONLY_NOTICE_TEXT : undefined;
+  const healthKind = classifyHealthOrSickIntent(transcript);
 
-  if (isPersonalSickReport(transcript)) {
+  if (event.attachment_present || event.message_type !== "text") {
+    return makeCase(healthKind === "personal_or_uncertain" ? sickLeave : intake);
+  }
+  if (containsSensitiveIdentifier(transcript)) {
+    return makeCase(healthKind === "personal_or_uncertain" ? sickLeave : intake);
+  }
+
+  // Personal or uncertain health/absence ALWAYS routes to private SUP-08 restricted_welfare (never FAQ/SUP-11).
+  if (healthKind === "personal_or_uncertain") {
+    return makeCase(sickLeave, null, "create_case", nonEnglishNoticeText);
+  }
+
+  // Explicit general sick-reporting procedure (incl. hypotheticals like "if I cannot come to work"):
+  // answers ONLY from an eligible approved sick-procedure card in the pack; otherwise private SUP-08 human case.
+  if (healthKind === "explicit_procedure") {
+    if (context?.automation === "auto" && context.firstContact === false && context.locale === "en" && !isNonEnglish) {
+      const eligibleSickCards = cards.filter(
+        (card) =>
+          card.synthetic &&
+          (card.card_id === "FAQ-SICK-PROCEDURE" || card.intent === "sick_report_procedure" || card.intent === "sick_leave_procedure") &&
+          card.locale === "en" &&
+          card.environment === event.environment &&
+          card.status === "approved" &&
+          !!card.approved_by?.trim() &&
+          current(card, created_at.slice(0, 10)),
+      );
+      const [sickCard] = eligibleSickCards;
+      if (
+        eligibleSickCards.length === 1 &&
+        sickCard &&
+        /^FAQ-[A-Z0-9-]+$/.test(sickCard.card_id) &&
+        Number.isSafeInteger(sickCard.version) &&
+        sickCard.version >= 1 &&
+        sickCard.text.trim() &&
+        Array.from(sickCard.text).length <= 1000 &&
+        !containsSensitiveIdentifier(sickCard.text)
+      ) {
+        return makeFaqReply(sickCard);
+      }
+    }
     return makeCase(sickLeave, null, "create_case", nonEnglishNoticeText);
   }
 
@@ -202,7 +285,9 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
         ? payrollAllowance
         : intent === "housing_checkin_time"
           ? housing
-          : intake;
+          : intent === "sick_report_procedure" || intent === "sick_leave_procedure"
+            ? sickLeave
+            : intake;
   // The current fixture catalog has no approved first-contact disclosure.
   if (context?.automation !== "auto" || context.firstContact !== false || context.locale !== "en" || isNonEnglish) {
     return makeCase(fallback, null, "create_case", nonEnglishNoticeText);
@@ -216,13 +301,5 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   if (!/^FAQ-[A-Z0-9-]+$/.test(card.card_id) || !Number.isSafeInteger(card.version) || card.version < 1 ||
     !card.text.trim() || Array.from(card.text).length > 1000 || containsSensitiveIdentifier(card.text)) return makeCase(intake);
 
-  const faq = { card_id: card.card_id, version: card.version, locale: card.locale };
-  return { kind: "persistable", input: {
-    event,
-    decision: { ...action, kind: "answer_faq", faq_ref: faq, text: card.text },
-    effect: { kind: "reply", value: { ...common, reply_id: nextId(), source_event_id: event.event_id,
-      action_id: action.action_id, idempotency_key: `${event.dedupe_key}:faq`, kind: "faq", faq,
-      actor: "system", state: "pending", provider_message_id: null,
-      history: [{ state: "pending", source: "core", at: created_at }] } },
-  } };
+  return makeFaqReply(card);
 }

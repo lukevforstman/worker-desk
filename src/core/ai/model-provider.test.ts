@@ -75,7 +75,7 @@ test("Stage 2 M1+M2 English-only guard: non-English Polish payslip proposal is r
     stubQwen,
   );
   assert.equal(res.outcome, "english_only_notice_and_case");
-  assert.equal(res.detected_language, "pl");
+  assert.equal(res.model_invoked, false);
   assert.equal(res.send_text, ENGLISH_ONLY_NOTICE_TEXT);
   assert.equal(res.sup_id, "SUP-11");
 });
