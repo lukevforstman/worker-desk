@@ -231,6 +231,36 @@ export interface PersistenceDatabase {
     effect_id: string;
     received_at: Date | string;
   };
+  ai_classification_jobs: {
+    job_id: string;
+    event_id: string;
+    conversation_id: string;
+    environment: Environment;
+    inbox_id: string;
+    worker_ref: string;
+    text_ref: string | null;
+    status: "pending" | "leased" | "completed" | "abstained" | "expired";
+    lease_token: string | null;
+    leased_by: string | null;
+    leased_at: Date | string | null;
+    lease_expires_at: Date | string | null;
+    decision_outcome: string | null;
+    abstain_reason: string | null;
+    cited_card_id: string | null;
+    result_case_id: string | null;
+    result_reply_id: string | null;
+    created_at: Date | string;
+    completed_at: Date | string | null;
+  };
+  ai_abstain_metrics: {
+    event_id: string;
+    environment: Environment;
+    outcome: string;
+    reason: string;
+    detected_language: string | null;
+    sup_id: string | null;
+    recorded_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -306,5 +336,16 @@ export async function migrateFaqCardsStagingApprovedSeed(
     direction === "up"
       ? "0008_faq_cards_staging_approved_seed.up.sql"
       : "0008_faq_cards_staging_approved_seed.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateAiClassificationJobs(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0009_ai_classification_jobs.up.sql"
+      : "0009_ai_classification_jobs.down.sql";
   await runMigrationFile(db, file);
 }

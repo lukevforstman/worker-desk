@@ -15,9 +15,21 @@ import {
   getFaqCardHistory,
   importFaqCardsJson,
   listFaqCards,
+  listRoutingFaqCards,
   updateFaqCard,
   validateFaqGdpr,
 } from "../core/cases/faq-store.ts";
+import {
+  AiQueueError,
+  leaseNextAiClassificationJob,
+  submitAiClassificationResult,
+} from "../core/ai/ai-queue-store.ts";
+import {
+  AiWorkerNonceStore,
+  loadAiWorkerCredentials,
+  verifyAiWorkerRequest,
+} from "../core/ai/ai-worker-auth.ts";
+import { parseProposal } from "../core/ai/ollama-provider.ts";
 import { HandbackError } from "../core/cases/handback.ts";
 import { CaseLifecycleError, type CaseActorScope, type OutcomeCode } from "../core/cases/lifecycle.ts";
 import type { CaseQueue, Environment, FaqStatus, PersistenceDatabase } from "../core/persistence/database.ts";
@@ -96,12 +108,16 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out;
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readRawBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
   }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = (await readRawBody(req)).toString("utf8").trim();
   if (!raw) return {};
   return JSON.parse(raw) as Record<string, unknown>;
 }
@@ -132,6 +148,8 @@ export function createDeskServer(config: DeskServerConfig): Server {
   const appRoot = config.appRoot ?? process.cwd();
   const adminAssetsDir = staticDir ? join(staticDir, "admin") : join(appRoot, "desk", "admin");
   const adminCreds = loadDeskAdminCredentials(env);
+  const aiWorkerCreds = loadAiWorkerCredentials(env);
+  const aiWorkerNonces = new AiWorkerNonceStore();
   const now = config.now ?? (() => new Date());
   const startedAt = now();
   const sessions = new Map<string, StaffAccount>();
@@ -206,6 +224,88 @@ export function createDeskServer(config: DeskServerConfig): Server {
           return;
         }
         sendJson(res, 200, { auth_mode: "stage1_simple_login_not_mfa", staff });
+        return;
+      }
+
+      // Isolated PC Ollama Outbound Worker API (Spec v3 Gap #5):
+      // Authenticated strictly via per-device HMAC+timestamp+nonce; NEVER accepts staff/admin cookies.
+      if (path === "/api/ai-worker" || path.startsWith("/api/ai-worker/")) {
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "method_not_allowed" });
+          return;
+        }
+        const rawBody = await readRawBody(req);
+        const auth = verifyAiWorkerRequest({
+          creds: aiWorkerCreds,
+          nonceStore: aiWorkerNonces,
+          method: req.method,
+          pathname: path,
+          headers: req.headers,
+          rawBody,
+          now: now(),
+        });
+        if (!auth.ok) {
+          sendJson(res, auth.status, { error: auth.error });
+          return;
+        }
+        const cards = await listRoutingFaqCards(db, environment);
+        if (path === "/api/ai-worker/lease") {
+          const job = await leaseNextAiClassificationJob(db, {
+            environment,
+            workerId: auth.workerId,
+            cards,
+            now: now(),
+          });
+          if (!job) {
+            res.writeHead(204, { "cache-control": "no-store" });
+            res.end();
+            return;
+          }
+          sendJson(res, 200, { job });
+          return;
+        }
+        if (path === "/api/ai-worker/result") {
+          let parsed: Record<string, unknown>;
+          try {
+            const text = rawBody.toString("utf8").trim();
+            parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+          } catch {
+            sendJson(res, 400, { error: "invalid_json" });
+            return;
+          }
+          const jobId = typeof parsed.job_id === "string" ? parsed.job_id.trim() : "";
+          const leaseToken = typeof parsed.lease_token === "string" ? parsed.lease_token.trim() : "";
+          const modelName = typeof parsed.model_name === "string" ? parsed.model_name.trim() : undefined;
+          if (!jobId || !leaseToken) {
+            sendJson(res, 400, { error: "missing_job_or_lease" });
+            return;
+          }
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) {
+            sendJson(res, 400, { error: "invalid_job_id" });
+            return;
+          }
+          const proposal = parsed.proposal === null || parsed.proposal === undefined ? null : parseProposal(parsed.proposal);
+          try {
+            const committed = await submitAiClassificationResult(db, {
+              jobId,
+              workerId: auth.workerId,
+              leaseToken,
+              proposal,
+              modelName,
+              cards,
+              now: now(),
+            });
+            sendJson(res, 200, committed);
+          } catch (err) {
+            if (err instanceof AiQueueError) {
+              sendJson(res, err.status, { error: err.code });
+              return;
+            }
+            throw err;
+          }
+          return;
+        }
+        sendJson(res, 404, { error: "not_found" });
         return;
       }
 

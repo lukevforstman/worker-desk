@@ -65,6 +65,7 @@ import {
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
+  migrateAiClassificationJobs,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateSlice1,
@@ -456,6 +457,17 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await ensureFaqCardsTable(db);
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
+  const aiJobsCheck = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.ai_classification_jobs') IS NOT NULL AS exists
+  `.execute(db);
+  if (!aiJobsCheck.rows[0]?.exists) {
+    await migrateAiClassificationJobs(db, "up");
+  }
+}
+
+/** Feature gate for Spec v3 Qwen Stage 2 routing: strictly OFF (false) by default until ENG-04 PASS + Luke sign-off. */
+export function parseAiClassifyEnabled(raw: string | undefined): boolean {
+  return (raw ?? "").trim().toLowerCase() === "true";
 }
 
 async function main(): Promise<void> {
