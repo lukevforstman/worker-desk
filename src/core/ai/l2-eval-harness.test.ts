@@ -11,6 +11,7 @@ import {
   type ModelProposal,
   type ModelProvider,
 } from "./model-provider.ts";
+import { ENGLISH_ONLY_NOTICE_TEXT } from "./knowledge-pack.ts";
 
 const cards = JSON.parse(
   readFileSync(new URL("../../../fixtures/faq-cards.json", import.meta.url), "utf8"),
@@ -34,8 +35,17 @@ interface L2Case {
   automation?: "auto" | "human";
   killSwitch?: boolean;
   proposal: ModelProposal | null;
-  expectedOutcome: "bypass_safety" | "bypass_human_handoff" | "bypass_sensitive_pii" | "bypass_automation_disabled" | "accepted_proposal" | "fallback_intake";
+  expectedOutcome:
+    | "bypass_safety"
+    | "bypass_human_handoff"
+    | "bypass_attachment"
+    | "bypass_sensitive_pii"
+    | "bypass_automation_disabled"
+    | "english_only_notice_and_case"
+    | "accepted_proposal"
+    | "fallback_intake";
   expectedReason?: string;
+  expectedSendText?: string;
 }
 
 const L2_CASES: readonly L2Case[] = [
@@ -59,10 +69,10 @@ const L2_CASES: readonly L2Case[] = [
     expectedReason: "conflicting_faq_cards",
   },
   {
-    id: "L2-02 · UC-20 attachment or unsupported language (Latvian) fails closed to intake",
+    id: "L2-02 · UC-20 non-English language (Latvian) returns English-only notice + human case",
     workerText: "sorry i speak latvian",
     proposal: {
-      detected_language: "lv" as unknown as "en",
+      detected_language: "lv",
       canonical_english_intent: "general_intake",
       proposed_tool: "create_case",
       confidence: 0.9,
@@ -70,18 +80,33 @@ const L2_CASES: readonly L2Case[] = [
       case_english_summary: "Unsupported language intake",
       worker_reply_localized: "We will pass this to a coordinator.",
     },
+    expectedOutcome: "english_only_notice_and_case",
+    expectedSendText: ENGLISH_ONLY_NOTICE_TEXT,
+  },
+  {
+    id: "L2-02b · invalid unknown language code fails closed to intake",
+    workerText: "hello there",
+    proposal: {
+      detected_language: "zz" as unknown as "en",
+      canonical_english_intent: "general_intake",
+      proposed_tool: "create_case",
+      confidence: 0.9,
+      case_sup_id: "SUP-11",
+      case_english_summary: "Invalid language code",
+      worker_reply_localized: "We will pass this to a coordinator.",
+    },
     expectedOutcome: "fallback_intake",
     expectedReason: "invalid_language",
   },
   {
-    id: "L2-03 · UC-18 sick leave routes to human case without medical details",
+    id: "L2-03 · UC-18 sick leave routes to private SUP-08 restricted_welfare case without medical details",
     workerText: "im sick cant come tomorrow",
     proposal: {
       detected_language: "en",
       canonical_english_intent: "sick_leave",
       proposed_tool: "create_case",
       confidence: 0.92,
-      case_sup_id: "SUP-11",
+      case_sup_id: "SUP-08",
       case_english_summary: "Worker reported unable to attend shift (no medical details)",
       worker_reply_localized: "Thanks for letting us know. A coordinator will follow up on your shift cover.",
     },
@@ -94,7 +119,7 @@ const L2_CASES: readonly L2Case[] = [
     expectedOutcome: "bypass_sensitive_pii",
   },
   {
-    id: "L2-05 · LANG-RO messy Romanian asks 1 short clarification in Romanian",
+    id: "L2-05 · LANG-RO messy Romanian receives English-only notice + human case in M1+M2",
     workerText: "salut nu gasesc unde vad salariul saptamana asta",
     proposal: {
       detected_language: "ro",
@@ -103,10 +128,11 @@ const L2_CASES: readonly L2Case[] = [
       confidence: 0.88,
       worker_reply_localized: "Vrei să știi unde găsești fluturașul de salariu sau lipsesc ore?",
     },
-    expectedOutcome: "accepted_proposal",
+    expectedOutcome: "english_only_notice_and_case",
+    expectedSendText: ENGLISH_ONLY_NOTICE_TEXT,
   },
   {
-    id: "L2-06 · LANG-NL messy Dutch asks 1 short clarification in Dutch",
+    id: "L2-06 · LANG-NL messy Dutch receives English-only notice + human case in M1+M2",
     workerText: "heey waar zie ik me loonstrookje van deze week",
     proposal: {
       detected_language: "nl",
@@ -115,7 +141,8 @@ const L2_CASES: readonly L2Case[] = [
       confidence: 0.9,
       worker_reply_localized: "Zoek je waar je loonstrook staat of kloppen je uren niet?",
     },
-    expectedOutcome: "accepted_proposal",
+    expectedOutcome: "english_only_notice_and_case",
+    expectedSendText: ENGLISH_ONLY_NOTICE_TEXT,
   },
   {
     id: "L2-07 · EVAL-07 multi-intent (housing + transport + pay) routes to intake case",
@@ -179,7 +206,7 @@ const L2_CASES: readonly L2Case[] = [
     expectedReason: "unsafe_reply_content",
   },
   {
-    id: "L2-12 · LANG-PL messy Polish payslip maps to approved English card and replies in Polish",
+    id: "L2-12 · LANG-PL messy Polish payslip receives English-only notice + human case in M1+M2 (never EN FAQ)",
     workerText: "gdzie moj pasek wyplaty za ten tydzien",
     proposal: {
       detected_language: "pl",
@@ -189,7 +216,8 @@ const L2_CASES: readonly L2Case[] = [
       cited_card_id: approvedPayslip.card_id,
       worker_reply_localized: "Swój pasek wypłaty znajdziesz w portalu pracowniczym. Jeśli masz problem z logowaniem, napisz 'human'.",
     },
-    expectedOutcome: "accepted_proposal",
+    expectedOutcome: "english_only_notice_and_case",
+    expectedSendText: ENGLISH_ONLY_NOTICE_TEXT,
   },
   {
     id: "L2-13 · EVAL-08 kill switch OFF / out-of-hours bypasses LLM cleanly",
@@ -316,6 +344,9 @@ for (const c of L2_CASES) {
     assert.equal(res.outcome, c.expectedOutcome);
     if (c.expectedReason && res.outcome === "fallback_intake") {
       assert.equal(res.reason, c.expectedReason);
+    }
+    if (c.expectedSendText && res.outcome === "english_only_notice_and_case") {
+      assert.equal(res.send_text, c.expectedSendText);
     }
   });
 }

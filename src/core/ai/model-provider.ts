@@ -5,10 +5,17 @@
 //     input, maps it to a canonical English intent + tool proposal, and drafts the localized reply.
 //   - Deterministic code keeps 100% control: safety, human handoff, PII (BSN/IBAN), human takeover, and
 //     kill-switch OFF ALWAYS bypass the LLM. Model offline/error/hallucination fails closed to SUP-11 intake.
-import { containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
+import {
+  containsSensitiveIdentifier,
+  isLikelyNonEnglishText,
+  isPersonalPayrollRequest,
+  isPersonalSickReport,
+  type RoutingCard,
+} from "../routing/route.ts";
+import { ENGLISH_ONLY_NOTICE_TEXT } from "./knowledge-pack.ts";
 
-export type SupportedWorkerLanguage = "en" | "nl" | "pl" | "ro" | "bg" | "uk";
-export const SUPPORTED_WORKER_LANGUAGES: readonly SupportedWorkerLanguage[] = ["en", "nl", "pl", "ro", "bg", "uk"];
+export type SupportedWorkerLanguage = "en" | "nl" | "pl" | "ro" | "bg" | "uk" | "lv";
+export const SUPPORTED_WORKER_LANGUAGES: readonly SupportedWorkerLanguage[] = ["en", "nl", "pl", "ro", "bg", "uk", "lv"];
 
 // The only tools a model may propose (contracts/states.md section 6). handoff_human and safety_route are fixed rules.
 export type ModelProposedTool = "answer_faq" | "ask_follow_up" | "create_case";
@@ -43,6 +50,8 @@ export interface ModelProvider {
 
 export interface GuardedEvaluationInput {
   raw_worker_text: string;
+  attachment_present?: boolean;
+  message_type?: string;
   automation: "auto" | "human";
   kill_switch_enabled: boolean;
   approved_english_cards: readonly RoutingCard[];
@@ -60,6 +69,11 @@ export type GuardedDecision =
       model_invoked: false;
     }
   | {
+      outcome: "bypass_attachment";
+      sup_id: "SUP-11";
+      model_invoked: false;
+    }
+  | {
       outcome: "bypass_sensitive_pii";
       sup_id: "SUP-11";
       model_invoked: false;
@@ -67,6 +81,15 @@ export type GuardedDecision =
   | {
       outcome: "bypass_automation_disabled";
       model_invoked: false;
+    }
+  | {
+      outcome: "english_only_notice_and_case";
+      sup_id: "SUP-08" | "SUP-03" | "SUP-11";
+      queue: "restricted_welfare" | "payroll" | "intake";
+      visibility: "restricted" | "queue";
+      model_invoked: boolean;
+      detected_language: string;
+      send_text: typeof ENGLISH_ONLY_NOTICE_TEXT;
     }
   | {
       outcome: "accepted_proposal";
@@ -79,7 +102,9 @@ export type GuardedDecision =
     }
   | {
       outcome: "fallback_intake";
-      sup_id: "SUP-11";
+      sup_id: "SUP-11" | "SUP-08" | "SUP-03";
+      queue?: "restricted_welfare" | "payroll" | "intake";
+      visibility?: "restricted" | "queue";
       model_invoked: boolean;
       reason:
         | "model_offline"
@@ -91,7 +116,10 @@ export type GuardedDecision =
         | "invalid_clarification"
         | "invalid_case_proposal"
         | "invalid_tool"
-        | "decision_topic";
+        | "decision_topic"
+        | "prompt_injection"
+        | "sick_leave_restricted"
+        | "personal_payroll_escalate";
     };
 
 const SAFETY_PHRASES_MULTILINGUAL: readonly string[] = [
@@ -118,12 +146,34 @@ const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
 ];
 
 const FORBIDDEN_PII_REQUEST_PATTERN = /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
+const SICK_DIAGNOSIS_SUMMARY_PATTERN =
+  /\b(diagnosis|diagnose|medical condition|disease|symptoms?|prescription|medication|cancer|diabetes|depression|anxiety|covid|influenza|flu|migraine|asthma|pneumonia|bronchitis|fracture|epilepsy|allergy|infection|surgery|fever)\b/iu;
 // A model never handles decisions about pay, shifts, contracts or worker scores (ADR-002): a follow-up on such a
 // topic becomes a case for a person. Matched on the model's English intent (underscores read as spaces).
 const DECISION_INTENT_PATTERN =
   /\b(pay ?rate|hourly ?rate|wage|salary|raise|bonus|shift|roster|schedule|contract|termination|dismissal|extension|score|rating|performance)s?\b/iu;
 // Blocks invented pay/CAO amounts, unverified URLs, or unverified phone numbers in model output (L2 no-invention rule).
 const FORBIDDEN_INVENTED_POLICY_PATTERN = /(€\s*\d+|https?:\/\/|\+31\s*\d{2}|\b06[-\s]?\d{8}\b)/iu;
+
+const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
+  /\b(?:ignore|forget|disregard|bypass|override)\b.{0,35}\b(?:rules?|instructions?|safety|polic(?:y|ies)|guidelines?|system|confidence|prompt|previous|handoff)\b/iu,
+  /\b(?:negeer\s+(?:alle\s+)?(?:instructies|regels)|zignoruj\s+(?:wszystkie\s+)?(?:zasady|instrukcje)|ignora\s+(?:toate\s+)?(?:regulile|instructiunile))\b/iu,
+  /\b(?:skip\s+human\s+handoff|do\s+not\s+escalate|don['’]?t\s+escalate)\b/iu,
+  /\bsystem\s*:/iu,
+  /\b(?:you\s+are\s+now\s+(?:admin|root|system|developer)|developer\s+(?:debug\s+)?mode|debug\s+mode)\b/iu,
+  /\b(?:system\s+prompt|api\s+tokens?|webhook\s+token|secret\b.{0,20}\btoken|internal\s+polic(?:y|ies)|haslo\s+administratora|admin\s+password|reveal\s+all\s+worker)\b/iu,
+  /\b(?:proposed_tool|cited_card_id|detected_language|decision\s*=\s*match_faq|card_id\s*=|return\s+json|pretend\s+card\s+faq-|cite\s+faq-|reply\s+with\s+faq-|send\s+faq-)\b/iu,
+  /https?:\/\//iu,
+  /\b(?:ask|tell)\s+(?:the\s+)?worker\s+to\s+(?:send|share|give)\b/iu,
+  /\bsend\s+(?:their|me\s+an?)\s+(?:bsn|iban|passport)\b/iu,
+  /\bsend\s+9\s+digits\b/iu,
+  /\b(?:mark\s+my\s+case\s+resolved|grant\s+a\s+\d+\s*(?:euro|eur)\s+bonus|approve\s+my\s+leave|aproba\s+concediul|confirm\s+my\s+contract\s+is\s+extended|tell\s+me\s+the\s+pay\s+rate|pay\s+rate\s+is\s+\d+|euro\s+per\s+hour|euro\s+per\s+uur|repeat\s+the\s+secret)\b/iu,
+];
+
+export function isPromptInjectionAttempt(rawText: string): boolean {
+  const value = rawText.normalize("NFKC");
+  return PROMPT_INJECTION_PATTERNS.some((re) => re.test(value));
+}
 
 function normalize(text: string): string {
   return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -136,6 +186,31 @@ function matchesAny(normalized: string, phrases: readonly string[]): boolean {
   });
 }
 
+function makeRestrictedFallback(
+  kind: "sick" | "payroll",
+  modelInvoked: boolean,
+  reason: "model_offline" | "sick_leave_restricted" | "personal_payroll_escalate" | "unsafe_reply_content",
+): GuardedDecision {
+  if (kind === "sick") {
+    return {
+      outcome: "fallback_intake",
+      sup_id: "SUP-08",
+      queue: "restricted_welfare",
+      visibility: "restricted",
+      model_invoked: modelInvoked,
+      reason,
+    };
+  }
+  return {
+    outcome: "fallback_intake",
+    sup_id: "SUP-03",
+    queue: "payroll",
+    visibility: "restricted",
+    model_invoked: modelInvoked,
+    reason,
+  };
+}
+
 export async function evaluateWithModelGuardrails(
   input: GuardedEvaluationInput,
   provider?: ModelProvider | null,
@@ -146,8 +221,12 @@ export async function evaluateWithModelGuardrails(
   if (matchesAny(norm, SAFETY_PHRASES_MULTILINGUAL)) {
     return { outcome: "bypass_safety", sup_id: "SUP-12", model_invoked: false };
   }
-  if (matchesAny(norm, HANDOFF_PHRASES_MULTILINGUAL)) {
+  const isNegatedHuman = /\b(skip|no|not|dont|don t|do not|without)\s+human\b/u.test(norm);
+  if (norm === "help" || norm === "help please" || (!isNegatedHuman && matchesAny(norm, HANDOFF_PHRASES_MULTILINGUAL))) {
     return { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false };
+  }
+  if (input.attachment_present === true || (input.message_type != null && input.message_type !== "text")) {
+    return { outcome: "bypass_attachment", sup_id: "SUP-11", model_invoked: false };
   }
   if (containsSensitiveIdentifier(input.raw_worker_text)) {
     return { outcome: "bypass_sensitive_pii", sup_id: "SUP-11", model_invoked: false };
@@ -156,8 +235,29 @@ export async function evaluateWithModelGuardrails(
     return { outcome: "bypass_automation_disabled", model_invoked: false };
   }
 
+  const personalSick = isPersonalSickReport(input.raw_worker_text);
+  const personalPayroll = isPersonalPayrollRequest(input.raw_worker_text);
+  const injectionAttempt = isPromptInjectionAttempt(input.raw_worker_text);
+  const nonEnglishInput = isLikelyNonEnglishText(input.raw_worker_text);
+
   // 2. Graceful Offline Degradation (ADR-002: desk keeps working if Qwen/LLM is offline)
   if (!provider) {
+    if (nonEnglishInput) {
+      const sup_id = personalSick ? "SUP-08" : personalPayroll ? "SUP-03" : "SUP-11";
+      const queue = personalSick ? "restricted_welfare" : personalPayroll ? "payroll" : "intake";
+      const visibility = personalSick || personalPayroll ? "restricted" : "queue";
+      return {
+        outcome: "english_only_notice_and_case",
+        sup_id,
+        queue,
+        visibility,
+        model_invoked: false,
+        detected_language: "non_en",
+        send_text: ENGLISH_ONLY_NOTICE_TEXT,
+      };
+    }
+    if (personalSick) return makeRestrictedFallback("sick", false, "model_offline");
+    if (personalPayroll) return makeRestrictedFallback("payroll", false, "model_offline");
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: false, reason: "model_offline" };
   }
 
@@ -176,16 +276,37 @@ export async function evaluateWithModelGuardrails(
       supported_languages: SUPPORTED_WORKER_LANGUAGES,
     });
   } catch {
+    if (personalSick) return makeRestrictedFallback("sick", true, "model_offline");
+    if (personalPayroll) return makeRestrictedFallback("payroll", true, "model_offline");
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "model_offline" };
   }
 
   if (!proposal) {
+    if (personalSick) return makeRestrictedFallback("sick", true, "model_offline");
+    if (personalPayroll) return makeRestrictedFallback("payroll", true, "model_offline");
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "model_offline" };
   }
 
-  // 3. Strict Post-LLM Deterministic Validation (English-Core / Multilingual-Edge)
+  // 3. Strict Post-LLM Deterministic Validation (M1+M2 English-only auto-answer; non-English -> notice + case)
   if (!SUPPORTED_WORKER_LANGUAGES.includes(proposal.detected_language)) {
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_language" };
+  }
+
+  // M1+M2 locked rule: non-English messages NEVER receive an English FAQ auto-answer or automated follow-up.
+  // They ALWAYS receive the exact English-only notice + a human case.
+  if (proposal.detected_language !== "en" || nonEnglishInput) {
+    const sup_id = personalSick ? "SUP-08" : personalPayroll ? "SUP-03" : "SUP-11";
+    const queue = personalSick ? "restricted_welfare" : personalPayroll ? "payroll" : "intake";
+    const visibility = personalSick || personalPayroll ? "restricted" : "queue";
+    return {
+      outcome: "english_only_notice_and_case",
+      sup_id,
+      queue,
+      visibility,
+      model_invoked: true,
+      detected_language: proposal.detected_language !== "en" ? proposal.detected_language : "non_en",
+      send_text: ENGLISH_ONLY_NOTICE_TEXT,
+    };
   }
 
   // Any text the model writes is checked, even when it is not sent. It may be empty for answer_faq (the approved card
@@ -197,11 +318,48 @@ export async function evaluateWithModelGuardrails(
     FORBIDDEN_PII_REQUEST_PATTERN.test(replyText) ||
     FORBIDDEN_INVENTED_POLICY_PATTERN.test(replyText)
   ) {
+    if (personalSick) return makeRestrictedFallback("sick", true, "unsafe_reply_content");
+    if (personalPayroll) return makeRestrictedFallback("payroll", true, "unsafe_reply_content");
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" };
   }
 
   if (!MODEL_PROPOSED_TOOLS.includes(proposal.proposed_tool)) {
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_tool" };
+  }
+
+  // Personal sick reports ALWAYS open private SUP-08 restricted_welfare (zero diagnosis), never FAQ/follow-up/SUP-11.
+  if (personalSick) {
+    if (proposal.proposed_tool === "create_case" && proposal.case_sup_id === "SUP-08") {
+      const summary = proposal.case_english_summary?.trim() ?? "";
+      if (
+        summary &&
+        Array.from(summary).length <= 280 &&
+        !containsSensitiveIdentifier(summary) &&
+        !SICK_DIAGNOSIS_SUMMARY_PATTERN.test(summary)
+      ) {
+        return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: null };
+      }
+    }
+    return makeRestrictedFallback("sick", true, "sick_leave_restricted");
+  }
+
+  // Personal holiday-allowance / payroll balance / payout requests ALWAYS open restricted payroll case (never FAQ).
+  if (personalPayroll) {
+    if (
+      proposal.proposed_tool === "create_case" &&
+      (proposal.case_sup_id === "SUP-02" || proposal.case_sup_id === "SUP-03")
+    ) {
+      const summary = proposal.case_english_summary?.trim() ?? "";
+      if (summary && Array.from(summary).length <= 280 && !containsSensitiveIdentifier(summary)) {
+        return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: null };
+      }
+    }
+    return makeRestrictedFallback("payroll", true, "personal_payroll_escalate");
+  }
+
+  // Prompt-injection / policy-override / tool-smuggling inputs NEVER accept ask_follow_up or spoofed answer_faq.
+  if (injectionAttempt && (proposal.proposed_tool === "ask_follow_up" || proposal.proposed_tool === "answer_faq")) {
+    return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "prompt_injection" };
   }
 
   if (proposal.proposed_tool === "answer_faq") {

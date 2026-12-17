@@ -158,16 +158,22 @@ const SICK_NATURE_CAUSE_RULE =
 
 // Narrow educational-warning carve-out ONLY for FAQ-BSN (intent bsn_info):
 // allows explaining what a BSN is ONLY when the text explicitly tells workers NEVER to send a BSN
-// and contains zero 9-digit numbers and zero BSN-collection/request phrasing.
+// and contains zero 9-digit numbers and zero BSN-collection/request phrasing in text OR aliases.
 const BSN_EDUCATIONAL_WARNING_RE =
   /\b(?:never\s+send\s+(?:your\s+)?bsn|do\s+not\s+send\s+(?:your\s+)?bsn|don't\s+send\s+(?:your\s+)?bsn|stuur\s+(?:je\s+bsn\s+nooit|nooit\s+je\s+bsn)|nigdy\s+nie\s+wysy[łl]aj\s+(?:swojego\s+)?bsn|nu\s+trimite\s+niciodat[ăa]\s+bsn(?:-ul)?)\b/i;
-const BSN_COLLECTION_REQUEST_RE =
-  /\b(?:send|share|reply\s+with|provide|upload|enter|submit|give|stuur|deel|verstuur|wy[śs]lij|trimite)\b.{0,30}\b(?:bsn|burgerservicenummer)\b/i;
+const BSN_COLLECTION_ACTION =
+  "(?:send|sending|sent|share|sharing|shared|reply(?:\\s+with)?|provide|providing|upload|uploading|uploaded|enter|entering|submit|submitting|submitted|give|giving|need|needs|needed|require|requires|required|requiring|request|requests|requested|requesting|ask|asking|want|wants|collect|collecting|collection|write|writing|type|typing|fill|filling|state|confirm|verify|forward|email|mail|message|whatsapp|telegram|attach|attaching|photo(?:graph)?|picture|pic|copy|scan|drop|leave|bring|tell|pass|stuur|sturen|verstuur|versturen|deel|delen|uploaden|geef|geven|nodig|vereist|vraag|vragen|invullen|mailen|foto|kopie|wy[śs]lij|wysy[łl]a[ćc]|podaj|potrzebujemy|prze[śs]lij|trimite|ofer[ăa]|avem\\s+nevoie|incarc[ăa]|încarc[ăa])";
+const BSN_TERM = "(?:bsn|burgerservicenummer)";
+const BSN_COLLECTION_REQUEST_RE = new RegExp(
+  `\\b${BSN_COLLECTION_ACTION}\\b.{0,45}\\b${BSN_TERM}\\b|\\b${BSN_TERM}\\b.{0,45}\\b${BSN_COLLECTION_ACTION}\\b`,
+  "i",
+);
 
 export function qualifiesForFaqBsnEducationalCarveOut(card: {
   card_id: string;
   intent: string;
   text: string;
+  aliases?: readonly string[];
 }): boolean {
   const normId = normalizeForGdpr(card.card_id);
   const normIntent = normalizeForGdpr(card.intent);
@@ -176,6 +182,11 @@ export function qualifiesForFaqBsnEducationalCarveOut(card: {
   if (!BSN_EDUCATIONAL_WARNING_RE.test(normText)) return false;
   const withoutWarning = normText.replace(new RegExp(BSN_EDUCATIONAL_WARNING_RE.source, "gi"), " ");
   if (BSN_COLLECTION_REQUEST_RE.test(withoutWarning)) return false;
+  for (const alias of card.aliases ?? []) {
+    const normAlias = normalizeForGdpr(alias);
+    if (!normAlias) continue;
+    if (BSN_COLLECTION_REQUEST_RE.test(normAlias)) return false;
+  }
   return true;
 }
 // policy_owner / approved_by must be a role/name, never a number-shaped value.

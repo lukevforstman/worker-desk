@@ -26,6 +26,7 @@ import {
   openPersistenceDatabase,
 } from "../core/persistence/database.ts";
 import type { RoutingCard } from "../core/routing/route.ts";
+import { ENGLISH_ONLY_NOTICE_TEXT } from "../core/ai/knowledge-pack.ts";
 import { createStage1MetaIngress, SYNTHETIC_PAYROLL_ACK_TEXT } from "./stage1-pipeline.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8", windowsHide: true }).trim();
@@ -315,4 +316,56 @@ test("S2 integrated rollback & retry + all existing routes (FAQ, pickup, safety,
     restarted.auditRows.map((a) => `${a.action}@v${a.revision}`),
     ["case_claim@v1", "case_resolve@v2", "case_reopen@v3"],
   );
+});
+
+test("PR #47 Stage 1 PostgreSQL: Dutch L-01 commits human case + exact English-only notice ack; personal sick report commits private SUP-08 restricted_welfare", async () => {
+  assert.ok(db && reader);
+  await resetDb();
+
+  const receipts: Array<{ receipt: DurableReceipt; full?: MultiEffectReceipt }> = [];
+  const handle = createStage1MetaIngress(adapterConfig(), {
+    db,
+    cards,
+    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    now: fixedNow,
+    newEventId: randomUUID,
+    nextId: randomUUID,
+    onReceipt: (receipt, full) => receipts.push({ receipt, full }),
+  });
+
+  // 1. Dutch L-01 through Stage 1 -> human case + pending English-only notice acknowledgment in PostgreSQL
+  const dutchPayload = structuredClone(metaFixture(FIXTURES.payslip));
+  dutchPayload.entry[0].changes[0].value.messages[0].id = "wamid.SYNTH-IN-PR47-L01";
+  dutchPayload.entry[0].changes[0].value.messages[0].from_user_id = "SYNTH-NL-WORKER-01";
+  dutchPayload.entry[0].changes[0].value.messages[0].text.body = "waar vind ik mijn loonstrook?";
+  assert.deepEqual(await handle(signed(dutchPayload)), { status: 200, outcome: "processed" });
+  assert.equal(receipts.length, 1);
+  const dutchFirst = receipts[0]!;
+  assert.equal(dutchFirst.receipt.status, "committed");
+  assert.equal(dutchFirst.full?.effects.length, 2, "Dutch L-01 must commit both case and English-only notice reply");
+  assert.equal(dutchFirst.full?.effects[0]?.kind, "case");
+  assert.equal(dutchFirst.full?.effects[1]?.kind, "reply");
+
+  const [dutchDecision] = await reader
+    .selectFrom("persistence_decisions")
+    .selectAll()
+    .where("event_id", "=", dutchFirst.receipt.event_id)
+    .execute();
+  assert.equal((dutchDecision!.envelope as Record<string, unknown>).text, ENGLISH_ONLY_NOTICE_TEXT);
+
+  // 2. Personal sick report through Stage 1 -> private SUP-08 restricted_welfare case in PostgreSQL
+  const sickPayload = structuredClone(metaFixture(FIXTURES.payslip));
+  sickPayload.entry[0].changes[0].value.messages[0].id = "wamid.SYNTH-IN-PR47-SICK01";
+  sickPayload.entry[0].changes[0].value.messages[0].from_user_id = "SYNTH-SICK-WORKER-01";
+  sickPayload.entry[0].changes[0].value.messages[0].text.body = "I am sick and cannot come in tomorrow";
+  assert.deepEqual(await handle(signed(sickPayload)), { status: 200, outcome: "processed" });
+
+  const sickCase = await reader
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("sup_id", "=", "SUP-08")
+    .executeTakeFirst();
+  assert.ok(sickCase, "Personal sick report must persist a SUP-08 case in PostgreSQL");
+  assert.equal(sickCase.queue, "restricted_welfare");
+  assert.equal(sickCase.visibility, "restricted");
 });

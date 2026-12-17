@@ -7,6 +7,7 @@ import {
   type ModelProposal,
   type ModelProvider,
 } from "./model-provider.ts";
+import { ENGLISH_ONLY_NOTICE_TEXT } from "./knowledge-pack.ts";
 
 const cards = JSON.parse(
   readFileSync(new URL("../../../fixtures/faq-cards.json", import.meta.url), "utf8"),
@@ -53,7 +54,7 @@ test("Stage 2 guardrails: safety, human handoff, BSN/IBAN PII, and human-mode AL
   assert.equal(calls, 0, "ModelProvider MUST NOT be called for any bypass condition");
 });
 
-test("Stage 2 English-core / Multilingual-edge: messy Polish payslip utterance maps to approved English FAQ card and replies in Polish", async () => {
+test("Stage 2 M1+M2 English-only guard: non-English Polish payslip proposal is rejected as FAQ and returns exact English-only notice + human case", async () => {
   const approvedPayslipCard = cards.find((c) => c.status === "approved" && c.locale === "en" && c.intent === "payslip_location")!;
   const stubQwen: ModelProvider = {
     name: "qwen-local-stub",
@@ -73,10 +74,10 @@ test("Stage 2 English-core / Multilingual-edge: messy Polish payslip utterance m
     { raw_worker_text: "ej gdzie moj pasek wyplaty tydzien 48??", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
     stubQwen,
   );
-  assert.equal(res.outcome, "accepted_proposal");
-  assert.equal(res.proposal.detected_language, "pl");
-  assert.equal(res.proposal.canonical_english_intent, "payslip_location");
-  assert.equal(res.proposal.cited_card_id, approvedPayslipCard.card_id);
+  assert.equal(res.outcome, "english_only_notice_and_case");
+  assert.equal(res.detected_language, "pl");
+  assert.equal(res.send_text, ENGLISH_ONLY_NOTICE_TEXT);
+  assert.equal(res.sup_id, "SUP-11");
 });
 
 test("Stage 2 fail-closed: offline model, hallucinated FAQ card, low confidence, and BSN-requesting replies all fall back cleanly to SUP-11", async () => {

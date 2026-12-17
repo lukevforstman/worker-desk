@@ -44,7 +44,8 @@ import {
   type PersistInput,
   type PersistReceipt,
 } from "../core/persistence/persist.ts";
-import { routeInbound, type RoutingCard } from "../core/routing/route.ts";
+import { ENGLISH_ONLY_NOTICE_TEXT } from "../core/ai/knowledge-pack.ts";
+import { isNonEnglishContextOrText, routeInbound, type RoutingCard } from "../core/routing/route.ts";
 import type { RoutingContext } from "./inbound-pipeline.ts";
 
 export const SYNTHETIC_PAYROLL_ACK_TEXT =
@@ -373,6 +374,67 @@ async function resolveHistoricalReplay(
   return { receipt };
 }
 
+export function buildStage1CaseIntake(params: {
+  event: NormalizedEvent;
+  decision: PersistInput["decision"];
+  caseEnv: CaseEnvelopeRecord;
+  effectiveContext: RoutingContext | undefined;
+  transcriptBody: string;
+  createdAt: string;
+  nextId: () => string;
+}): Stage1CaseIntakeInput {
+  const { event, decision, caseEnv, effectiveContext, transcriptBody, createdAt, nextId } = params;
+  const decisionKind = decision.kind as "create_case" | "safety_route" | "handoff_human";
+  const caseDetails = decision.case as {
+    sup_id: string;
+    queue: CaseQueue;
+    severity: CaseSeverity;
+    summary: string;
+  };
+
+  const isNonEnglishNotice =
+    decisionKind === "create_case" &&
+    effectiveContext?.automation === "auto" &&
+    (decision.text === ENGLISH_ONLY_NOTICE_TEXT || isNonEnglishContextOrText(effectiveContext.locale, transcriptBody));
+  const isPayrollAck = !isNonEnglishNotice && caseEnv.sup_id === "SUP-02";
+  const ackText = isNonEnglishNotice
+    ? ENGLISH_ONLY_NOTICE_TEXT
+    : isPayrollAck
+      ? SYNTHETIC_PAYROLL_ACK_TEXT
+      : undefined;
+
+  // Contract-pure: reply envelope conforms strictly to frozen reply.schema.json (no text property);
+  // outbound text lives on decision.text (allowed by frozen action.schema.json) for outbound-dispatch.
+  const acknowledgment: AcknowledgmentReplyRecord | undefined = ackText
+    ? {
+        reply_id: nextId(),
+        conversation_id: event.conversation_id,
+        source_event_id: event.event_id,
+        action_id: decision.action_id,
+        idempotency_key: `${event.dedupe_key}:acknowledgment`,
+        kind: "acknowledgment",
+        faq: null,
+        actor: "system",
+        state: "pending",
+        provider_message_id: null,
+        history: [{ state: "pending", source: "core", at: createdAt }],
+        created_at: createdAt,
+      }
+    : undefined;
+
+  return {
+    event,
+    decision: {
+      ...decision,
+      kind: decisionKind,
+      ...(ackText ? { text: ackText } : {}),
+      case: caseDetails,
+    },
+    caseRecord: caseEnv,
+    acknowledgment,
+  };
+}
+
 export function createStage1InboundSink(
   deps: Stage1InboundSinkDeps,
 ): (input: InboundSinkInput) => Promise<DurableReceipt | null> {
@@ -425,47 +487,15 @@ export function createStage1InboundSink(
 
     if (routed.input.effect.kind === "case") {
       const caseEnv = routed.input.effect.value as unknown as CaseEnvelopeRecord;
-      const decision = routed.input.decision;
-      const decisionKind = decision.kind as "create_case" | "safety_route" | "handoff_human";
-      const caseDetails = decision.case as {
-        sup_id: string;
-        queue: CaseQueue;
-        severity: CaseSeverity;
-        summary: string;
-      };
-
-      const createdAt = currentNow.toISOString();
-      const isPayrollAck = caseEnv.sup_id === "SUP-02";
-      // Contract-pure: reply envelope conforms strictly to frozen reply.schema.json (no text property);
-      // outbound text lives on decision.text (allowed by frozen action.schema.json) for outbound-dispatch.
-      const acknowledgment: AcknowledgmentReplyRecord | undefined = isPayrollAck
-        ? {
-            reply_id: nextId(),
-            conversation_id: event.conversation_id,
-            source_event_id: event.event_id,
-            action_id: decision.action_id,
-            idempotency_key: `${event.dedupe_key}:acknowledgment`,
-            kind: "acknowledgment",
-            faq: null,
-            actor: "system",
-            state: "pending",
-            provider_message_id: null,
-            history: [{ state: "pending", source: "core", at: createdAt }],
-            created_at: createdAt,
-          }
-        : undefined;
-
-      const intakeInput: Stage1CaseIntakeInput = {
+      const intakeInput = buildStage1CaseIntake({
         event: routed.input.event,
-        decision: {
-          ...decision,
-          kind: decisionKind,
-          ...(isPayrollAck ? { text: SYNTHETIC_PAYROLL_ACK_TEXT } : {}),
-          case: caseDetails,
-        },
-        caseRecord: caseEnv,
-        acknowledgment,
-      };
+        decision: routed.input.decision,
+        caseEnv,
+        effectiveContext,
+        transcriptBody: transcript?.body ?? "",
+        createdAt: currentNow.toISOString(),
+        nextId,
+      });
 
       const multi = await persistStage1CaseIntake(
         deps.db,

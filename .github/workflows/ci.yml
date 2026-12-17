@@ -111,13 +111,18 @@ jobs:
             grep -Fx '# skipped 0' "$report"
             grep -Fx '# todo 0' "$report"
           done
-      - name: Run and verify M1+M2 English Knowledge Pack tests
+      - name: Run and verify M1+M2 English Knowledge Pack, model guard & Stage 1 PostgreSQL tests
         shell: bash
+        timeout-minutes: 5
+        env:
+          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
         run: |
           set -euo pipefail
-          report="$RUNNER_TEMP/knowledge-pack.tap"
-          node --test --test-reporter=tap src/core/ai/knowledge-pack.test.ts | tee "$report"
-          grep -Eq '^# tests [1-9][0-9]*$' "$report"
-          grep -Fx '# fail 0' "$report"
-          grep -Fx '# skipped 0' "$report"
-          grep -Fx '# todo 0' "$report"
+          for suite in src/core/ai/knowledge-pack.test.ts src/core/ai/model-provider.test.ts src/core/ai/l2-eval-harness.test.ts src/integration/stage1-pipeline.integration.test.ts; do
+            report="$RUNNER_TEMP/$(basename "$suite").tap"
+            node --test --test-reporter=tap "$suite" | tee "$report"
+            grep -Eq '^# tests [1-9][0-9]*$' "$report"
+            grep -Fx '# fail 0' "$report"
+            grep -Fx '# skipped 0' "$report"
+            grep -Fx '# todo 0' "$report"
+          done

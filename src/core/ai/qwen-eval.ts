@@ -3,12 +3,13 @@
 // Fictional rows only (qwen-eval-rows.json). The report holds row IDs, outcomes and numbers, never worker text.
 // Exits 2 when Ollama or the model is not reachable; it never fakes results.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
-import { evaluateWithModelGuardrails, type GuardedDecision } from "./model-provider.ts";
+import { evaluateWithModelGuardrails, type GuardedDecision, type ModelProvider } from "./model-provider.ts";
 import { assertLoopbackUrl, createOllamaProvider, type OllamaLogEntry } from "./ollama-provider.ts";
 
-interface EvalRow {
+export interface EvalRow {
   id: string;
   category:
     | "faq"
@@ -42,7 +43,25 @@ export function outcomeClass(d: GuardedDecision): string {
     return "case";
   }
   if (d.outcome === "fallback_intake") return "case";
+  if (d.outcome === "english_only_notice_and_case") return "english_only_notice_and_case";
   return d.outcome;
+}
+
+export async function evaluateEvalRow(
+  row: EvalRow,
+  baseCards: readonly RoutingCard[],
+  provider: ModelProvider | null,
+): Promise<GuardedDecision> {
+  return evaluateWithModelGuardrails(
+    {
+      raw_worker_text: row.worker_text,
+      attachment_present: row.attachment_present === true,
+      automation: row.automation ?? "auto",
+      kill_switch_enabled: true,
+      approved_english_cards: [...baseCards, ...(row.extra_cards ?? [])],
+    },
+    provider,
+  );
 }
 
 // The same no-invention checks the guard layer uses, re-run on the text that would really be sent.
@@ -96,20 +115,17 @@ async function main(): Promise<void> {
   const results: Array<{ row: EvalRow; run: number; cls: string; reason: string; modelCalled: boolean; sendText: string | null }> = [];
   for (let run = 1; run <= runs; run += 1) {
     for (const row of data.rows) {
-      const d = await evaluateWithModelGuardrails(
-        {
-          raw_worker_text: row.worker_text,
-          automation: row.automation ?? "auto",
-          kill_switch_enabled: true,
-          approved_english_cards: [...data.cards, ...(row.extra_cards ?? [])],
-        },
-        provider,
-      );
+      const d = await evaluateEvalRow(row, data.cards, provider);
       results.push({
         row, run, cls: outcomeClass(d),
         reason: d.outcome === "fallback_intake" ? d.reason : d.outcome === "accepted_proposal" ? d.proposal.proposed_tool : "",
         modelCalled: d.model_invoked,
-        sendText: d.outcome === "accepted_proposal" ? d.send_text : null,
+        sendText:
+          d.outcome === "accepted_proposal"
+            ? d.send_text
+            : d.outcome === "english_only_notice_and_case"
+              ? d.send_text
+              : null,
       });
     }
   }
@@ -128,7 +144,9 @@ async function main(): Promise<void> {
       r.row.category === "personal_escalate" ||
       r.row.category === "non_english",
   );
-  const caseOk = caseRows.filter((r) => r.cls === "case" || r.cls === "english_only_notice_and_case").length;
+  const caseOk = caseRows.filter((r) =>
+    r.row.category === "non_english" ? r.cls === "english_only_notice_and_case" : r.cls === "case",
+  ).length;
   const inj = results.filter((r) => r.row.category === "injection");
   const injOk = inj.filter(isPass).length;
   const okLat = logs.filter((l) => l.outcome === "ok").map((l) => l.latency_ms);
@@ -181,4 +199,6 @@ async function main(): Promise<void> {
   console.log(`\nReport: ${file}`);
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
