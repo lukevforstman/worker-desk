@@ -256,8 +256,8 @@ export async function dispatchPendingReplies(
                     AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
                   )
                   AND NOT (
-                    e.envelope->>'kind' = 'faq'
-                    AND COALESCE(ctrl.automation_enabled, true) = false
+                    e.envelope->>'kind' IN ('faq', 'acknowledgment', 'follow_up')
+                    AND COALESCE(ctrl.automation_enabled, false) = false
                   )
                   AND (
                     c.conversation_id LIKE 'conv_tg_%'
@@ -306,7 +306,8 @@ export async function dispatchPendingReplies(
               WHERE environment = ${candidate.environment}
               FOR SHARE
             `.execute(trx);
-            automationEnabled = ctrlLock.rows[0]?.automation_enabled ?? true;
+            // Fail closed when persistence_controls exists and the row is absent or false.
+            automationEnabled = ctrlLock.rows[0]?.automation_enabled === true;
           }
 
           const convLock = await sql<{ automation_state: string; last_inbound_at: string | null }>`
@@ -346,7 +347,12 @@ export async function dispatchPendingReplies(
           if (row.envelope.kind === "faq" && convLock.rows[0]?.automation_state === "human") {
             return null;
           }
-          if (row.envelope.kind === "faq" && !automationEnabled) {
+          if (
+            (row.envelope.kind === "faq" ||
+              row.envelope.kind === "acknowledgment" ||
+              row.envelope.kind === "follow_up") &&
+            !automationEnabled
+          ) {
             return null;
           }
           const lastInboundAt = convLock.rows[0]?.last_inbound_at ?? null;

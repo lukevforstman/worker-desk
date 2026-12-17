@@ -62,6 +62,7 @@ import {
   saveWahaChatRoute,
   saveWahaProviderMessageId,
 } from "./adapter/waha/waha-store.ts";
+import { isAutomationEnabled } from "./core/cases/controls.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
@@ -268,9 +269,9 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       caseCheckpoint: options.caseCheckpoint,
       faqCheckpoint: options.faqCheckpoint,
       conversationLock,
-      resolveContext: () => ({
+      resolveContext: async (event) => ({
         locale: "en",
-        automation: "auto",
+        automation: (await isAutomationEnabled(options.db, event.environment)) ? "auto" : "human",
         firstContact: false,
       }),
       rateLimiter: options.inboundRateLimiter,
@@ -385,9 +386,9 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     cards: options.cards,
     loadCards: options.loadCards,
     now,
-    resolveContext: () => ({
+    resolveContext: async (event) => ({
       locale: "en",
-      automation: "auto",
+      automation: (await isAutomationEnabled(options.db, event.environment)) ? "auto" : "human",
       firstContact: false,
     }),
     statusSink: async (observation) => {
@@ -602,9 +603,9 @@ async function main(): Promise<void> {
     db,
     cards,
     loadCards,
-    resolveContext: () => ({
+    resolveContext: async (event) => ({
       locale: "en",
-      automation: "auto",
+      automation: (await isAutomationEnabled(db, event.environment)) ? "auto" : "human",
       firstContact: false,
     }),
   });

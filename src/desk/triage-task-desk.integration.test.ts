@@ -104,6 +104,11 @@ async function resetDb() {
   await migrateTriageTaskDeskV1(db, "up");
   await ensureDeskTables(db);
   await db.insertInto("persistence_inboxes").values(inbox).execute();
+  await sql`
+    INSERT INTO persistence_controls (environment, automation_enabled, version, updated_by, updated_at)
+    VALUES ('local', true, 0, 'test-setup', '2026-12-10T00:00:00Z'), ('staging', true, 0, 'test-setup', '2026-12-10T00:00:00Z')
+    ON CONFLICT (environment) DO NOTHING
+  `.execute(db);
 }
 
 async function seedSyntheticCase(params: {

@@ -117,6 +117,11 @@ async function resetDb() {
   await ensureDeskTables(db);
   await ensureTelegramRoutesTable(db);
   await db.insertInto("persistence_inboxes").values(inbox).execute();
+  await sql`
+    INSERT INTO persistence_controls (environment, automation_enabled, version, updated_by, updated_at)
+    VALUES ('local', true, 0, 'test-setup', '2026-12-14T00:00:00Z'), ('staging', true, 0, 'test-setup', '2026-12-14T00:00:00Z')
+    ON CONFLICT (environment) DO NOTHING
+  `.execute(db);
 }
 
 type MockTelegramReply = {
@@ -467,14 +472,13 @@ test("Telegram LIVE (test period) v1 core invariants: 1:1 intake, secret rejecti
     });
     assert.equal(hugeBody.status, 413);
 
-    // Group, supergroup, channel, bot, photo, sticker, voice, callback_query -> ignored with 0 writes
+    // Group, supergroup, channel, bot, sticker, callback_query -> ignored with 0 writes
+    // (Private 1:1 photo/document/voice attachments now route to SUP-11 case + fixed notice.)
     const ignoredUpdates = [
       { update_id: 20001, message: { message_id: 1, from: { id: RAW_USER_ID, is_bot: false }, chat: { id: -100999888, type: "group" }, date: 1765540800, text: "Group message" } },
       { update_id: 20002, message: { message_id: 2, from: { id: RAW_USER_ID, is_bot: false }, chat: { id: -100999887, type: "supergroup" }, date: 1765540800, text: "Supergroup" } },
       { update_id: 20003, message: { message_id: 3, from: { id: RAW_USER_ID, is_bot: true }, chat: { id: RAW_CHAT_ID, type: "private" }, date: 1765540800, text: "Bot message" } },
-      { update_id: 20004, message: { message_id: 4, from: { id: RAW_USER_ID, is_bot: false }, chat: { id: RAW_CHAT_ID, type: "private" }, date: 1765540800, photo: [{ file_id: "synth-photo" }] } },
       { update_id: 20005, message: { message_id: 5, from: { id: RAW_USER_ID, is_bot: false }, chat: { id: RAW_CHAT_ID, type: "private" }, date: 1765540800, sticker: { file_id: "synth-sticker" } } },
-      { update_id: 20006, message: { message_id: 6, from: { id: RAW_USER_ID, is_bot: false }, chat: { id: RAW_CHAT_ID, type: "private" }, date: 1765540800, voice: { file_id: "synth-voice" } } },
       { update_id: 20007, callback_query: { id: "cb-1", data: "btn" } },
     ];
     for (const upd of ignoredUpdates) {

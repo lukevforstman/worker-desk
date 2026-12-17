@@ -112,6 +112,11 @@ async function resetDb() {
   await ensureDeskTables(db);
   await ensureMetaRoutesTable(db);
   await db.insertInto("persistence_inboxes").values(inbox).execute();
+  await sql`
+    INSERT INTO persistence_controls (environment, automation_enabled, version, updated_by, updated_at)
+    VALUES ('local', true, 0, 'test-setup', '2026-12-12T00:00:00Z'), ('staging', true, 0, 'test-setup', '2026-12-12T00:00:00Z')
+    ON CONFLICT (environment) DO NOTHING
+  `.execute(db);
 }
 
 async function apiReq(

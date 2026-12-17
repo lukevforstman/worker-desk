@@ -90,6 +90,7 @@ async function main(): Promise<void> {
           automation: row.automation ?? "auto",
           kill_switch_enabled: true,
           approved_english_cards: [...data.cards, ...(row.extra_cards ?? [])],
+          now: new Date(),
         },
         provider,
       );

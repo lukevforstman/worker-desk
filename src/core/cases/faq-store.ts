@@ -5,6 +5,11 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import { sql, type Kysely } from "kysely";
+import faqGdprRules from "../../../desk/faq-gdpr-rules.cjs";
+import {
+  evaluateFaqCardEligibility,
+  resolveApprovedFaqByIntent,
+} from "../faq/faq-resolver.ts";
 import {
   migrateFaqCards,
   type CaseQueue,
@@ -55,7 +60,7 @@ export interface FaqConflictSummary {
 
 export type ApprovedFaqServeResult =
   | { outcome: "served"; card: FaqCardRecord }
-  | { outcome: "none"; card: null }
+  | { outcome: "none"; card: null; reason?: string }
   | { outcome: "conflict"; card: null; conflicting_card_ids: string[] };
 
 export class FaqStoreError extends Error {
@@ -85,115 +90,29 @@ const ajv = new Ajv2020({ strict: true, allErrors: true });
 addFormats(ajv);
 const validateFaqCardSchema = ajv.compile(faqCardSchema);
 
-const MONTH_NAMES =
-  "(?:january|januari|jan\\.?|february|februari|feb\\.?|march|maart|mar\\.?|mrt\\.?|april|apr\\.?|may|mei|june|juni|jun\\.?|july|juli|jul\\.?|august|augustus|aug\\.?|september|sept\\.?|sep\\.?|october|oktober|oct\\.?|okt\\.?|november|nov\\.?|december|dec\\.?)";
-
-const ORDINAL_DAY = "(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|de|ste|e)?";
-
-const SPELLED_MONTH_DOB_RE = new RegExp(
-  `\\b${ORDINAL_DAY}(?:[\\s,./-]+(?:of|van)[\\s,./-]+|[\\s,./-]+)${MONTH_NAMES}[\\s,./-]+(?:19|20)\\d{2}\\b` +
-    `|\\b${MONTH_NAMES}(?:[\\s,./-]+the[\\s,./-]+|[\\s,./-]+)${ORDINAL_DAY}[\\s,./-]+(?:19|20)\\d{2}\\b` +
-    `|\\b(?:19|20)\\d{2}[\\s,./-]+${MONTH_NAMES}[\\s,./-]+${ORDINAL_DAY}\\b`,
-  "i",
-);
-
-const GDPR_RULES: ReadonlyArray<{ kind: string; pattern: RegExp; reason: string }> = [
-  { kind: "bsn", pattern: /\b(bsn|burgerservicenummer)\b/i, reason: "BSN reference is forbidden" },
-  { kind: "bsn", pattern: /(?<!\d)(?:\d[-.\s]?){9}(?!\d)/, reason: "BSN-like 9-digit number is forbidden" },
-  { kind: "iban", pattern: /\biban\b/i, reason: "IBAN reference is forbidden" },
-  { kind: "iban", pattern: /\b[A-Z]{2}\s?\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}\b/i, reason: "IBAN-like account number is forbidden" },
-  { kind: "dob", pattern: /\b(date\s+of\s+birth|dob|geboortedatum|born\s+on|geboren\s+op)\b/i, reason: "Date of birth reference is forbidden" },
-  {
-    kind: "dob",
-    pattern: /\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}\b/,
-    reason: "Date of birth pattern (1900-2099) is forbidden",
-  },
-  {
-    kind: "dob",
-    pattern: SPELLED_MONTH_DOB_RE,
-    reason: "Spelled-out month birth date (EN/NL, 1900-2099) is forbidden",
-  },
-  { kind: "exact_address", pattern: /\b[1-9]\d{3}\s?[A-Z]{2}\b/, reason: "Exact postal code/address is forbidden" },
-  {
-    kind: "exact_address",
-    pattern:
-      /\b(?:[A-Za-z]{2,}\s+)?[A-Za-z]{2,}(?:straat|laan|weg|plein|gracht|dijk|kade|singel|hof|steeg)\s+\d+[A-Za-z]?\b|\b[A-Za-z]{2,}(?:[\s-][A-Za-z]{2,}){0,2}\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd)\s+\d+[A-Za-z]?\b/i,
-    reason: "Exact street-name-first address is forbidden",
-  },
-  {
-    kind: "exact_address",
-    pattern:
-      /\b\d+[A-Za-z]?\s+[A-Za-z]{2,}(?:[\s-][A-Za-z]{2,}){0,2}(?:straat|laan|weg|plein|gracht|dijk|kade|singel|hof|steeg|\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|straat|laan|weg|plein|gracht|dijk|kade))\b/i,
-    reason: "Exact number-first street address is forbidden",
-  },
-  {
-    kind: "diagnosis",
-    pattern:
-      /\b(diagnosis|diagnose|gediagnosticeerd|medical\s+condition|medische\s+aandoening|disease|ziektebeeld|symptoms?|symptomen|prescription|recept|medication|medicatie|medicijnen|icd-?10|cancer|diabetes|depression|anxiety|covid|influenza|flu|migraine|asthma|pneumonia|bronchitis|fracture|epilepsy|allergy|infection|surgery|operatie|hospitali[sz]ed|opgenomen\s+in\s+het\s+ziekenhuis)\b/i,
-    reason: "Medical diagnosis or clinical detail is forbidden",
-  },
-  {
-    kind: "diagnosis",
-    pattern:
-      /\b(?:i\s+have|i['’]ve\s+got|diagnosed\s+with|suffering\s+from|i\s+suffer\s+from|treated\s+for|ill\s+with|sick\s+with)\s+(?:a\s+|an\s+|the\s+)?[A-Za-z][A-Za-z0-9'-]{2,}|\b(?:ik\s+heb(?:\s+last\s+van)?|gediagnosticeerd\s+met|lijd(?:t|en)?\s+aan|ziek\s+door|behandeld\s+voor)\s+(?:een\s+|de\s+|het\s+)?[A-Za-z][A-Za-z0-9'-]{2,}/i,
-    reason: "Named medical condition or illness phrasing is forbidden",
-  },
-  {
-    kind: "payslip_document",
-    pattern:
-      /\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b.{0,40}\b(?:payslips?|loonstro(?:ok|ken))\b|\b(?:payslips?|loonstro(?:ok|ken))\b.{0,40}\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b|\b(?:payslips?|loonstro(?:ok|ken))\s*(?:document|file|bestand)\b|\b(?:payslips?|loonstrook)\.(?:pdf|png|jpe?g|docx?)\b/i,
-    reason: "Payslip document upload, photo, or copy request is forbidden",
-  },
-  {
-    kind: "id_copy",
-    pattern:
-      /\b(passport|paspoort|id[\s-]?card|identiteitskaart|identity\s+document|identiteitsbewijs|id[\s-]?copy|kopie\s+id|copy\s+of\s+(?:your\s+)?id|driver'?s?\s+licen[cs]e|rijbewijs|residence\s+permit|verblijfsvergunning)\b|\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b.{0,40}\b(?:id|identiteit)\b|\b(?:id|identiteit)\b.{0,40}\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b/i,
-    reason: "ID copy, photo, or identity document reference is forbidden",
-  },
-];
-
-// Enforced unconditionally on EVERY card (not only sick cards).
-const SICK_NATURE_CAUSE_RULE =
-  /\b(what\s+made\s+you\s+(?:unwell|sick|ill)|what\s+is\s+wrong(?:\s+with\s+you)?|why\s+are\s+you\s+(?:sick|ill|unwell|off\s+sick)|what\s+(?:illness|sickness|condition)\s+do\s+you\s+have|what\s+illness|cause\s+of\s+(?:sickness|illness)|nature\s+of\s+(?:sickness|illness)|reason\s+for\s+(?:sickness|illness)|oorzaak(?:\s+van\s+(?:de\s+)?ziekte)?|aard\s+van\s+de\s+ziekte|wat\s+heb\s+je|welke\s+klachten|klachten)\b/i;
-
-// policy_owner / approved_by must be a role/name, never a number-shaped value.
-const OWNER_NUMBER_SHAPED_RULE = /^[\d\s._+-]+$|(?:\d[\s._-]?){6,}/;
-
-// Build complete Unicode General_Category=Decimal_Number (Nd) -> ASCII 0-9 lookup table
-// covering all 76 Unicode decimal digit scripts (Arabic-Indic, Extended Arabic-Indic,
-// Devanagari, Bengali, Thai, Lao, Fullwidth, Mathematical, etc.).
-function buildUnicodeNdDigitMap(): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
-  const isNd = /^\p{Nd}$/u;
-  let offset = 0;
-  for (let cp = 0; cp <= 0x1ffff; cp += 1) {
-    const ch = String.fromCodePoint(cp);
-    if (isNd.test(ch)) {
-      map.set(ch, String(offset));
-      offset = (offset + 1) % 10;
-    } else if (offset !== 0) {
-      offset = 0;
-    }
-  }
-  return map;
-}
-
-const UNICODE_ND_DIGIT_MAP = buildUnicodeNdDigitMap();
-const UNICODE_ND_RE = /\p{Nd}/gu;
+export const {
+  APPROVED_FAQ_BSN_EDUCATIONAL_TEXTS,
+  APPROVED_FAQ_BSN_EDUCATIONAL_ALIASES,
+  normalizeForGdpr,
+  qualifiesForFaqBsnEducationalCarveOut,
+} = faqGdprRules;
 
 /**
- * Normalises Unicode NFKC (full-width digits/letters/punctuation), EVERY Unicode Nd decimal
- * digit (Arabic-Indic, Extended Arabic-Indic, Devanagari, Bengali, Thai, Lao, etc.) to ASCII 0-9,
- * Unicode dashes to '-', and all line breaks / tabs / Unicode spaces to a single ASCII space
- * BEFORE any GDPR identifier, address, diagnosis, or multiline document rule executes.
+ * Pre-lookup URL parameter GDPR guard for PUT /api/faqs/:cardId/:locale.
+ * Always rejects prohibited :locale (and non-canonical :cardId) BEFORE any DB read,
+ * never echoing the offending value. Allows exact canonical "FAQ-BSN" to proceed to
+ * full candidate-card educational-template validation inside updateFaqCard.
  */
-export function normalizeForGdpr(raw: string): string {
-  return raw
-    .normalize("NFKC")
-    .replace(UNICODE_ND_RE, (ch) => UNICODE_ND_DIGIT_MAP.get(ch) ?? ch)
-    .replace(/[\u2010-\u2015\u2212]/g, "-")
-    .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
-    .trim();
+export function validateFaqUrlParamsPreLookup(urlCardId: string, urlLocale: string): void {
+  const issue = faqGdprRules.findFaqUrlParamGdprViolation(urlCardId, urlLocale);
+  if (issue) {
+    throw new FaqStoreError(
+      "gdpr_violation",
+      400,
+      `GDPR minimisation violation in ${issue.field}: ${issue.reason}.`,
+      { violation: issue.kind, field: issue.field },
+    );
+  }
 }
 
 export function validateFaqGdpr(card: {
@@ -207,64 +126,14 @@ export function validateFaqGdpr(card: {
   approved_by?: string | null;
   source_ref?: string | null;
 }): void {
-  const fields: Array<{ field: string; value: string }> = [
-    { field: "card_id", value: card.card_id },
-    { field: "intent", value: card.intent },
-    { field: "text", value: card.text },
-    ...(card.aliases ?? []).map((value, idx) => ({ field: `aliases[${idx}]`, value })),
-  ];
-  if (typeof card.locale === "string" && card.locale.trim()) {
-    fields.push({ field: "locale", value: card.locale });
-  }
-  if (typeof card.policy_owner === "string" && card.policy_owner.trim()) {
-    fields.push({ field: "policy_owner", value: card.policy_owner });
-  }
-  if (typeof card.approved_by === "string" && card.approved_by.trim()) {
-    fields.push({ field: "approved_by", value: card.approved_by });
-  }
-  if (typeof card.source_ref === "string" && card.source_ref.trim()) {
-    fields.push({ field: "source_ref", value: card.source_ref });
-  }
-
-  for (const ownerField of ["policy_owner", "approved_by"] as const) {
-    const val = card[ownerField];
-    if (typeof val === "string") {
-      const normalizedOwner = normalizeForGdpr(val);
-      if (normalizedOwner && OWNER_NUMBER_SHAPED_RULE.test(normalizedOwner)) {
-        throw new FaqStoreError(
-          "gdpr_violation",
-          400,
-          `GDPR minimisation violation in ${ownerField}: must be a role or name, never a number-shaped value.`,
-          { violation: "number_shaped_owner", field: ownerField },
-        );
-      }
-    }
-  }
-
-  for (const { field, value } of fields) {
-    const normalized = normalizeForGdpr(value);
-    if (!normalized) continue;
-    // Normalize underscores to spaces in a companion copy so snake_case intents/IDs (e.g. collect_iban_details)
-    // still trigger word-boundary GDPR rules.
-    const candidates = normalized.includes("_") ? [normalized, normalized.replace(/_/g, " ")] : [normalized];
-    for (const candidate of candidates) {
-      for (const rule of GDPR_RULES) {
-        if (rule.pattern.test(candidate)) {
-          throw new FaqStoreError("gdpr_violation", 400, `GDPR minimisation violation in ${field}: ${rule.reason}.`, {
-            violation: rule.kind,
-            field,
-          });
-        }
-      }
-      if (SICK_NATURE_CAUSE_RULE.test(candidate)) {
-        throw new FaqStoreError(
-          "gdpr_violation",
-          400,
-          `GDPR minimisation violation in ${field}: cards must never ask for or include medical nature or cause of sickness.`,
-          { violation: "sick_nature_or_cause", field },
-        );
-      }
-    }
+  const issue = faqGdprRules.findFaqGdprViolation(card);
+  if (issue) {
+    throw new FaqStoreError(
+      "gdpr_violation",
+      400,
+      `GDPR minimisation violation in ${issue.field}: ${issue.reason}.`,
+      { violation: issue.kind, field: issue.field },
+    );
   }
 }
 
@@ -373,12 +242,14 @@ export function detectFaqConflicts(cards: readonly FaqCardRecord[]): FaqConflict
 export async function listFaqCards(
   db: Kysely<PersistenceDatabase>,
   environment: Environment,
+  options: { now?: Date } = {},
 ): Promise<{
   cards: FaqCardListItem[];
   conflicts: FaqConflictSummary[];
   servable_count: number;
   total_count: number;
 }> {
+  const evaluationNow = options.now ?? new Date();
   await ensureFaqCardsTable(db);
   const currentRes = await sql<RawFaqRow>`
     SELECT
@@ -417,7 +288,11 @@ export async function listFaqCards(
     };
   });
 
-  const servable_count = cards.filter((c) => c.status === "approved" && !c.conflict).length;
+  const servable_count = cards.filter(
+    (c) =>
+      !c.conflict &&
+      evaluateFaqCardEligibility(c, { now: evaluationNow, environment, requireSynthetic: false }).eligible,
+  ).length;
   return { cards, conflicts, servable_count, total_count: cards.length };
 }
 
@@ -445,13 +320,15 @@ export async function getFaqCardHistory(
 }
 
 /**
- * Approved-only serving guard:
+ * Approved-only serving guard (delegates directly to single shared FAQ resolver):
  *   - Draft and retired cards are NEVER returned.
  *   - Conflicting approved cards (same environment + intent + locale) FAIL CLOSED (never auto-picked).
+ *   - Expired or not-yet-effective cards (effective_from / review_by) FAIL CLOSED.
+ *   - Sick-scoped cards are isolated behind the canonical sick-procedure gate.
  */
 export async function getApprovedFaqAnswer(
   db: Kysely<PersistenceDatabase>,
-  lookup: { environment: Environment; intent: string; locale: string },
+  lookup: { environment: Environment; intent: string; locale: string; now?: Date },
 ): Promise<ApprovedFaqServeResult> {
   await ensureFaqCardsTable(db);
   const res = await sql<RawFaqRow>`
@@ -472,25 +349,44 @@ export async function getApprovedFaqAnswer(
     ORDER BY card_id ASC
   `.execute(db);
 
-  if (res.rows.length === 0) {
-    return { outcome: "none", card: null };
+  const normalizedRows = res.rows.map(normalizeRow);
+  const resolved = resolveApprovedFaqByIntent(normalizedRows, {
+    environment: lookup.environment,
+    intent: lookup.intent,
+    locale: lookup.locale,
+    now: lookup.now ?? new Date(),
+    requireSynthetic: false,
+    allowSickProcedure: false,
+  });
+
+  if (resolved.outcome === "served") {
+    return { outcome: "served", card: resolved.card };
   }
-  if (res.rows.length > 1) {
+  if (resolved.outcome === "conflict") {
     return {
       outcome: "conflict",
       card: null,
-      conflicting_card_ids: res.rows.map((r) => r.card_id),
+      conflicting_card_ids: resolved.conflicting_card_ids,
     };
   }
-  return { outcome: "served", card: normalizeRow(res.rows[0]!) };
+  if (resolved.outcome === "ineligible") {
+    return { outcome: "none", card: null, reason: resolved.reason };
+  }
+  return { outcome: "none", card: null };
 }
 
 export async function listServableApprovedFaqs(
   db: Kysely<PersistenceDatabase>,
   environment: Environment,
+  options: { now?: Date } = {},
 ): Promise<FaqCardListItem[]> {
-  const { cards } = await listFaqCards(db, environment);
-  return cards.filter((c) => c.status === "approved" && !c.conflict);
+  const evaluationNow = options.now ?? new Date();
+  const { cards } = await listFaqCards(db, environment, { now: evaluationNow });
+  return cards.filter(
+    (c) =>
+      !c.conflict &&
+      evaluateFaqCardEligibility(c, { now: evaluationNow, environment, requireSynthetic: false }).eligible,
+  );
 }
 
 /**
@@ -541,26 +437,45 @@ export async function updateFaqCard(
   db: Kysely<PersistenceDatabase>,
   input: UpdateFaqCardInput,
 ): Promise<FaqCardRecord> {
-  // Pre-lookup GDPR guard: reject prohibited values in URL card_id / locale
-  // (and supplied body fields) BEFORE any database read or write.
-  validateFaqGdpr({
-    card_id: input.card_id,
-    sup_id: "",
-    intent: typeof input.intent === "string" ? input.intent : "",
-    locale: input.locale,
-    text: typeof input.text === "string" ? input.text : "",
-    aliases: Array.isArray(input.aliases)
-      ? input.aliases.filter((a): a is string => typeof a === "string")
-      : undefined,
-    policy_owner: typeof input.policy_owner === "string" ? input.policy_owner : null,
-    approved_by: typeof input.approved_by === "string" ? input.approved_by : null,
-    source_ref: typeof input.source_ref === "string" ? input.source_ref : null,
-  });
-  if (typeof input.requested_card_id === "string" && input.requested_card_id.trim()) {
-    validateFaqGdpr({ card_id: input.requested_card_id, sup_id: "", intent: "", text: "" });
-  }
+  // Pre-lookup GDPR guard: reject prohibited values in URL :cardId / :locale
+  // (and supplied non-carve-out body fields) BEFORE any database read or write.
+  // Exact canonical "FAQ-BSN" proceeds to full candidate-card educational-template validation below.
+  validateFaqUrlParamsPreLookup(input.card_id, input.locale);
   if (typeof input.requested_locale === "string" && input.requested_locale.trim()) {
     validateFaqGdpr({ card_id: "", sup_id: "", intent: "", locale: input.requested_locale, text: "" });
+  }
+  if (typeof input.requested_card_id === "string" && input.requested_card_id.trim()) {
+    if (normalizeForGdpr(input.requested_card_id) !== "FAQ-BSN") {
+      validateFaqGdpr({ card_id: input.requested_card_id, sup_id: "", intent: "", text: "" });
+    }
+  }
+  const isCanonicalBsnCard = normalizeForGdpr(input.card_id) === "FAQ-BSN";
+  if (!isCanonicalBsnCard) {
+    validateFaqGdpr({
+      card_id: input.card_id,
+      sup_id: "",
+      intent: typeof input.intent === "string" ? input.intent : "",
+      locale: input.locale,
+      text: typeof input.text === "string" ? input.text : "",
+      aliases: Array.isArray(input.aliases)
+        ? input.aliases.filter((a): a is string => typeof a === "string")
+        : undefined,
+      policy_owner: typeof input.policy_owner === "string" ? input.policy_owner : null,
+      approved_by: typeof input.approved_by === "string" ? input.approved_by : null,
+      source_ref: typeof input.source_ref === "string" ? input.source_ref : null,
+    });
+  } else {
+    // Even for FAQ-BSN, policy_owner / approved_by / source_ref NEVER have any BSN carve-out.
+    validateFaqGdpr({
+      card_id: "",
+      sup_id: "",
+      intent: "",
+      locale: input.locale,
+      text: "",
+      policy_owner: typeof input.policy_owner === "string" ? input.policy_owner : null,
+      approved_by: typeof input.approved_by === "string" ? input.approved_by : null,
+      source_ref: typeof input.source_ref === "string" ? input.source_ref : null,
+    });
   }
 
   await ensureFaqCardsTable(db);

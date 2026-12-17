@@ -1126,124 +1126,15 @@
       /\b[A-Z]{2}\d{2}(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{3,4}\b/iu.test(value) ||
       /\b[A-Z]{2}\d{7}\b/iu.test(value);
   }
-  // Exact copy of validateFaqGdpr in src/core/cases/faq-store.ts (rules, normalizeForGdpr, field order): the server
-  // refuses EVERY save of a card (Retired and Draft too) while any checked field matches, because each PUT is checked
-  // against the card's ID, topic, language, search words, source and the new text and owners. Copied verbatim from
-  // faq-store.ts; keep in step with it (probe j10 compares the two).
-  const MONTH_NAMES =
-    "(?:january|januari|jan\\.?|february|februari|feb\\.?|march|maart|mar\\.?|mrt\\.?|april|apr\\.?|may|mei|june|juni|jun\\.?|july|juli|jul\\.?|august|augustus|aug\\.?|september|sept\\.?|sep\\.?|october|oktober|oct\\.?|okt\\.?|november|nov\\.?|december|dec\\.?)";
-
-  const ORDINAL_DAY = "(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th|de|ste|e)?";
-
-  const SPELLED_MONTH_DOB_RE = new RegExp(
-    `\\b${ORDINAL_DAY}(?:[\\s,./-]+(?:of|van)[\\s,./-]+|[\\s,./-]+)${MONTH_NAMES}[\\s,./-]+(?:19|20)\\d{2}\\b` +
-      `|\\b${MONTH_NAMES}(?:[\\s,./-]+the[\\s,./-]+|[\\s,./-]+)${ORDINAL_DAY}[\\s,./-]+(?:19|20)\\d{2}\\b` +
-      `|\\b(?:19|20)\\d{2}[\\s,./-]+${MONTH_NAMES}[\\s,./-]+${ORDINAL_DAY}\\b`,
-    "i",
-  );
-
-  const GDPR_RULES = [
-    { kind: "bsn", pattern: /\b(bsn|burgerservicenummer)\b/i, reason: "BSN reference is forbidden" },
-    { kind: "bsn", pattern: /(?<!\d)(?:\d[-.\s]?){9}(?!\d)/, reason: "BSN-like 9-digit number is forbidden" },
-    { kind: "iban", pattern: /\biban\b/i, reason: "IBAN reference is forbidden" },
-    { kind: "iban", pattern: /\b[A-Z]{2}\s?\d{2}(?:[\s-]?[A-Z0-9]{2,4}){3,7}\b/i, reason: "IBAN-like account number is forbidden" },
-    { kind: "dob", pattern: /\b(date\s+of\s+birth|dob|geboortedatum|born\s+on|geboren\s+op)\b/i, reason: "Date of birth reference is forbidden" },
-    {
-      kind: "dob",
-      pattern: /\b(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19|20)\d{2}\b/,
-      reason: "Date of birth pattern (1900-2099) is forbidden",
-    },
-    {
-      kind: "dob",
-      pattern: SPELLED_MONTH_DOB_RE,
-      reason: "Spelled-out month birth date (EN/NL, 1900-2099) is forbidden",
-    },
-    { kind: "exact_address", pattern: /\b[1-9]\d{3}\s?[A-Z]{2}\b/, reason: "Exact postal code/address is forbidden" },
-    {
-      kind: "exact_address",
-      pattern:
-        /\b(?:[A-Za-z]{2,}\s+)?[A-Za-z]{2,}(?:straat|laan|weg|plein|gracht|dijk|kade|singel|hof|steeg)\s+\d+[A-Za-z]?\b|\b[A-Za-z]{2,}(?:[\s-][A-Za-z]{2,}){0,2}\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd)\s+\d+[A-Za-z]?\b/i,
-      reason: "Exact street-name-first address is forbidden",
-    },
-    {
-      kind: "exact_address",
-      pattern:
-        /\b\d+[A-Za-z]?\s+[A-Za-z]{2,}(?:[\s-][A-Za-z]{2,}){0,2}(?:straat|laan|weg|plein|gracht|dijk|kade|singel|hof|steeg|\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|straat|laan|weg|plein|gracht|dijk|kade))\b/i,
-      reason: "Exact number-first street address is forbidden",
-    },
-    {
-      kind: "diagnosis",
-      pattern:
-        /\b(diagnosis|diagnose|gediagnosticeerd|medical\s+condition|medische\s+aandoening|disease|ziektebeeld|symptoms?|symptomen|prescription|recept|medication|medicatie|medicijnen|icd-?10|cancer|diabetes|depression|anxiety|covid|influenza|flu|migraine|asthma|pneumonia|bronchitis|fracture|epilepsy|allergy|infection|surgery|operatie|hospitali[sz]ed|opgenomen\s+in\s+het\s+ziekenhuis)\b/i,
-      reason: "Medical diagnosis or clinical detail is forbidden",
-    },
-    {
-      kind: "diagnosis",
-      pattern:
-        /\b(?:i\s+have|i['’]ve\s+got|diagnosed\s+with|suffering\s+from|i\s+suffer\s+from|treated\s+for|ill\s+with|sick\s+with)\s+(?:a\s+|an\s+|the\s+)?[A-Za-z][A-Za-z0-9'-]{2,}|\b(?:ik\s+heb(?:\s+last\s+van)?|gediagnosticeerd\s+met|lijd(?:t|en)?\s+aan|ziek\s+door|behandeld\s+voor)\s+(?:een\s+|de\s+|het\s+)?[A-Za-z][A-Za-z0-9'-]{2,}/i,
-      reason: "Named medical condition or illness phrasing is forbidden",
-    },
-    {
-      kind: "payslip_document",
-      pattern:
-        /\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b.{0,40}\b(?:payslips?|loonstro(?:ok|ken))\b|\b(?:payslips?|loonstro(?:ok|ken))\b.{0,40}\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b|\b(?:payslips?|loonstro(?:ok|ken))\s*(?:document|file|bestand)\b|\b(?:payslips?|loonstrook)\.(?:pdf|png|jpe?g|docx?)\b/i,
-      reason: "Payslip document upload, photo, or copy request is forbidden",
-    },
-    {
-      kind: "id_copy",
-      pattern:
-        /\b(passport|paspoort|id[\s-]?card|identiteitskaart|identity\s+document|identiteitsbewijs|id[\s-]?copy|kopie\s+id|copy\s+of\s+(?:your\s+)?id|driver'?s?\s+licen[cs]e|rijbewijs|residence\s+permit|verblijfsvergunning)\b|\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b.{0,40}\b(?:id|identiteit)\b|\b(?:id|identiteit)\b.{0,40}\b(?:upload|attach|attachment|send|share|copy|scan|photo(?:graph)?|picture|pic|image|pdf|stuur|sturen|uploaden|foto|kopie|bijlage)\b/i,
-      reason: "ID copy, photo, or identity document reference is forbidden",
-    },
-  ];
-
-  // Enforced unconditionally on EVERY card (not only sick cards).
-  const SICK_NATURE_CAUSE_RULE =
-    /\b(what\s+made\s+you\s+(?:unwell|sick|ill)|what\s+is\s+wrong(?:\s+with\s+you)?|why\s+are\s+you\s+(?:sick|ill|unwell|off\s+sick)|what\s+(?:illness|sickness|condition)\s+do\s+you\s+have|what\s+illness|cause\s+of\s+(?:sickness|illness)|nature\s+of\s+(?:sickness|illness)|reason\s+for\s+(?:sickness|illness)|oorzaak(?:\s+van\s+(?:de\s+)?ziekte)?|aard\s+van\s+de\s+ziekte|wat\s+heb\s+je|welke\s+klachten|klachten)\b/i;
-
-  // policy_owner / approved_by must be a role/name, never a number-shaped value.
-  const OWNER_NUMBER_SHAPED_RULE = /^[\d\s._+-]+$|(?:\d[\s._-]?){6,}/;
-  const ND_RE = /\p{Nd}/gu;
-  const ND_ONE = /^\p{Nd}$/u;
-  function ndToAscii(ch) {
-    let cp = ch.codePointAt(0), n = 0;
-    while (cp > 0 && ND_ONE.test(String.fromCodePoint(cp - 1))) { cp -= 1; n += 1; }
-    return String(n % 10);
-  }
-  function gdprNormalize(raw) {
-    return String(raw ?? "")
-      .normalize("NFKC")
-      .replace(ND_RE, ndToAscii)
-      .replace(/[\u2010-\u2015\u2212]/g, "-")
-      .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
-      .trim();
-  }
-  // Returns the first { field, kind } the server would refuse, or null. card = the values the PUT would be checked with.
+  // Delegates directly to the single canonical GDPR rule engine (desk/faq-gdpr-rules.cjs,
+  // loaded via /faq-gdpr-rules.js) — zero duplicated GDPR rules between server and Desk UI.
   function serverGdprIssue(card) {
-    for (const field of ["policy_owner", "approved_by"]) {
-      const val = card[field];
-      if (typeof val === "string") {
-        const n = gdprNormalize(val);
-        if (n && OWNER_NUMBER_SHAPED_RULE.test(n)) return { field, kind: "number_shaped_owner" };
-      }
-    }
-    const fields = [
-      { field: "card_id", value: card.card_id }, { field: "intent", value: card.intent }, { field: "text", value: card.text },
-      ...(card.aliases ?? []).map((value) => ({ field: "aliases", value })),
-    ];
-    for (const f of ["locale", "policy_owner", "approved_by", "source_ref"]) {
-      if (typeof card[f] === "string" && card[f].trim()) fields.push({ field: f, value: card[f] });
-    }
-    for (const { field, value } of fields) {
-      const n = gdprNormalize(value);
-      if (!n) continue;
-      const candidates = n.includes("_") ? [n, n.replace(/_/g, " ")] : [n];
-      for (const c of candidates) {
-        for (const rule of GDPR_RULES) if (rule.pattern.test(c)) return { field, kind: rule.kind };
-        if (SICK_NATURE_CAUSE_RULE.test(c)) return { field, kind: "sick_nature_or_cause" };
-      }
-    }
-    return null;
+    const engine = globalThis.WorkerDeskFaqGdpr;
+    if (!engine || typeof engine.findFaqGdprViolation !== "function") return null;
+    const issue = engine.findFaqGdprViolation(card);
+    if (!issue) return null;
+    const normalizedField = issue.field.startsWith("aliases[") ? "aliases" : issue.field;
+    return { field: normalizedField, kind: issue.kind };
   }
   // The card as the server checks it on this save: fixed fields from the stored card, editable ones from the form.
   const faqGdprIssue = (sel, vals) => serverGdprIssue({

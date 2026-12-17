@@ -16,7 +16,7 @@ import {
   importFaqCardsJson,
   listFaqCards,
   updateFaqCard,
-  validateFaqGdpr,
+  validateFaqUrlParamsPreLookup,
 } from "../core/cases/faq-store.ts";
 import { HandbackError } from "../core/cases/handback.ts";
 import { CaseLifecycleError, type CaseActorScope, type OutcomeCode } from "../core/cases/lifecycle.ts";
@@ -576,7 +576,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
         }
 
         if (req.method === "GET" && path === "/api/faqs") {
-          const result = await listFaqCards(db, environment);
+          const result = await listFaqCards(db, environment, { now: now() });
           sendJson(res, 200, result);
           return;
         }
@@ -588,7 +588,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             sendJson(res, 400, { error: "invalid_query", message: "intent and locale are required." });
             return;
           }
-          const result = await getApprovedFaqAnswer(db, { environment, intent, locale });
+          const result = await getApprovedFaqAnswer(db, { environment, intent, locale, now: now() });
           sendJson(res, 200, result);
           return;
         }
@@ -621,8 +621,10 @@ export function createDeskServer(config: DeskServerConfig): Server {
         if (req.method === "PUT" && faqCardMatch) {
           const urlCardId = decodeURIComponent(faqCardMatch[1]!);
           const urlLocale = decodeURIComponent(faqCardMatch[2]!);
-          // Run GDPR guard on URL :cardId and :locale BEFORE body/DB card lookup.
-          validateFaqGdpr({ card_id: urlCardId, sup_id: "", intent: "", locale: urlLocale, text: "" });
+          // Pre-lookup GDPR guard on URL :cardId and :locale BEFORE body/DB read.
+          // Always rejects prohibited :locale / non-canonical :cardId with zero echo;
+          // allows exact canonical "FAQ-BSN" to proceed to full educational-template validation.
+          validateFaqUrlParamsPreLookup(urlCardId, urlLocale);
           const body = await readJson(req);
           if (body.text !== undefined && typeof body.text !== "string") {
             sendJson(res, 400, { error: "invalid_text", message: "text must be a string." });
@@ -764,6 +766,14 @@ export function createDeskServer(config: DeskServerConfig): Server {
 
       // Serve built ENG-03 Staff Desk static UI from desk/dist (never exposes desk/admin/*)
       if (staticDir) {
+        if (req.method === "GET" && path === "/faq-gdpr-rules.js") {
+          const sharedRulesPath = normalize(join(staticDir, "faq-gdpr-rules.cjs"));
+          if (sharedRulesPath.startsWith(staticDir) && existsSync(sharedRulesPath)) {
+            res.writeHead(200, { "content-type": "application/javascript; charset=utf-8" });
+            res.end(readFileSync(sharedRulesPath));
+            return;
+          }
+        }
         const rel = path === "/" ? "index.html" : path.replace(/^\/+/, "");
         const normalizedRel = normalize(rel).replace(/\\/g, "/").toLowerCase();
         if (

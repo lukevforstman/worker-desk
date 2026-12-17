@@ -29,6 +29,7 @@ import {
   recordTelegramUpdateReceipt,
   saveTelegramRoute,
 } from "../adapter/telegram/telegram-store.ts";
+import { isAutomationEnabled } from "../core/cases/controls.ts";
 import {
   persistStage1CaseIntake,
   type AcknowledgmentReplyRecord,
@@ -44,6 +45,7 @@ import {
   type PersistInput,
   type PersistReceipt,
 } from "../core/persistence/persist.ts";
+import { ATTACHMENT_NOTICE_TEXT } from "../core/policy/policy-engine.ts";
 import { routeInbound, type RoutingCard } from "../core/routing/route.ts";
 import type { RoutingContext } from "./inbound-pipeline.ts";
 
@@ -124,6 +126,23 @@ async function persistStage1FaqAtomic(
       event.dedupe_key !== `${event.environment}:${inbox.phone_number_id}:${event.provider_message_id}`
     ) {
       throw new PersistenceRejected("scope");
+    }
+
+    // Global lock order (controls -> conversations -> effects): re-check durable kill switch FOR SHARE
+    // before locking conversation so a concurrent kill-switch OFF can never commit an FAQ reply.
+    const ctrlProbe = await sql<{ exists: boolean }>`
+      SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
+    `.execute(trx);
+    if (ctrlProbe.rows[0]?.exists) {
+      const ctrlLock = await sql<{ automation_enabled: boolean }>`
+        SELECT automation_enabled
+        FROM persistence_controls
+        WHERE environment = ${event.environment}
+        FOR SHARE
+      `.execute(trx);
+      if (ctrlLock.rows[0]?.automation_enabled !== true) {
+        throw new PersistenceRejected("scope");
+      }
     }
 
     await trx
@@ -390,8 +409,9 @@ export function createStage1InboundSink(
 
     const externalContext = await deps.resolveContext(event);
 
-    // Enforce durable persisted automation_state: a committed 'human' takeover ALWAYS overrides
-    // stale external context (e.g., automation: 'auto').
+    // Enforce BOTH durable global kill switch (persistence_controls, fail-closed when row absent)
+    // AND durable per-conversation takeover (persistence_conversations.automation_state).
+    const globalAutomationEnabled = await isAutomationEnabled(deps.db, event.environment);
     const existingConv = await deps.db
       .selectFrom("persistence_conversations")
       .select(["automation_state"])
@@ -401,7 +421,10 @@ export function createStage1InboundSink(
     const effectiveContext: RoutingContext | undefined = externalContext
       ? {
           ...externalContext,
-          automation: existingConv?.automation_state === "human" ? "human" : externalContext.automation,
+          automation:
+            !globalAutomationEnabled || existingConv?.automation_state === "human"
+              ? "human"
+              : externalContext.automation,
           // When approved firstContactDisclosureText is configured, routeInbound can match FAQ cards
           // for fresh conversations while persistStage1FaqAtomic atomically attaches & records disclosure.
           firstContact: deps.firstContactDisclosureText ? false : externalContext.firstContact,
@@ -435,10 +458,19 @@ export function createStage1InboundSink(
       };
 
       const createdAt = currentNow.toISOString();
-      const isPayrollAck = caseEnv.sup_id === "SUP-02";
+      // Fail-closed global kill switch suppresses automatic acknowledgments on inbound as well as outbound.
+      const isPayrollAck = globalAutomationEnabled && caseEnv.sup_id === "SUP-02";
+      const isAttachmentAck =
+        globalAutomationEnabled && event.attachment_present === true && caseEnv.sup_id === "SUP-11";
+      const ackLocale = event.locale_hint === "nl" ? "nl" : "en";
+      const ackText = isPayrollAck
+        ? SYNTHETIC_PAYROLL_ACK_TEXT
+        : isAttachmentAck
+          ? ATTACHMENT_NOTICE_TEXT[ackLocale]
+          : undefined;
       // Contract-pure: reply envelope conforms strictly to frozen reply.schema.json (no text property);
       // outbound text lives on decision.text (allowed by frozen action.schema.json) for outbound-dispatch.
-      const acknowledgment: AcknowledgmentReplyRecord | undefined = isPayrollAck
+      const acknowledgment: AcknowledgmentReplyRecord | undefined = ackText
         ? {
             reply_id: nextId(),
             conversation_id: event.conversation_id,
@@ -460,7 +492,7 @@ export function createStage1InboundSink(
         decision: {
           ...decision,
           kind: decisionKind,
-          ...(isPayrollAck ? { text: SYNTHETIC_PAYROLL_ACK_TEXT } : {}),
+          ...(ackText ? { text: ackText } : {}),
           case: caseDetails,
         },
         caseRecord: caseEnv,
