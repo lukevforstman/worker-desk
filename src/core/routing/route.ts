@@ -79,35 +79,62 @@ const WORK_INABILITY_RE =
 const EXPLICIT_PROCEDURE_FORM_RE =
   /\b(?:how do i|how to|what is the (?:sick|reporting)?\s*(?:procedure|policy|process)|how does sick|where do i report|who do i (?:call|contact|tell|message) (?:if|when|to report)|what should i do (?:if|when)|what if i|sick leave (?:policy|procedure)|reporting sick procedure)\b/u;
 
-// Hypothetical conditional clauses ("if I cannot come to work", "when I get ill", "in case I am sick").
+// Bounded hypothetical conditional clause: consumes ONLY one hypothetical predicate
+// ("if I cannot come to work", "if I get ill and cannot make my shift") and NEVER crosses
+// sentence boundaries, commas, "because", "today/tomorrow", or a new personal subject ("I woke...").
 const HYPOTHETICAL_CLAUSE_RE =
-  /\b(?:if|when|in case|should)\s+i\b.{0,70}/gu;
+  /\b(?:if|when|in case|should)\s+i\s+(?:ever|might|may|should|do|get|become|am|feel|cannot|cant|can t|wont|won t|am unable|am not able|need to)\b(?:\s+(?:to|not|be|get|become|feel|sick|ill|unwell|come|in|work|make|my|the|a|shift|attend|able|unable|cannot|cant|can t|wont|won t|report|off|and|or)\b){0,12}/gu;
 
 // Present/actual personal health or inability assertion OUTSIDE a hypothetical clause.
 const PRESENT_PERSONAL_SICK_RE =
-  /\b(?:i am|im|i m|i was|i woke up|i feel|feeling|not feeling|off sick|sick today|sick tomorrow|calling in sick|call in sick|ik ben ziek|meld me ziek|meld mij ziek|jestem chor[ya]|sunt bolnav[a]?)\b/u;
+  /\b(?:i am|im|i m|i was|i woke up|i feel|feeling|not feeling|maybe i am|off sick|sick today|sick tomorrow|ill today|ill tomorrow|calling in sick|call in sick|ik ben ziek|meld me ziek|meld mij ziek|jestem chor[ya]|sunt bolnav[a]?)\b/u;
 
-/**
- * Structural health/sick classifier (fail-closed):
- *   - "none": no health/illness or work-inability signal.
- *   - "explicit_procedure": explicit procedural/policy question (including hypotheticals like
- *     "How do I report sick if I cannot come to work?") with ZERO present personal sick assertion.
- *   - "personal_or_uncertain": ALL other health/inability/uncertainty messages -> private SUP-08
- *     restricted_welfare with server-fixed zero-diagnosis summary.
- */
-export function classifyHealthOrSickIntent(rawText: string): HealthOrSickIntent {
-  const norm = normalize(rawText);
+function classifyHealthSegment(segment: string): HealthOrSickIntent {
+  const norm = normalize(segment);
   if (!norm) return "none";
   if (!HEALTH_DOMAIN_RE.test(norm) && !WORK_INABILITY_RE.test(norm)) {
     return "none";
   }
-  const nonHypothetical = norm.replace(HYPOTHETICAL_CLAUSE_RE, " ").trim();
+  const nonHypothetical = norm.replace(HYPOTHETICAL_CLAUSE_RE, " ").replace(/\s+/g, " ").trim();
   const hasPresentPersonal =
     PRESENT_PERSONAL_SICK_RE.test(nonHypothetical) || WORK_INABILITY_RE.test(nonHypothetical);
   if (EXPLICIT_PROCEDURE_FORM_RE.test(norm) && !hasPresentPersonal) {
     return "explicit_procedure";
   }
   return "personal_or_uncertain";
+}
+
+/**
+ * Sentence-aware structural health/sick classifier (fail-closed):
+ *   - Splits on sentence boundaries BEFORE stripping punctuation so a hypothetical clause
+ *     can NEVER swallow a separate personal/uncertain sick sentence.
+ *   - Any personal or uncertain health/inability sentence overrides explicit procedure in ANY order.
+ *   - "none": no health/illness or work-inability signal in any sentence.
+ *   - "explicit_procedure": explicit procedural/policy question (incl. hypotheticals like
+ *     "How do I report sick if I cannot come to work?") with ZERO personal/uncertain sentences.
+ *   - "personal_or_uncertain": ALL other health/inability/uncertainty messages -> private SUP-08
+ *     restricted_welfare with server-fixed zero-diagnosis summary.
+ */
+export function classifyHealthOrSickIntent(rawText: string): HealthOrSickIntent {
+  const normalizedInput = rawText.normalize("NFKC").trim();
+  if (!normalizedInput) return "none";
+  const segments = normalizedInput
+    .split(/[.?!;\r\n]+|\s+[-—–]+\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return "none";
+
+  let sawExplicitProcedure = false;
+  for (const segment of segments) {
+    const kind = classifyHealthSegment(segment);
+    if (kind === "personal_or_uncertain") {
+      return "personal_or_uncertain";
+    }
+    if (kind === "explicit_procedure") {
+      sawExplicitProcedure = true;
+    }
+  }
+  return sawExplicitProcedure ? "explicit_procedure" : "none";
 }
 
 export function isPersonalSickReport(rawText: string): boolean {
@@ -229,24 +256,26 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   }
 
   // Explicit general sick-reporting procedure (incl. hypotheticals like "if I cannot come to work"):
-  // answers ONLY from an eligible approved sick-procedure card in the pack; otherwise private SUP-08 human case.
+  // answers ONLY from the exact approved card_id FAQ-SICK-PROCEDURE (intent sick_report_procedure)
+  // with zero conflicting cards on that intent; otherwise private SUP-08 human case.
   if (healthKind === "explicit_procedure") {
     if (context?.automation === "auto" && context.firstContact === false && context.locale === "en" && !isNonEnglish) {
-      const eligibleSickCards = cards.filter(
+      const eligibleSickIntentCards = cards.filter(
         (card) =>
           card.synthetic &&
-          (card.card_id === "FAQ-SICK-PROCEDURE" || card.intent === "sick_report_procedure" || card.intent === "sick_leave_procedure") &&
+          (card.card_id === "FAQ-SICK-PROCEDURE" || card.intent === "sick_report_procedure") &&
           card.locale === "en" &&
           card.environment === event.environment &&
           card.status === "approved" &&
           !!card.approved_by?.trim() &&
           current(card, created_at.slice(0, 10)),
       );
-      const [sickCard] = eligibleSickCards;
+      const [sickCard] = eligibleSickIntentCards;
       if (
-        eligibleSickCards.length === 1 &&
+        eligibleSickIntentCards.length === 1 &&
         sickCard &&
-        /^FAQ-[A-Z0-9-]+$/.test(sickCard.card_id) &&
+        sickCard.card_id === "FAQ-SICK-PROCEDURE" &&
+        sickCard.intent === "sick_report_procedure" &&
         Number.isSafeInteger(sickCard.version) &&
         sickCard.version >= 1 &&
         sickCard.text.trim() &&
@@ -288,6 +317,9 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
           : intent === "sick_report_procedure" || intent === "sick_leave_procedure"
             ? sickLeave
             : intake;
+  if (intent === "sick_report_procedure") {
+    return makeCase(sickLeave, null, "create_case", nonEnglishNoticeText);
+  }
   // The current fixture catalog has no approved first-contact disclosure.
   if (context?.automation !== "auto" || context.firstContact !== false || context.locale !== "en" || isNonEnglish) {
     return makeCase(fallback, null, "create_case", nonEnglishNoticeText);

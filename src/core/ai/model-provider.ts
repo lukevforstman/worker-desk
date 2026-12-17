@@ -375,19 +375,20 @@ export async function evaluateWithModelGuardrails(
     return makeRestrictedFallback("sick", true, "sick_leave_restricted");
   }
 
-  // Explicit general sick-reporting procedure: ONLY answer from an approved sick-procedure card in the pack;
-  // otherwise fail closed to private SUP-08 restricted_welfare human case.
+  // Explicit general sick-reporting procedure: ONLY answer from exact card_id FAQ-SICK-PROCEDURE
+  // (intent sick_report_procedure) with zero conflicting approved cards; otherwise private SUP-08 human case.
   if (explicitSickProcedure) {
     if (
       !injectionAttempt &&
       proposal.proposed_tool === "answer_faq" &&
+      proposal.cited_card_id === "FAQ-SICK-PROCEDURE" &&
       Number.isFinite(proposal.confidence) &&
       proposal.confidence >= 0.75
     ) {
       const cited = input.approved_english_cards.find(
         (c) =>
-          c.card_id === proposal.cited_card_id &&
-          (c.card_id === "FAQ-SICK-PROCEDURE" || c.intent === "sick_report_procedure" || c.intent === "sick_leave_procedure") &&
+          c.card_id === "FAQ-SICK-PROCEDURE" &&
+          c.intent === "sick_report_procedure" &&
           c.status === "approved" &&
           c.locale === "en",
       );
@@ -431,6 +432,10 @@ export async function evaluateWithModelGuardrails(
     );
     if (!cited) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unknown_faq_card" };
+    }
+    // Sick-procedure cards are only servable through the explicit sick-procedure gate with exact card_id FAQ-SICK-PROCEDURE.
+    if (cited.intent === "sick_report_procedure" || cited.card_id === "FAQ-SICK-PROCEDURE") {
+      return makeRestrictedFallback("sick", true, "sick_leave_restricted");
     }
     // L2 EVAL-02: exactly ONE approved card per intent + language, else refuse automatic answer.
     const sameIntentApproved = input.approved_english_cards.filter(

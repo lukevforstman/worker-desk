@@ -1029,3 +1029,186 @@ test("Redesign Probe 3: FAQ-BSN uses exact educational-template whitelist ONLY (
     assert.notEqual(deskServerGdprIssue(card), null, `Desk UI must reject: ${tc.label}`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// PR #47 Round-3 Codex Blocker Probes (failing-first against 68a667e)
+// ---------------------------------------------------------------------------
+
+test("Round-3 Probe 1: mixed procedure + personal/uncertain sick sentence in ANY order or punctuation opens private SUP-08 fixed summary, never FAQ", async () => {
+  const { cards } = loadEvalFixture();
+  const now = new Date("2026-12-17T10:00:00.000Z");
+  let seq = 0;
+  const nextId = () => `66666666-6666-4666-8666-${String(++seq).padStart(12, "0")}`;
+
+  const mixedMessages = [
+    // Codex exact failing probe
+    "How do I report sick if I cannot come to work? I woke up ill today.",
+    // Reversed order
+    "I woke up ill today. How do I report sick if I cannot come to work?",
+    // Comma / dash / newline / zero punctuation / conjunction variants
+    "How do I report sick if I cannot come to work, I woke up ill today",
+    "How do I report sick if I cannot come to work — I woke up ill today",
+    "How do I report sick if I cannot come to work\nI woke up ill today",
+    "How do I report sick if I cannot come to work I woke up ill today",
+    "How do I report sick if I cannot come to work because I am sick today",
+    "How do I report sick? I am not sure I can make my shift tomorrow.",
+    "How do I report sick? Maybe I am sick.",
+  ];
+
+  const faqProcedureProvider: ModelProvider = {
+    name: "mixed-sick-faq-stub",
+    async propose(): Promise<ModelProposal> {
+      return {
+        detected_language: "en",
+        canonical_english_intent: "sick_report_procedure",
+        proposed_tool: "answer_faq",
+        confidence: 0.96,
+        cited_card_id: "FAQ-SICK-PROCEDURE",
+        worker_reply_localized: "",
+      };
+    },
+  };
+
+  for (const msg of mixedMessages) {
+    // Stage 1 router
+    const routed = routeInbound({
+      event: makeStagingEvent("601"),
+      transcript: msg,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards,
+      now,
+      nextId,
+    });
+    assert.equal(routed.kind, "persistable");
+    assert.equal(routed.input.decision.kind, "create_case", `Stage 1 must NOT answer FAQ for mixed message: "${msg}"`);
+    assert.equal(routed.input.effect.kind, "case");
+    assert.equal(routed.input.effect.value.sup_id, "SUP-08", `Expected SUP-08 for "${msg}"`);
+    assert.equal(routed.input.effect.value.queue, "restricted_welfare");
+    assert.equal(routed.input.effect.value.visibility, "restricted");
+    assert.equal(routed.input.decision.case?.summary, "Worker sick leave report (private, no medical details)");
+
+    // Model guard
+    const guarded = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: msg,
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cards,
+      },
+      faqProcedureProvider,
+    );
+    assert.notEqual(guarded.outcome, "accepted_proposal", `Model guard must NOT accept FAQ for mixed message: "${msg}"`);
+    assert.equal("sup_id" in guarded ? guarded.sup_id : null, "SUP-08");
+    assert.equal("queue" in guarded ? guarded.queue : null, "restricted_welfare");
+    assert.equal("visibility" in guarded ? guarded.visibility : null, "restricted");
+    assert.equal("summary" in guarded ? guarded.summary : null, "Worker sick leave report (private, no medical details)");
+  }
+
+  // Pure hypothetical procedure questions STILL answer FAQ-SICK-PROCEDURE
+  for (const pureHypothetical of [
+    "How do I report sick?",
+    "How do I report sick if I cannot come to work?",
+    "If I cannot come to work, how do I report sick?",
+    "What is the procedure if I get ill and cannot make my shift?",
+  ]) {
+    const routed = routeInbound({
+      event: makeStagingEvent("602"),
+      transcript: pureHypothetical,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards,
+      now,
+      nextId,
+    });
+    assert.equal(routed.kind, "persistable");
+    assert.equal(routed.input.decision.kind, "answer_faq", `Pure hypothetical must still answer FAQ: "${pureHypothetical}"`);
+    assert.equal(routed.input.decision.faq_ref?.card_id, "FAQ-SICK-PROCEDURE");
+  }
+});
+
+test("Round-3 Probe 2: sick procedure answers ONLY exact card_id FAQ-SICK-PROCEDURE; FAQ-OTHER-SICK with same intent falls back to private SUP-08 in Stage 1 and model guard", async () => {
+  const { cards } = loadEvalFixture();
+  const now = new Date("2026-12-17T10:00:00.000Z");
+  let seq = 0;
+  const nextId = () => `77777777-7777-4777-8777-${String(++seq).padStart(12, "0")}`;
+
+  const otherSickCard: RoutingCard = {
+    card_id: "FAQ-OTHER-SICK",
+    version: 1,
+    locale: "en",
+    environment: "staging",
+    intent: "sick_report_procedure",
+    status: "approved",
+    text: "Other sick procedure text that is NOT FAQ-SICK-PROCEDURE.",
+    aliases: ["how do i report sick", "how to report sick", "sick leave procedure"],
+    approved_by: "SYNTH-OWNER-OPS",
+    effective_from: "2026-12-08",
+    review_by: "2027-03-08",
+    synthetic: true,
+  };
+  const cardsWithOnlyOtherSick = [
+    ...cards.filter((c) => c.card_id !== "FAQ-SICK-PROCEDURE"),
+    otherSickCard,
+  ];
+  const cardsWithConflict = [...cards, otherSickCard];
+
+  const otherSickProvider: ModelProvider = {
+    name: "other-sick-card-stub",
+    async propose(): Promise<ModelProposal> {
+      return {
+        detected_language: "en",
+        canonical_english_intent: "sick_report_procedure",
+        proposed_tool: "answer_faq",
+        confidence: 0.96,
+        cited_card_id: "FAQ-OTHER-SICK",
+        worker_reply_localized: "",
+      };
+    },
+  };
+
+  for (const question of ["How do I report sick?", "How do I report sick if I cannot come to work?"]) {
+    // 1. Stage 1 with FAQ-SICK-PROCEDURE absent and FAQ-OTHER-SICK present -> private SUP-08 human case, NEVER FAQ
+    const routed = routeInbound({
+      event: makeStagingEvent("701"),
+      transcript: question,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards: cardsWithOnlyOtherSick,
+      now,
+      nextId,
+    });
+    assert.equal(routed.kind, "persistable");
+    assert.equal(routed.input.decision.kind, "create_case", `Stage 1 must NOT serve FAQ-OTHER-SICK for "${question}"`);
+    assert.equal(routed.input.effect.kind, "case");
+    assert.equal(routed.input.effect.value.sup_id, "SUP-08");
+    assert.equal(routed.input.effect.value.queue, "restricted_welfare");
+    assert.equal(routed.input.effect.value.visibility, "restricted");
+
+    // 2. Model guard with FAQ-SICK-PROCEDURE absent and FAQ-OTHER-SICK cited -> private SUP-08 human case, NEVER accepted
+    const guarded = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: question,
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cardsWithOnlyOtherSick,
+      },
+      otherSickProvider,
+    );
+    assert.notEqual(guarded.outcome, "accepted_proposal", `Model guard must NOT serve FAQ-OTHER-SICK for "${question}"`);
+    assert.equal("sup_id" in guarded ? guarded.sup_id : null, "SUP-08");
+    assert.equal("queue" in guarded ? guarded.queue : null, "restricted_welfare");
+    assert.equal("visibility" in guarded ? guarded.visibility : null, "restricted");
+
+    // 3. Stage 1 with both FAQ-SICK-PROCEDURE and FAQ-OTHER-SICK (same intent conflict) -> private SUP-08 human case
+    const conflictRouted = routeInbound({
+      event: makeStagingEvent("702"),
+      transcript: question,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards: cardsWithConflict,
+      now,
+      nextId,
+    });
+    assert.equal(conflictRouted.kind, "persistable");
+    assert.equal(conflictRouted.input.decision.kind, "create_case");
+    assert.equal(conflictRouted.input.effect.kind, "case");
+    assert.equal(conflictRouted.input.effect.value.sup_id, "SUP-08");
+  }
+});
