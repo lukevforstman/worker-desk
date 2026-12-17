@@ -431,9 +431,9 @@ test("PG Probe 4 (Telegram attachment -> SUP-11 case + fixed notice): delivers d
       body: JSON.stringify(photoUpdate),
     });
     assert.equal(r1.status, 200);
-    const j1 = (await r1.json()) as { outcome: string; receipt?: { effect: { kind: string; id: string } } };
+    const j1 = (await r1.json()) as { outcome: string; effect?: { kind: string; id: string } };
     assert.equal(j1.outcome, "committed");
-    assert.equal(j1.receipt?.effect.kind, "case");
+    assert.equal(j1.effect?.kind, "case");
 
     // Wait briefly for post-commit outbox flush
     await dispatchPendingReplies(db, built.telegramSender, {
@@ -452,9 +452,9 @@ test("PG Probe 4 (Telegram attachment -> SUP-11 case + fixed notice): delivers d
       body: JSON.stringify(photoUpdate),
     });
     assert.equal(r2.status, 200);
-    const j2 = (await r2.json()) as { outcome: string; receipt?: { effect: { id: string } } };
+    const j2 = (await r2.json()) as { outcome: string; effect?: { kind: string; id: string } };
     assert.equal(j2.outcome, "replay");
-    assert.equal(j2.receipt?.effect.id, j1.receipt?.effect.id);
+    assert.equal(j2.effect?.id, j1.effect?.id);
     assert.equal(sentTelegramTexts.length, 2, "Replay must send 0 additional notices");
 
     // Verify DB state: 1 SUP-11 case, 1 persistence_case_events link, 0 raw file_ids anywhere
