@@ -1212,3 +1212,194 @@ test("Round-3 Probe 2: sick procedure answers ONLY exact card_id FAQ-SICK-PROCED
     assert.equal(conflictRouted.input.effect.value.sup_id, "SUP-08");
   }
 });
+
+// ---------------------------------------------------------------------------
+// PR #47 Round-4 Exact Whitelist & Unified Card Gate Probes (failing-first against 1acb957)
+// ---------------------------------------------------------------------------
+
+test("Round-4 Probe 1: mixed 'I have a cold today' + procedure (either order) opens private SUP-08; em-dash & comma hypotheticals answer FAQ-SICK-PROCEDURE identically", async () => {
+  const { cards } = loadEvalFixture();
+  const now = new Date("2026-12-17T10:00:00.000Z");
+  let seq = 0;
+  const nextId = () => `88888888-8888-4888-8888-${String(++seq).padStart(12, "0")}`;
+
+  const faqProvider: ModelProvider = {
+    name: "round4-faq-stub",
+    async propose(): Promise<ModelProposal> {
+      return {
+        detected_language: "en",
+        canonical_english_intent: "sick_report_procedure",
+        proposed_tool: "answer_faq",
+        confidence: 0.96,
+        cited_card_id: "FAQ-SICK-PROCEDURE",
+        worker_reply_localized: "",
+      };
+    },
+  };
+
+  // 1. Mixed symptom/personal + procedure in EITHER order (and standalone symptom) -> ALWAYS private SUP-08, NEVER FAQ
+  const mustEscalatePrivate = [
+    "I have a cold today. How do I report sick if I cannot come to work?",
+    "How do I report sick if I cannot come to work? I have a cold today.",
+    "I have a cold today",
+    "My knee hurts. How do I report sick?",
+    "How do I report sick? Something feels off today.",
+  ];
+  for (const msg of mustEscalatePrivate) {
+    const routed = routeInbound({
+      event: makeStagingEvent("801"),
+      transcript: msg,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards,
+      now,
+      nextId,
+    });
+    assert.equal(routed.kind, "persistable");
+    assert.equal(routed.input.decision.kind, "create_case", `Stage 1 must open private SUP-08 for: "${msg}"`);
+    assert.equal(routed.input.effect.kind, "case");
+    assert.equal(routed.input.effect.value.sup_id, "SUP-08", `Expected SUP-08 for: "${msg}"`);
+    assert.equal(routed.input.effect.value.queue, "restricted_welfare");
+    assert.equal(routed.input.effect.value.visibility, "restricted");
+    assert.equal(routed.input.decision.case?.summary, "Worker sick leave report (private, no medical details)");
+
+    const guarded = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: msg,
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cards,
+      },
+      faqProvider,
+    );
+    assert.notEqual(guarded.outcome, "accepted_proposal", `Model guard must NOT answer FAQ for: "${msg}"`);
+    assert.equal("sup_id" in guarded ? guarded.sup_id : null, "SUP-08");
+    assert.equal("queue" in guarded ? guarded.queue : null, "restricted_welfare");
+    assert.equal("visibility" in guarded ? guarded.visibility : null, "restricted");
+    assert.equal("summary" in guarded ? guarded.summary : null, "Worker sick leave report (private, no medical details)");
+  }
+
+  // 2. Explicit canonical hypothetical forms — BOTH comma AND em-dash punctuation answer FAQ-SICK-PROCEDURE in BOTH paths
+  const whitelistedHypotheticals = [
+    "If I get sick, how do I report it?",
+    "If I get sick — how do I report it?",
+    "If I cannot come to work, how do I report sick?",
+    "If I cannot come to work — how do I report sick?",
+    "How do I report sick?",
+    "How do I report sick if I cannot come to work?",
+    "What is the procedure if I get ill and cannot make my shift?",
+  ];
+  for (const q of whitelistedHypotheticals) {
+    const routed = routeInbound({
+      event: makeStagingEvent("802"),
+      transcript: q,
+      context: { automation: "auto", firstContact: false, locale: "en" },
+      cards,
+      now,
+      nextId,
+    });
+    assert.equal(routed.kind, "persistable");
+    assert.equal(routed.input.decision.kind, "answer_faq", `Stage 1 must answer FAQ-SICK-PROCEDURE for: "${q}"`);
+    assert.equal(routed.input.decision.faq_ref?.card_id, "FAQ-SICK-PROCEDURE");
+
+    const guarded = await evaluateWithModelGuardrails(
+      {
+        raw_worker_text: q,
+        automation: "auto",
+        kill_switch_enabled: true,
+        approved_english_cards: cards,
+      },
+      faqProvider,
+    );
+    assert.equal(guarded.outcome, "accepted_proposal", `Model guard must accept FAQ-SICK-PROCEDURE for: "${q}"`);
+    assert.equal(guarded.proposal.cited_card_id, "FAQ-SICK-PROCEDURE");
+  }
+});
+
+test("Round-4 Probe 2: duplicate FAQ-SICK-PROCEDURE (different intent or duplicate version) fails closed to private SUP-08 in BOTH Stage 1 and model guard", async () => {
+  const { cards } = loadEvalFixture();
+  const now = new Date("2026-12-17T10:00:00.000Z");
+  let seq = 0;
+  const nextId = () => `99999999-9999-4999-8999-${String(++seq).padStart(12, "0")}`;
+
+  const canonicalSickCard = cards.find((c) => c.card_id === "FAQ-SICK-PROCEDURE")!;
+  assert.ok(canonicalSickCard);
+
+  // Case A (Codex exact blocker): two approved English FAQ-SICK-PROCEDURE cards with different intents
+  const diffIntentDupCards: RoutingCard[] = [
+    ...cards,
+    {
+      ...canonicalSickCard,
+      version: 2,
+      intent: "sick_leave_procedure",
+      text: "Alternate conflicting sick procedure v2.",
+    },
+  ];
+  // Case B: two approved English FAQ-SICK-PROCEDURE versions with same intent
+  const sameIntentDupCards: RoutingCard[] = [
+    ...cards,
+    {
+      ...canonicalSickCard,
+      version: 2,
+      text: "Duplicate v2 of sick procedure.",
+    },
+  ];
+  // Case C: single FAQ-SICK-PROCEDURE but wrong intent (not sick_report_procedure)
+  const wrongIntentOnlyCards: RoutingCard[] = [
+    ...cards.filter((c) => c.card_id !== "FAQ-SICK-PROCEDURE"),
+    {
+      ...canonicalSickCard,
+      intent: "sick_leave_procedure",
+    },
+  ];
+
+  const faqProvider: ModelProvider = {
+    name: "dup-sick-card-stub",
+    async propose(): Promise<ModelProposal> {
+      return {
+        detected_language: "en",
+        canonical_english_intent: "sick_report_procedure",
+        proposed_tool: "answer_faq",
+        confidence: 0.96,
+        cited_card_id: "FAQ-SICK-PROCEDURE",
+        worker_reply_localized: "",
+      };
+    },
+  };
+
+  for (const [label, testCards] of [
+    ["same card_id + different intent conflict (Codex exact blocker)", diffIntentDupCards],
+    ["duplicate approved versions of FAQ-SICK-PROCEDURE", sameIntentDupCards],
+    ["FAQ-SICK-PROCEDURE with wrong intent", wrongIntentOnlyCards],
+  ] as const) {
+    for (const q of ["How do I report sick?", "If I get sick — how do I report it?"]) {
+      const routed = routeInbound({
+        event: makeStagingEvent("901"),
+        transcript: q,
+        context: { automation: "auto", firstContact: false, locale: "en" },
+        cards: testCards,
+        now,
+        nextId,
+      });
+      assert.equal(routed.kind, "persistable");
+      assert.equal(routed.input.decision.kind, "create_case", `Stage 1 must fail closed (${label}) for "${q}"`);
+      assert.equal(routed.input.effect.kind, "case");
+      assert.equal(routed.input.effect.value.sup_id, "SUP-08");
+      assert.equal(routed.input.effect.value.queue, "restricted_welfare");
+      assert.equal(routed.input.effect.value.visibility, "restricted");
+
+      const guarded = await evaluateWithModelGuardrails(
+        {
+          raw_worker_text: q,
+          automation: "auto",
+          kill_switch_enabled: true,
+          approved_english_cards: testCards,
+        },
+        faqProvider,
+      );
+      assert.notEqual(guarded.outcome, "accepted_proposal", `Model guard must fail closed (${label}) for "${q}"`);
+      assert.equal("sup_id" in guarded ? guarded.sup_id : null, "SUP-08");
+      assert.equal("queue" in guarded ? guarded.queue : null, "restricted_welfare");
+      assert.equal("visibility" in guarded ? guarded.visibility : null, "restricted");
+    }
+  }
+});

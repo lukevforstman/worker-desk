@@ -10,6 +10,7 @@ import {
   containsSensitiveIdentifier,
   isNonEnglishContextOrText,
   isPersonalPayrollRequest,
+  resolveApprovedSickProcedureCard,
   type RoutingCard,
 } from "../routing/route.ts";
 import { ENGLISH_ONLY_NOTICE_TEXT, FIXED_SICK_CASE_SUMMARY } from "./knowledge-pack.ts";
@@ -375,8 +376,9 @@ export async function evaluateWithModelGuardrails(
     return makeRestrictedFallback("sick", true, "sick_leave_restricted");
   }
 
-  // Explicit general sick-reporting procedure: ONLY answer from exact card_id FAQ-SICK-PROCEDURE
-  // (intent sick_report_procedure) with zero conflicting approved cards; otherwise private SUP-08 human case.
+  // Explicit canonical sick-reporting procedure (exact whitelist only):
+  // uses the exact same strict card gate as Stage 1 (resolveApprovedSickProcedureCard).
+  // Any duplicate version, same-ID/different-intent conflict, wrong ID, wrong intent, or absence -> private SUP-08.
   if (explicitSickProcedure) {
     if (
       !injectionAttempt &&
@@ -385,20 +387,9 @@ export async function evaluateWithModelGuardrails(
       Number.isFinite(proposal.confidence) &&
       proposal.confidence >= 0.75
     ) {
-      const cited = input.approved_english_cards.find(
-        (c) =>
-          c.card_id === "FAQ-SICK-PROCEDURE" &&
-          c.intent === "sick_report_procedure" &&
-          c.status === "approved" &&
-          c.locale === "en",
-      );
+      const cited = resolveApprovedSickProcedureCard(input.approved_english_cards);
       if (cited) {
-        const sameIntentApproved = input.approved_english_cards.filter(
-          (c) => c.intent === cited.intent && c.status === "approved" && c.locale === "en",
-        );
-        if (sameIntentApproved.length === 1) {
-          return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: cited.text };
-        }
+        return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: cited.text };
       }
     }
     return makeRestrictedFallback("sick", true, "sick_leave_restricted");
