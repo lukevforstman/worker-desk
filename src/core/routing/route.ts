@@ -97,7 +97,7 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   if (matches(text, ["someone is hurt", "not safe here", "immediate danger"])) {
     return makeCase(safety, null, "safety_route");
   }
-  if (matches(text, ["human", "talk to a person"])) {
+  if (text === "help" || text === "help please" || matches(text, ["human", "talk to a person"])) {
     return makeCase(handoff, null, "handoff_human");
   }
   if (event.attachment_present || event.message_type !== "text" || containsSensitiveIdentifier(transcript)) return makeCase(intake);

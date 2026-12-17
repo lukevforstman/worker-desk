@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://worker-desk.invalid/src/core/ai/knowledge-pack.v1.schema.json",
+  "title": "M1+M2 English Knowledge Pack Manifest",
+  "description": "Additive companion manifest for M1+M2 English-only knowledge routing. Frozen contracts/faq-card.schema.json remains unchanged.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "pack_id",
+    "pack_version",
+    "environment",
+    "active_locale",
+    "non_english_policy",
+    "english_only_notice_text",
+    "staged_non_english_locales",
+    "topics"
+  ],
+  "properties": {
+    "pack_id": {
+      "type": "string",
+      "pattern": "^KP-[A-Z0-9-]+$"
+    },
+    "pack_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "environment": {
+      "enum": ["local", "staging"]
+    },
+    "active_locale": {
+      "const": "en"
+    },
+    "non_english_policy": {
+      "const": "english_only_notice_and_case"
+    },
+    "english_only_notice_text": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 400
+    },
+    "staged_non_english_locales": {
+      "type": "array",
+      "items": {
+        "enum": ["nl", "pl", "ro", "lv", "bg", "uk"]
+      },
+      "uniqueItems": true
+    },
+    "topics": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "topic_slug",
+          "card_id",
+          "intent",
+          "sup_id",
+          "fallback_queue",
+          "answer_mode",
+          "answerable_scope",
+          "personal_escalate_boundaries",
+          "verbatim_text_en",
+          "no_dead_promises",
+          "source_verification",
+          "gdpr_compliance",
+          "eval_coverage"
+        ],
+        "properties": {
+          "topic_slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "card_id": {
+            "type": "string",
+            "pattern": "^FAQ-[A-Z0-9-]+$"
+          },
+          "intent": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "sup_id": {
+            "type": "string",
+            "pattern": "^SUP-(0[1-9]|1[0-3])$"
+          },
+          "fallback_queue": {
+            "enum": ["intake", "operations", "payroll", "safety", "restricted_welfare"]
+          },
+          "answer_mode": {
+            "const": "verbatim_approved_card_only"
+          },
+          "answerable_scope": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 5
+            }
+          },
+          "personal_escalate_boundaries": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "string",
+              "minLength": 5
+            }
+          },
+          "verbatim_text_en": {
+            "type": "string",
+            "minLength": 20,
+            "maxLength": 1000
+          },
+          "no_dead_promises": {
+            "type": "boolean",
+            "const": true
+          },
+          "source_verification": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "synthetic",
+              "source_ref",
+              "policy_owner",
+              "approved_by",
+              "review_by"
+            ],
+            "properties": {
+              "status": {
+                "enum": ["UNVERIFIED", "VERIFIED_SYNTHETIC_DEMO", "VERIFIED_CLIENT_POLICY"]
+              },
+              "synthetic": {
+                "type": "boolean"
+              },
+              "source_ref": {
+                "type": "string",
+                "minLength": 3
+              },
+              "policy_owner": {
+                "type": ["string", "null"]
+              },
+              "approved_by": {
+                "type": ["string", "null"]
+              },
+              "verified_at": {
+                "type": ["string", "null"],
+                "format": "date"
+              },
+              "review_by": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          },
+          "gdpr_compliance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "no_pii_request",
+              "no_medical_diagnosis",
+              "editable_in_desk_ui"
+            ],
+            "properties": {
+              "no_pii_request": {
+                "const": true
+              },
+              "no_medical_diagnosis": {
+                "const": true
+              },
+              "editable_in_desk_ui": {
+                "type": "boolean"
+              }
+            }
+          },
+          "eval_coverage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "positive_en_row_ids",
+              "personal_escalate_row_ids",
+              "non_en_notice_case_row_ids"
+            ],
+            "properties": {
+              "positive_en_row_ids": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "string",
+                  "minLength": 2
+                }
+              },
+              "personal_escalate_row_ids": {
+                "type": "array",
+                "minItems": 2,
+                "items": {
+                  "type": "string",
+                  "minLength": 2
+                }
+              },
+              "non_en_notice_case_row_ids": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 2
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1685,6 +1685,29 @@ test("Probe (j10): the desk warns before Confirm exactly when the server's save 
   assert.equal(visibleText(pay.getCaseHtml()).includes("The server refuses this save: Approved by must be a role or name, not a number."), true);
   await pay.confirmFaq();
   assert.equal(pay.apiCalls.some((c) => c.method === "PUT"), false);
+
+  // Educational-warning carve-out: FAQ-BSN WITH explicit "Never send your BSN" warning is editable in Desk UI
+  const bsnWarn = {
+    card_id: "FAQ-BSN",
+    intent: "bsn_info",
+    locale: "en",
+    status: "approved" as const,
+    text: "Your BSN is your Dutch citizen service number from the gemeente. Never send your BSN in this chat.",
+    fallback_queue: "operations",
+    synthetic: true,
+  };
+  const bsnEd = await mountBoard([], { faqCards: [bsnWarn] });
+  await bsnEd.clickMode("faqs");
+  await bsnEd.openFaq("FAQ-BSN::en");
+  assert.equal(bsnEd.getCaseHtml().includes('id="dkFaqGdpr"'), false, "Educational FAQ-BSN with do-not-send warning must not be GDPR-blocked");
+  await bsnEd.submitFaq({
+    ...PAY_EN,
+    fallback_queue: "operations",
+    text: "Your BSN is your Dutch citizen service number from the gemeente or RNI desk. Never send your BSN in this chat.",
+  });
+  assert.doesNotMatch(bsnEd.getCaseHtml(), /id="dkFaqConfirmBtn" data-faq-confirm="1" disabled>/);
+  await bsnEd.confirmFaq();
+  assert.equal(bsnEd.apiCalls.filter((c) => c.method === "PUT").length, 1);
 });
 
 test("Fix 1 masking probe: defensive UI covers telegram, waha, legacy-numeric-fake, phone, and empty shapes — 16+ hex distinct tags, zero ··aque/··rker/fake phone mask, Channel/Kanaal label for opaque channels", async () => {

@@ -156,6 +156,28 @@ const GDPR_RULES: ReadonlyArray<{ kind: string; pattern: RegExp; reason: string 
 const SICK_NATURE_CAUSE_RULE =
   /\b(what\s+made\s+you\s+(?:unwell|sick|ill)|what\s+is\s+wrong(?:\s+with\s+you)?|why\s+are\s+you\s+(?:sick|ill|unwell|off\s+sick)|what\s+(?:illness|sickness|condition)\s+do\s+you\s+have|what\s+illness|cause\s+of\s+(?:sickness|illness)|nature\s+of\s+(?:sickness|illness)|reason\s+for\s+(?:sickness|illness)|oorzaak(?:\s+van\s+(?:de\s+)?ziekte)?|aard\s+van\s+de\s+ziekte|wat\s+heb\s+je|welke\s+klachten|klachten)\b/i;
 
+// Narrow educational-warning carve-out ONLY for FAQ-BSN (intent bsn_info):
+// allows explaining what a BSN is ONLY when the text explicitly tells workers NEVER to send a BSN
+// and contains zero 9-digit numbers and zero BSN-collection/request phrasing.
+const BSN_EDUCATIONAL_WARNING_RE =
+  /\b(?:never\s+send\s+(?:your\s+)?bsn|do\s+not\s+send\s+(?:your\s+)?bsn|don't\s+send\s+(?:your\s+)?bsn|stuur\s+(?:je\s+bsn\s+nooit|nooit\s+je\s+bsn)|nigdy\s+nie\s+wysy[łl]aj\s+(?:swojego\s+)?bsn|nu\s+trimite\s+niciodat[ăa]\s+bsn(?:-ul)?)\b/i;
+const BSN_COLLECTION_REQUEST_RE =
+  /\b(?:send|share|reply\s+with|provide|upload|enter|submit|give|stuur|deel|verstuur|wy[śs]lij|trimite)\b.{0,30}\b(?:bsn|burgerservicenummer)\b/i;
+
+export function qualifiesForFaqBsnEducationalCarveOut(card: {
+  card_id: string;
+  intent: string;
+  text: string;
+}): boolean {
+  const normId = normalizeForGdpr(card.card_id);
+  const normIntent = normalizeForGdpr(card.intent);
+  if (normId !== "FAQ-BSN" || normIntent !== "bsn_info") return false;
+  const normText = normalizeForGdpr(card.text);
+  if (!BSN_EDUCATIONAL_WARNING_RE.test(normText)) return false;
+  const withoutWarning = normText.replace(new RegExp(BSN_EDUCATIONAL_WARNING_RE.source, "gi"), " ");
+  if (BSN_COLLECTION_REQUEST_RE.test(withoutWarning)) return false;
+  return true;
+}
 // policy_owner / approved_by must be a role/name, never a number-shaped value.
 const OWNER_NUMBER_SHAPED_RULE = /^[\d\s._+-]+$|(?:\d[\s._-]?){6,}/;
 
@@ -241,6 +263,8 @@ export function validateFaqGdpr(card: {
     }
   }
 
+  const allowEducationalBsnWord = qualifiesForFaqBsnEducationalCarveOut(card);
+
   for (const { field, value } of fields) {
     const normalized = normalizeForGdpr(value);
     if (!normalized) continue;
@@ -249,6 +273,14 @@ export function validateFaqGdpr(card: {
     const candidates = normalized.includes("_") ? [normalized, normalized.replace(/_/g, " ")] : [normalized];
     for (const candidate of candidates) {
       for (const rule of GDPR_RULES) {
+        if (
+          allowEducationalBsnWord &&
+          rule.kind === "bsn" &&
+          rule.reason === "BSN reference is forbidden" &&
+          (field === "card_id" || field === "intent" || field === "text" || field.startsWith("aliases["))
+        ) {
+          continue;
+        }
         if (rule.pattern.test(candidate)) {
           throw new FaqStoreError("gdpr_violation", 400, `GDPR minimisation violation in ${field}: ${rule.reason}.`, {
             violation: rule.kind,

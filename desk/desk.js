@@ -1218,6 +1218,17 @@
       .replace(/[\s\u00A0\u2000-\u200B\u3000]+/g, " ")
       .trim();
   }
+  const BSN_EDUCATIONAL_WARNING_RE =
+    /\b(?:never\s+send\s+(?:your\s+)?bsn|do\s+not\s+send\s+(?:your\s+)?bsn|don't\s+send\s+(?:your\s+)?bsn|stuur\s+(?:je\s+bsn\s+nooit|nooit\s+je\s+bsn)|nigdy\s+nie\s+wysy[łl]aj\s+(?:swojego\s+)?bsn|nu\s+trimite\s+niciodat[ăa]\s+bsn(?:-ul)?)\b/i;
+  const BSN_COLLECTION_REQUEST_RE =
+    /\b(?:send|share|reply\s+with|provide|upload|enter|submit|give|stuur|deel|verstuur|wy[śs]lij|trimite)\b.{0,30}\b(?:bsn|burgerservicenummer)\b/i;
+  function qualifiesForFaqBsnEducationalCarveOut(card) {
+    if (gdprNormalize(card.card_id) !== "FAQ-BSN" || gdprNormalize(card.intent) !== "bsn_info") return false;
+    const normText = gdprNormalize(card.text);
+    if (!BSN_EDUCATIONAL_WARNING_RE.test(normText)) return false;
+    const withoutWarning = normText.replace(new RegExp(BSN_EDUCATIONAL_WARNING_RE.source, "gi"), " ");
+    return !BSN_COLLECTION_REQUEST_RE.test(withoutWarning);
+  }
   // Returns the first { field, kind } the server would refuse, or null. card = the values the PUT would be checked with.
   function serverGdprIssue(card) {
     for (const field of ["policy_owner", "approved_by"]) {
@@ -1234,12 +1245,23 @@
     for (const f of ["locale", "policy_owner", "approved_by", "source_ref"]) {
       if (typeof card[f] === "string" && card[f].trim()) fields.push({ field: f, value: card[f] });
     }
+    const allowEducationalBsnWord = qualifiesForFaqBsnEducationalCarveOut(card);
     for (const { field, value } of fields) {
       const n = gdprNormalize(value);
       if (!n) continue;
       const candidates = n.includes("_") ? [n, n.replace(/_/g, " ")] : [n];
       for (const c of candidates) {
-        for (const rule of GDPR_RULES) if (rule.pattern.test(c)) return { field, kind: rule.kind };
+        for (const rule of GDPR_RULES) {
+          if (
+            allowEducationalBsnWord &&
+            rule.kind === "bsn" &&
+            rule.reason === "BSN reference is forbidden" &&
+            (field === "card_id" || field === "intent" || field === "text" || field === "aliases")
+          ) {
+            continue;
+          }
+          if (rule.pattern.test(c)) return { field, kind: rule.kind };
+        }
         if (SICK_NATURE_CAUSE_RULE.test(c)) return { field, kind: "sick_nature_or_cause" };
       }
     }

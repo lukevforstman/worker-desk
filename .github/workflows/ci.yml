@@ -111,3 +111,13 @@ jobs:
             grep -Fx '# skipped 0' "$report"
             grep -Fx '# todo 0' "$report"
           done
+      - name: Run and verify M1+M2 English Knowledge Pack tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/knowledge-pack.tap"
+          node --test --test-reporter=tap src/core/ai/knowledge-pack.test.ts | tee "$report"
+          grep -Eq '^# tests [1-9][0-9]*$' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+          grep -Fx '# todo 0' "$report"
