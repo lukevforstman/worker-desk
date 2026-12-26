@@ -7,6 +7,7 @@
 //   - Durable Outbox: src/integration/outbound-dispatch.ts (D4)
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { sql, type Kysely } from "kysely";
+import { TELEGRAM_DISCLOSURE_TEXT, TELEGRAM_OPTOUT_TEXT } from "../adapter/telegram/telegram-ingress.ts";
 import {
   getAutomationControl,
   isWithin24hReplyWindow,
@@ -85,6 +86,42 @@ import {
 } from "./triage-store.ts";
 
 export type CaseChannel = "Telegram" | "WhatsApp";
+
+const TIMELINE_CAUSAL_RANK: Readonly<Record<string, number>> = {
+  start_command: 0,
+  worker: 1,
+  worker_command: 1,
+  disclosure: 2,
+  safety: 3,
+  faq: 4,
+  acknowledgment: 5,
+  follow_up: 6,
+  optout: 7,
+  staff_reply: 8,
+  internal_note: 9,
+};
+
+/**
+ * Deterministic timeline comparator:
+ *   1. Timestamp ascending (ISO-8601 Date.parse, invalid -> 0)
+ *   2. Causal message kind order for equal timestamps
+ *   3. Stable item id tiebreaker
+ */
+export function sortTimelineDeterministic<T extends { id: string; kind: string; at: string }>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort((a, b) => {
+    const ta = Date.parse(a.at);
+    const tb = Date.parse(b.at);
+    const safeA = Number.isFinite(ta) ? ta : 0;
+    const safeB = Number.isFinite(tb) ? tb : 0;
+    if (safeA !== safeB) return safeA - safeB;
+    const ra = TIMELINE_CAUSAL_RANK[a.kind] ?? 50;
+    const rb = TIMELINE_CAUSAL_RANK[b.kind] ?? 50;
+    if (ra !== rb) return ra - rb;
+    return a.id.localeCompare(b.id);
+  });
+}
 
 /** Derives channel label strictly from conversation_id prefix (NO schema change). */
 export function deriveCaseChannel(conversationId: string): CaseChannel {
@@ -1287,12 +1324,23 @@ export async function loadScopedCaseDetail(
 
   const convCases = await db
     .selectFrom("persistence_cases")
-    .select(["case_id", "queue", "visibility", "state"])
+    .select(["case_id", "queue", "visibility", "state", "sup_id", "created_at"])
     .where("conversation_id", "=", kase.conversation_id)
     .where("environment", "=", environment)
     .where("inbox_id", "=", inboxId)
+    .orderBy("created_at", "asc")
     .execute();
   const openCaseCount = convCases.filter((c) => c.state !== "resolved").length;
+  const siblingCases = convCases
+    .filter((c) => staff.allowedQueues.includes(c.queue))
+    .map((c) => ({
+      case_id: c.case_id,
+      state: c.state,
+      queue: c.queue,
+      sup_id: c.sup_id,
+      created_at: c.created_at instanceof Date ? c.created_at.toISOString() : c.created_at,
+      is_current: c.case_id === kase.case_id,
+    }));
   const unauthorizedCaseIds = new Set(
     convCases.filter((c) => !staff.allowedQueues.includes(c.queue)).map((c) => c.case_id),
   );
@@ -1304,6 +1352,12 @@ export async function loadScopedCaseDetail(
   const restrictedEventIds = new Set(
     caseEventLinks.filter((l) => unauthorizedCaseIds.has(l.case_id)).map((l) => l.event_id),
   );
+  const caseIdByEventId = new Map<string, string>();
+  for (const l of caseEventLinks) {
+    if (!unauthorizedCaseIds.has(l.case_id) && !caseIdByEventId.has(l.event_id)) {
+      caseIdByEventId.set(l.event_id, l.case_id);
+    }
+  }
 
   const rawEvents = await db
     .selectFrom("persistence_events")
@@ -1338,8 +1392,9 @@ export async function loadScopedCaseDetail(
     effect_id: string;
     envelope: Record<string, unknown>;
     decision_text: string | null;
+    decision_source: string | null;
   }>`
-    SELECT e.event_id, e.effect_id, e.envelope, (d.envelope->>'text') AS decision_text
+    SELECT e.event_id, e.effect_id, e.envelope, (d.envelope->>'text') AS decision_text, (d.envelope->>'source') AS decision_source
     FROM persistence_effects e
     JOIN persistence_events ev ON ev.event_id = e.event_id
     JOIN persistence_decisions d ON d.event_id = e.event_id
@@ -1351,6 +1406,45 @@ export async function loadScopedCaseDetail(
   const sysReplies = {
     rows: sysRepliesRaw.rows.filter((r) => !restrictedEventIds.has(r.event_id)),
   };
+
+  // Read-only Telegram route & /start update notices (STRICTLY never selects raw chat/user IDs).
+  // Guarded with to_regclass so minimal local test DBs without migration 0006 stay unaffected.
+  const tgTableProbe = await sql<{ has_routes: boolean; has_updates: boolean }>`
+    SELECT
+      to_regclass('public.desk_telegram_routes') IS NOT NULL AS has_routes,
+      to_regclass('public.desk_telegram_updates') IS NOT NULL AS has_updates
+  `.execute(db);
+  const tgRouteRow = tgTableProbe.rows[0]?.has_routes
+    ? (
+        await sql<{
+          disclosed_at: Date | string | null;
+          disclosure_delivered_at: Date | string | null;
+          disclosure_locale: string | null;
+          disclosure_state: string | null;
+          opted_out_at: Date | string | null;
+        }>`
+          SELECT disclosed_at, disclosure_delivered_at, disclosure_locale, disclosure_state, opted_out_at
+          FROM desk_telegram_routes
+          WHERE environment = ${environment}
+            AND inbox_id = ${inboxId}
+            AND conversation_id = ${kase.conversation_id}
+          LIMIT 1
+        `.execute(db)
+      ).rows[0] ?? null
+    : null;
+  const tgStartRows = tgTableProbe.rows[0]?.has_updates
+    ? (
+        await sql<{ update_id: string; received_at: Date | string }>`
+          SELECT update_id::text AS update_id, received_at
+          FROM desk_telegram_updates
+          WHERE environment = ${environment}
+            AND inbox_id = ${inboxId}
+            AND conversation_id = ${kase.conversation_id}
+            AND effect_kind = 'start'
+          ORDER BY received_at ASC, update_id ASC
+        `.execute(db)
+      ).rows
+    : [];
 
   const staffRepliesRaw = await sql<DeskStaffReplyRow>`
     SELECT r.reply_id,
@@ -1478,34 +1572,140 @@ export async function loadScopedCaseDetail(
 
   const suggestedAssignee = suggestAssigneeForCase(kase.queue, triage.language, staffDirectory);
 
-  const timeline = [
+  const toIsoOrNull = (val: Date | string | null | undefined): string | null => {
+    if (!val) return null;
+    const d = val instanceof Date ? val : new Date(val);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+
+  type BotReplyKind = "faq" | "acknowledgment" | "safety" | "follow_up";
+  const normalizeBotReplyKind = (raw: unknown): BotReplyKind => {
+    if (raw === "faq" || raw === "safety" || raw === "follow_up" || raw === "acknowledgment") {
+      return raw;
+    }
+    return "acknowledgment";
+  };
+
+  const noticeItems: Array<{
+    id: string;
+    kind: "start_command" | "disclosure" | "worker_command" | "optout";
+    at: string;
+    actor: string;
+    body: string;
+    state?: string;
+    case_id: null;
+  }> = [];
+
+  for (const st of tgStartRows) {
+    const at = toIsoOrNull(st.received_at);
+    if (at) {
+      noticeItems.push({
+        id: `tg-start-${st.update_id}`,
+        kind: "start_command",
+        at,
+        actor: workerProfile.display_name,
+        body: "/start",
+        case_id: null,
+      });
+    }
+  }
+
+  const noticeLoc: "en" | "nl" = tgRouteRow?.disclosure_locale === "nl" ? "nl" : "en";
+  const disclosureAt =
+    toIsoOrNull(tgRouteRow?.disclosure_delivered_at) ??
+    toIsoOrNull(tgRouteRow?.disclosed_at) ??
+    toIsoOrNull(conv.first_contact_disclosed_at);
+  const disclosureText = TELEGRAM_DISCLOSURE_TEXT[noticeLoc];
+  const disclosureAlreadyEmbedded = sysReplies.rows.some(
+    (r) => typeof r.decision_text === "string" && r.decision_text.includes(disclosureText.slice(0, 32)),
+  );
+  if (disclosureAt && !disclosureAlreadyEmbedded) {
+    const rawState = tgRouteRow?.disclosure_state;
+    const mappedState =
+      rawState === "delivered" ? "accepted" : rawState === "pending" || rawState === "sending" || rawState === "unknown" ? rawState : "accepted";
+    noticeItems.push({
+      id: "notice-disclosure",
+      kind: "disclosure",
+      at: disclosureAt,
+      actor: "system",
+      body: disclosureText,
+      state: mappedState,
+      case_id: null,
+    });
+  }
+
+  const optedOutAt = toIsoOrNull(tgRouteRow?.opted_out_at);
+  if (optedOutAt) {
+    noticeItems.push({
+      id: "cmd-stop",
+      kind: "worker_command",
+      at: optedOutAt,
+      actor: workerProfile.display_name,
+      body: "STOP",
+      case_id: null,
+    });
+    noticeItems.push({
+      id: "notice-optout",
+      kind: "optout",
+      at: optedOutAt,
+      actor: "system",
+      body: TELEGRAM_OPTOUT_TEXT[noticeLoc],
+      state: "accepted",
+      case_id: null,
+    });
+  }
+
+  const timeline = sortTimelineDeterministic([
+    ...noticeItems,
     ...events.map((ev) => {
       const eEnv = ev.envelope as Record<string, unknown>;
       const ref = typeof eEnv.text_ref === "string" ? eEnv.text_ref : null;
+      const attachmentPresent = eEnv.attachment_present === true;
+      const messageType = typeof eEnv.message_type === "string" ? eEnv.message_type : "text";
+      const providerTs = toIsoOrNull(typeof eEnv.provider_timestamp === "string" ? eEnv.provider_timestamp : null);
+      const receivedTs = toIsoOrNull(typeof eEnv.received_at === "string" ? eEnv.received_at : null);
+      const transcriptBody = ref ? trMap.get(ref) : undefined;
       return {
         id: `ev-${ev.event_id}`,
         kind: "worker" as const,
-        at: typeof eEnv.received_at === "string" ? eEnv.received_at : new Date().toISOString(),
+        at: providerTs ?? receivedTs ?? new Date().toISOString(),
         actor: workerProfile.display_name,
-        body: (ref && trMap.get(ref)) || "[Protected transcript unavailable]",
+        body: transcriptBody ?? (attachmentPresent ? "" : "[Protected transcript unavailable]"),
         text_ref: ref,
-        attachment_present: eEnv.attachment_present === true,
+        attachment_present: attachmentPresent,
+        message_type: messageType,
+        case_id: caseIdByEventId.get(ev.event_id) ?? null,
       };
     }),
-    ...sysReplies.rows.map((r) => ({
-      id: `sys-${r.effect_id}`,
-      kind: (r.envelope.kind === "faq" ? "faq" : "acknowledgment") as "faq" | "acknowledgment",
-      at: typeof r.envelope.created_at === "string" ? r.envelope.created_at : new Date().toISOString(),
-      actor: "system",
-      body: r.decision_text ?? "",
-      state: String(r.envelope.state ?? "pending"),
-      faq_card_id:
-        r.envelope.faq && typeof r.envelope.faq === "object"
-          ? String((r.envelope.faq as Record<string, unknown>).card_id ?? "")
-          : null,
-      provider_message_id:
-        typeof r.envelope.provider_message_id === "string" ? r.envelope.provider_message_id : null,
-    })),
+    ...sysReplies.rows.map((r) => {
+      const rawCaseId = typeof r.envelope.case_id === "string" ? r.envelope.case_id : null;
+      const safeCaseId =
+        rawCaseId && !unauthorizedCaseIds.has(rawCaseId) ? rawCaseId : (caseIdByEventId.get(r.event_id) ?? null);
+      const rawSource = r.decision_source === "rules" || r.decision_source === "model" ? r.decision_source : null;
+      const rawErr =
+        typeof r.envelope.error_code === "string" && r.envelope.error_code.trim()
+          ? r.envelope.error_code.trim()
+          : typeof r.envelope.error_code === "number"
+            ? String(r.envelope.error_code)
+            : null;
+      return {
+        id: `sys-${r.effect_id}`,
+        kind: normalizeBotReplyKind(r.envelope.kind),
+        at: typeof r.envelope.created_at === "string" ? r.envelope.created_at : new Date().toISOString(),
+        actor: "system",
+        body: r.decision_text ?? "",
+        state: String(r.envelope.state ?? "pending"),
+        faq_card_id:
+          r.envelope.faq && typeof r.envelope.faq === "object"
+            ? String((r.envelope.faq as Record<string, unknown>).card_id ?? "") || null
+            : null,
+        decision_source: rawSource,
+        error_code: rawErr,
+        provider_message_id:
+          typeof r.envelope.provider_message_id === "string" ? r.envelope.provider_message_id : null,
+        case_id: safeCaseId,
+      };
+    }),
     ...staffReplies.rows.map((r) => ({
       id: `stf-${r.reply_id}`,
       reply_id: r.reply_id,
@@ -1516,6 +1716,7 @@ export async function loadScopedCaseDetail(
       state: r.state,
       retry_of: r.retry_of,
       provider_message_id: r.provider_message_id,
+      case_id: r.case_id,
     })),
     ...notes.rows.map((n) => ({
       id: `note-${n.note_id}`,
@@ -1523,8 +1724,9 @@ export async function loadScopedCaseDetail(
       at: new Date(n.created_at).toISOString(),
       actor: n.actor,
       body: n.body,
+      case_id: n.case_id,
     })),
-  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  ]);
 
   return {
     case: {
@@ -1557,6 +1759,7 @@ export async function loadScopedCaseDetail(
       window_status: conv.conversation_id.startsWith("conv_tg_") ? "open" : windowInfo.window_status,
       window_remaining_minutes: conv.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_remaining_minutes,
     },
+    sibling_cases: siblingCases,
     triage,
     worker_profile: workerProfile,
     case_events: caseEventRows.map((ev) => ({

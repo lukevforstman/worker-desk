@@ -29,6 +29,7 @@ import {
 import {
   migrateSlice1,
   migrateStage1Lifecycle,
+  migrateTelegramRoutes,
   openPersistenceDatabase,
 } from "../core/persistence/database.ts";
 import type { RoutingCard } from "../core/routing/route.ts";
@@ -661,6 +662,244 @@ test("ENG-04 FAIL corrections: D10 same-conversation transcript isolation, D4 sh
     for (const line of logLines) {
       assert.equal(/joost|elvijs|dorine/i.test(line), false, `Launcher log line leaked credentials: ${line}`);
     }
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("Slice 2 PostgreSQL: exact chat mirror returns disclosure/start/STOP notices, safety/follow_up/faq_card/source/error, attachment metadata, deterministic order, and I7-filtered sibling_cases", async () => {
+  assert.ok(db);
+  await resetDb();
+  await migrateTelegramRoutes(db, "up");
+
+  const convId = "conv_tg_slice2_mirror_01";
+  const workerRef = "worker:tg_slice2_mirror_01";
+  const caseIntakeId = "c-s2-intake";
+  const casePayrollId = "c-s2-payroll";
+
+  await db
+    .insertInto("persistence_conversations")
+    .values({
+      conversation_id: convId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: workerRef,
+      automation_state: "auto",
+      automation_version: 0,
+      first_contact_disclosed_at: "2026-12-14T20:31:18.550Z",
+      last_inbound_at: "2026-12-26T16:32:41.137Z",
+    })
+    .execute();
+
+  // Protected Telegram route (disclosure + STOP opt-out) & /start update — raw IDs must never leak into API!
+  await sql`
+    INSERT INTO desk_telegram_routes
+      (environment, inbox_id, worker_ref, conversation_id, telegram_chat_id, telegram_user_id,
+       disclosed_at, disclosure_delivered_at, disclosure_locale, disclosure_state, opted_out_at, updated_at)
+    VALUES
+      ('local', ${inbox.inbox_id}, ${workerRef}, ${convId}, '999000111', '999000111',
+       '2026-12-14T20:31:18.550Z', '2026-12-14T20:31:18.550Z', 'en', 'delivered', '2026-12-26T16:35:00.000Z', NOW())
+  `.execute(db);
+  await sql`
+    INSERT INTO desk_telegram_updates
+      (environment, inbox_id, update_id, dedupe_key, worker_ref, conversation_id, event_id, action_id, effect_kind, effect_id, received_at)
+    VALUES
+      ('local', ${inbox.inbox_id}, 42001, 'local:start:42001', ${workerRef}, ${convId}, 'start', 'start', 'start', 'start', '2026-12-14T20:31:10.000Z')
+  `.execute(db);
+
+  // Two sibling cases on the same conversation: intake (visible to elvijs & joost) + payroll (visible to joost ONLY — I7)
+  await db
+    .insertInto("persistence_cases")
+    .values([
+      {
+        case_id: caseIntakeId,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        conversation_id: convId,
+        worker_ref: workerRef,
+        sup_id: "SUP-11",
+        queue: "intake",
+        visibility: "queue",
+        severity: "routine",
+        state: "open",
+        assignee: null,
+        version: 0,
+        next_update_due: null,
+        reopen_count: 0,
+        created_at: "2026-12-14T20:31:18.530Z",
+        updated_at: "2026-12-14T20:31:18.530Z",
+        envelope: JSON.stringify({ case_id: caseIntakeId, outcome: null, history: [] }),
+      },
+      {
+        case_id: casePayrollId,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        conversation_id: convId,
+        worker_ref: workerRef,
+        sup_id: "SUP-02",
+        queue: "payroll",
+        visibility: "restricted",
+        severity: "time_sensitive",
+        state: "open",
+        assignee: null,
+        version: 0,
+        next_update_due: null,
+        reopen_count: 0,
+        created_at: "2026-12-26T16:32:41.144Z",
+        updated_at: "2026-12-26T16:32:41.144Z",
+        envelope: JSON.stringify({ case_id: casePayrollId, outcome: null, history: [] }),
+      },
+    ])
+    .execute();
+
+  // Seed attachment inbound event + safety reply + failed FAQ reply + follow_up reply
+  const evAtt = "10000000-0000-4000-8000-000000000001";
+  const evFaq = "10000000-0000-4000-8000-000000000002";
+  const evFu = "10000000-0000-4000-8000-000000000003";
+  const actAtt = "20000000-0000-4000-8000-000000000001";
+  const actFaq = "20000000-0000-4000-8000-000000000002";
+  const actFu = "20000000-0000-4000-8000-000000000003";
+
+  await db
+    .insertInto("persistence_events")
+    .values([
+      {
+        event_id: evAtt,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        dedupe_key: "local:s2:att",
+        envelope: JSON.stringify({
+          event_id: evAtt,
+          message_type: "image",
+          attachment_present: true,
+          text_ref: null,
+          provider_timestamp: "2026-12-17T00:01:39.000Z",
+          received_at: "2026-12-17T00:01:39.500Z",
+        }),
+      },
+      {
+        event_id: evFaq,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        dedupe_key: "local:s2:faq",
+        envelope: JSON.stringify({
+          event_id: evFaq,
+          message_type: "text",
+          attachment_present: false,
+          text_ref: "text_ref:s2-faq",
+          provider_timestamp: "2026-12-26T15:26:49.000Z",
+          received_at: "2026-12-26T15:26:49.100Z",
+        }),
+      },
+      {
+        event_id: evFu,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        dedupe_key: "local:s2:fu",
+        envelope: JSON.stringify({
+          event_id: evFu,
+          message_type: "text",
+          attachment_present: false,
+          text_ref: "text_ref:s2-fu",
+          provider_timestamp: "2026-12-26T16:32:41.000Z",
+          received_at: "2026-12-26T16:32:41.100Z",
+        }),
+      },
+    ])
+    .execute();
+
+  await storeProtectedTranscript(db, { text_ref: "text_ref:s2-faq", conversation_id: convId, environment: "local", body: "Where is my payslip?" });
+  await storeProtectedTranscript(db, { text_ref: "text_ref:s2-fu", conversation_id: convId, environment: "local", body: "Need help with housing." });
+
+  await db
+    .insertInto("persistence_decisions")
+    .values([
+      { action_id: actAtt, event_id: evAtt, envelope: JSON.stringify({ action_id: actAtt, event_id: evAtt, source: "rules", kind: "safety_route", text: "Call 112 immediately." }) },
+      { action_id: actFaq, event_id: evFaq, envelope: JSON.stringify({ action_id: actFaq, event_id: evFaq, source: "rules", kind: "answer_faq", text: "Payslips are in Flexportal." }) },
+      { action_id: actFu, event_id: evFu, envelope: JSON.stringify({ action_id: actFu, event_id: evFu, source: "rules", kind: "create_case", text: "Which housing location?" }) },
+    ])
+    .execute();
+
+  await db
+    .insertInto("persistence_case_events")
+    .values([
+      { case_id: caseIntakeId, event_id: evAtt, action_id: actAtt, environment: "local", inbox_id: inbox.inbox_id, worker_ref: workerRef, conversation_id: convId, created_at: "2026-12-17T00:01:39.500Z" },
+      { case_id: caseIntakeId, event_id: evFu, action_id: actFu, environment: "local", inbox_id: inbox.inbox_id, worker_ref: workerRef, conversation_id: convId, created_at: "2026-12-26T16:32:41.100Z" },
+    ])
+    .execute();
+
+  await db
+    .insertInto("persistence_effects")
+    .values([
+      {
+        event_id: evAtt,
+        action_id: actAtt,
+        kind: "reply",
+        effect_id: "30000000-0000-4000-8000-000000000001",
+        idempotency_key: "s2:safety",
+        envelope: JSON.stringify({ reply_id: "30000000-0000-4000-8000-000000000001", kind: "safety", state: "accepted", created_at: "2026-12-17T00:01:39.000Z", case_id: caseIntakeId }),
+      },
+      {
+        event_id: evFaq,
+        action_id: actFaq,
+        kind: "reply",
+        effect_id: "30000000-0000-4000-8000-000000000002",
+        idempotency_key: "s2:faq",
+        envelope: JSON.stringify({ reply_id: "30000000-0000-4000-8000-000000000002", kind: "faq", state: "failed", error_code: "400", faq: { card_id: "FAQ-PAYSLIP-LOCATION" }, created_at: "2026-12-26T15:26:49.200Z" }),
+      },
+      {
+        event_id: evFu,
+        action_id: actFu,
+        kind: "reply",
+        effect_id: "30000000-0000-4000-8000-000000000003",
+        idempotency_key: "s2:fu",
+        envelope: JSON.stringify({ reply_id: "30000000-0000-4000-8000-000000000003", kind: "follow_up", state: "accepted", created_at: "2026-12-26T16:32:41.200Z", case_id: caseIntakeId }),
+      },
+    ])
+    .execute();
+
+  const server: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const elvijs = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "elvijs", password: "elvijs" } })).cookie!;
+
+    const joostRes = await apiReq(baseUrl, `/api/cases/${caseIntakeId}`, { cookie: joost });
+    assert.equal(joostRes.status, 200);
+    const rawJoost = JSON.stringify(joostRes.json);
+    assert.equal(rawJoost.includes("999000111"), false, "Raw Telegram chat/user ID must NEVER leak in case detail");
+
+    const sibsJoost = joostRes.json.sibling_cases as Array<{ case_id: string; queue: string }>;
+    assert.deepEqual(sibsJoost.map((s) => s.case_id), [caseIntakeId, casePayrollId], "Joost sees both intake and payroll sibling cases");
+
+    // I7 RBAC: Elvijs must NOT see restricted payroll sibling case in sibling_cases!
+    const elvijsRes = await apiReq(baseUrl, `/api/cases/${caseIntakeId}`, { cookie: elvijs });
+    assert.equal(elvijsRes.status, 200);
+    const sibsElvijs = elvijsRes.json.sibling_cases as Array<{ case_id: string }>;
+    assert.deepEqual(sibsElvijs.map((s) => s.case_id), [caseIntakeId], "Elvijs must NOT see restricted payroll sibling case (I7)");
+
+    const tl = joostRes.json.timeline as Array<Record<string, unknown>>;
+    assert.ok(tl.some((m) => m.kind === "start_command" && m.body === "/start"));
+    assert.ok(tl.some((m) => m.kind === "disclosure" && String(m.body).includes("Flextalent4U Worker Help")));
+    assert.ok(tl.some((m) => m.kind === "worker_command" && m.body === "STOP"));
+    assert.ok(tl.some((m) => m.kind === "optout" && String(m.body).includes("no longer receive")));
+    assert.ok(tl.some((m) => m.kind === "worker" && m.attachment_present === true && m.message_type === "image" && m.body === ""));
+    assert.ok(tl.some((m) => m.kind === "safety" && m.decision_source === "rules" && m.case_id === caseIntakeId));
+    assert.ok(tl.some((m) => m.kind === "faq" && m.faq_card_id === "FAQ-PAYSLIP-LOCATION" && m.error_code === "400" && m.decision_source === "rules"));
+    assert.ok(tl.some((m) => m.kind === "follow_up" && m.decision_source === "rules" && m.case_id === caseIntakeId));
+
+    // Equal-timestamp attachment worker message MUST come strictly before its safety reply
+    const attIdx = tl.findIndex((m) => m.id === `ev-${evAtt}`);
+    const safetyIdx = tl.findIndex((m) => m.kind === "safety");
+    assert.ok(attIdx >= 0 && safetyIdx > attIdx, "Worker event must precede same-timestamp safety reply deterministically");
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
