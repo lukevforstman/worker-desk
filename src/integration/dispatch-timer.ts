@@ -114,7 +114,11 @@ export class DispatchTimerTelemetry {
     this.failedTotal += result.failed;
     this.lastTickAt = at.toISOString();
     this.lastTickDurationMs = Math.max(0, Math.round(durationMs));
-    this.lastError = result.failed > 0 ? "channel_dead_letter" : null;
+    if (result.failed > 0) {
+      this.lastError = "channel_dead_letter";
+    } else if (result.accepted > 0) {
+      this.lastError = null;
+    }
   }
 
   recordTickError(durationMs: number, at: Date): void {

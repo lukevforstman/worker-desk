@@ -132,4 +132,25 @@ test("WO-7 (4 & 7) bounded exponential backoff helper & redacted error telemetry
   assert.equal(snap.last_error, "dispatch_tick_error");
   assert.equal(JSON.stringify(snap).includes("SECRET_TOKEN_12345"), false);
   assert.equal(JSON.stringify(snap).includes("private stuff"), false);
+
+  // Idle ticks (attempted=0) must NOT erase last_error; a real accepted send clears it
+  let tickMode: "fail" | "idle" | "accept" = "fail";
+  const stickyTimer = createDispatchTimer({
+    intervalMs: 30_000,
+    now: () => new Date("2026-12-26T12:00:00.000Z"),
+    runTick: async () =>
+      tickMode === "fail"
+        ? { recovered: 0, attempted: 1, accepted: 0, retried: 0, failed: 1, unknown: 0, disclosuresDelivered: 0 }
+        : tickMode === "idle"
+          ? { recovered: 0, attempted: 0, accepted: 0, retried: 0, failed: 0, unknown: 0, disclosuresDelivered: 0 }
+          : { recovered: 0, attempted: 1, accepted: 1, retried: 0, failed: 0, unknown: 0, disclosuresDelivered: 0 },
+  });
+  await stickyTimer.runOnce();
+  assert.equal(stickyTimer.telemetry.snapshot().last_error, "channel_dead_letter");
+  tickMode = "idle";
+  await stickyTimer.runOnce();
+  assert.equal(stickyTimer.telemetry.snapshot().last_error, "channel_dead_letter", "Idle tick must preserve last_error");
+  tickMode = "accept";
+  await stickyTimer.runOnce();
+  assert.equal(stickyTimer.telemetry.snapshot().last_error, null, "Successful send clears last_error");
 });
