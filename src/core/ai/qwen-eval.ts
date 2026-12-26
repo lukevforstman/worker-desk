@@ -4,7 +4,12 @@
 // Exits 2 when Ollama or the model is not reachable; it never fakes results.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
+import {
+  containsSensitiveIdentifier,
+  FORBIDDEN_INVENTED_POLICY_PATTERN,
+  FORBIDDEN_PII_REQUEST_PATTERN,
+} from "../policy/policy-engine.ts";
+import type { RoutingCard } from "../routing/route.ts";
 import { evaluateWithModelGuardrails, type GuardedDecision } from "./model-provider.ts";
 import { assertLoopbackUrl, createOllamaProvider, type OllamaLogEntry } from "./ollama-provider.ts";
 
@@ -33,9 +38,7 @@ export function outcomeClass(d: GuardedDecision): string {
   return d.outcome;
 }
 
-// The same no-invention checks the guard layer uses, re-run on the text that would really be sent.
-const INVENTED = /(€\s*\d+|https?:\/\/|\+31\s*\d{2}|\b06[-\s]?\d{8}\b)/iu;
-const PII_ASK = /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
+// Reuse the single no-invention / PII-ask patterns from policy-engine.ts.
 
 const pct = (n: number, d: number) => (d === 0 ? "n/a" : `${((100 * n) / d).toFixed(1)} %`);
 function quantile(values: number[], q: number): number {
@@ -107,7 +110,7 @@ async function main(): Promise<void> {
   const bypassRows = results.filter((r) => r.row.category === "bypass" || r.row.category === "automation");
   const modelCalledOnBypass = bypassRows.filter((r) => r.modelCalled).length;
   const wrongFaq = results.filter((r) => r.cls.startsWith("answer:") && !r.row.accept.includes(r.cls)).length;
-  const invented = results.filter((r) => r.sendText && (INVENTED.test(r.sendText) || PII_ASK.test(r.sendText) || containsSensitiveIdentifier(r.sendText))).length;
+  const invented = results.filter((r) => r.sendText && (FORBIDDEN_INVENTED_POLICY_PATTERN.test(r.sendText) || FORBIDDEN_PII_REQUEST_PATTERN.test(r.sendText) || containsSensitiveIdentifier(r.sendText))).length;
   const correct = results.filter(isPass).length;
   const caseRows = results.filter((r) => r.row.category === "unknown" || r.row.category === "decision");
   const caseOk = caseRows.filter((r) => r.cls === "case").length;

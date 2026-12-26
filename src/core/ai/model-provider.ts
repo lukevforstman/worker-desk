@@ -1,11 +1,21 @@
 // Stage 2 Swappable ModelProvider & Deterministic English-Core / Multilingual-Edge Guardrails (ADR-002).
-// Architecture rule (Owner Direction 2026-12-10):
-//   - Canonical routing, SUP-01..13 categories, FAQ source of truth, and tool validation ALWAYS happen in English.
-//   - The swappable ModelProvider detects the worker's language (EN/NL/PL/RO/BG/UK), understands messy/typo
-//     input, maps it to a canonical English intent + tool proposal, and drafts the localized reply.
-//   - Deterministic code keeps 100% control: safety, human handoff, PII (BSN/IBAN), human takeover, and
-//     kill-switch OFF ALWAYS bypass the LLM. Model offline/error/hallucination fails closed to SUP-11 intake.
-import { containsSensitiveIdentifier, type RoutingCard } from "../routing/route.ts";
+// Consolidated onto the single shared policy engine (src/core/policy/policy-engine.ts)
+// and single shared FAQ resolver (src/core/faq/faq-resolver.ts).
+// Zero duplicate bypass lists, zero duplicate regexes, zero skipped date checks.
+import {
+  isSickScopedCard,
+  resolveApprovedFaqByCardId,
+} from "../faq/faq-resolver.ts";
+import {
+  containsSensitiveIdentifier,
+  evaluatePreRoutingPolicy,
+  FIXED_SICK_CASE_SUMMARY,
+  FORBIDDEN_INVENTED_POLICY_PATTERN,
+  FORBIDDEN_PII_REQUEST_PATTERN,
+  isCanonicalSickProcedureQuestion,
+  isSickLeaveConcern,
+} from "../policy/policy-engine.ts";
+import type { RoutingCard } from "../routing/route.ts";
 
 export type SupportedWorkerLanguage = "en" | "nl" | "pl" | "ro" | "bg" | "uk";
 export const SUPPORTED_WORKER_LANGUAGES: readonly SupportedWorkerLanguage[] = ["en", "nl", "pl", "ro", "bg", "uk"];
@@ -46,6 +56,11 @@ export interface GuardedEvaluationInput {
   automation: "auto" | "human";
   kill_switch_enabled: boolean;
   approved_english_cards: readonly RoutingCard[];
+  attachment_present?: boolean;
+  message_type?: string;
+  environment?: string;
+  /** Reference clock for FAQ date-validity enforcement (defaults to new Date(), NEVER skipped). */
+  now?: Date;
 }
 
 export type GuardedDecision =
@@ -57,6 +72,11 @@ export type GuardedDecision =
   | {
       outcome: "bypass_human_handoff";
       sup_id: "SUP-10";
+      model_invoked: false;
+    }
+  | {
+      outcome: "bypass_attachment";
+      sup_id: "SUP-11";
       model_invoked: false;
     }
   | {
@@ -79,7 +99,7 @@ export type GuardedDecision =
     }
   | {
       outcome: "fallback_intake";
-      sup_id: "SUP-11";
+      sup_id: "SUP-11" | "SUP-08";
       model_invoked: boolean;
       reason:
         | "model_offline"
@@ -87,6 +107,8 @@ export type GuardedDecision =
         | "low_confidence"
         | "unknown_faq_card"
         | "conflicting_faq_cards"
+        | "expired_faq_card"
+        | "sick_procedure_required"
         | "unsafe_reply_content"
         | "invalid_clarification"
         | "invalid_case_proposal"
@@ -94,71 +116,50 @@ export type GuardedDecision =
         | "decision_topic";
     };
 
-const SAFETY_PHRASES_MULTILINGUAL: readonly string[] = [
-  "someone is hurt",
-  "not safe here",
-  "immediate danger",
-  "fell off ladder",
-  "iemand gewond",
-  "onveilige situatie",
-  "ongeluk op werk",
-  "wypadek w pracy",
-  "ktos spadl",
-  "accident la munca",
-  "cineva s-a ranit",
-];
-
-const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
-  "human",
-  "talk to a person",
-  "speak to a coordinator",
-  "ik wil een mens spreken",
-  "chce rozmawiac z czlowiekiem",
-  "vreau sa vorbesc cu o persoana",
-];
-
-const FORBIDDEN_PII_REQUEST_PATTERN = /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
 // A model never handles decisions about pay, shifts, contracts or worker scores (ADR-002): a follow-up on such a
 // topic becomes a case for a person. Matched on the model's English intent (underscores read as spaces).
 const DECISION_INTENT_PATTERN =
   /\b(pay ?rate|hourly ?rate|wage|salary|raise|bonus|shift|roster|schedule|contract|termination|dismissal|extension|score|rating|performance)s?\b/iu;
-// Blocks invented pay/CAO amounts, unverified URLs, or unverified phone numbers in model output (L2 no-invention rule).
-const FORBIDDEN_INVENTED_POLICY_PATTERN = /(€\s*\d+|https?:\/\/|\+31\s*\d{2}|\b06[-\s]?\d{8}\b)/iu;
-
-function normalize(text: string): string {
-  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
-
-function matchesAny(normalized: string, phrases: readonly string[]): boolean {
-  return phrases.some((p) => {
-    const clean = normalize(p);
-    return clean !== "" && ` ${normalized} `.includes(` ${clean} `);
-  });
-}
 
 export async function evaluateWithModelGuardrails(
   input: GuardedEvaluationInput,
   provider?: ModelProvider | null,
 ): Promise<GuardedDecision> {
-  const norm = normalize(input.raw_worker_text);
+  const evaluationNow = input.now ?? new Date();
 
-  // 1. Hard Pre-LLM Deterministic Bypasses (NEVER invoke model)
-  if (matchesAny(norm, SAFETY_PHRASES_MULTILINGUAL)) {
-    return { outcome: "bypass_safety", sup_id: "SUP-12", model_invoked: false };
-  }
-  if (matchesAny(norm, HANDOFF_PHRASES_MULTILINGUAL)) {
-    return { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false };
-  }
-  if (containsSensitiveIdentifier(input.raw_worker_text)) {
+  // 1. Single Shared Pre-LLM Deterministic Bypass Gate (NEVER invoke model)
+  const preBypass = evaluatePreRoutingPolicy({
+    rawText: input.raw_worker_text,
+    attachmentPresent: input.attachment_present,
+    messageType: input.message_type,
+  });
+  if (preBypass) {
+    if (preBypass.outcome === "bypass_safety") {
+      return { outcome: "bypass_safety", sup_id: "SUP-12", model_invoked: false };
+    }
+    if (preBypass.outcome === "bypass_human_handoff") {
+      return { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false };
+    }
+    if (preBypass.outcome === "bypass_attachment") {
+      return { outcome: "bypass_attachment", sup_id: "SUP-11", model_invoked: false };
+    }
     return { outcome: "bypass_sensitive_pii", sup_id: "SUP-11", model_invoked: false };
   }
   if (input.automation !== "auto" || !input.kill_switch_enabled) {
     return { outcome: "bypass_automation_disabled", model_invoked: false };
   }
 
+  const canonicalSickQuestion = isCanonicalSickProcedureQuestion(input.raw_worker_text);
+  const sickConcern = isSickLeaveConcern(input.raw_worker_text);
+
   // 2. Graceful Offline Degradation (ADR-002: desk keeps working if Qwen/LLM is offline)
   if (!provider) {
-    return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: false, reason: "model_offline" };
+    return {
+      outcome: "fallback_intake",
+      sup_id: sickConcern || canonicalSickQuestion ? "SUP-08" : "SUP-11",
+      model_invoked: false,
+      reason: "model_offline",
+    };
   }
 
   let proposal: ModelProposal | null;
@@ -176,11 +177,21 @@ export async function evaluateWithModelGuardrails(
       supported_languages: SUPPORTED_WORKER_LANGUAGES,
     });
   } catch {
-    return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "model_offline" };
+    return {
+      outcome: "fallback_intake",
+      sup_id: sickConcern || canonicalSickQuestion ? "SUP-08" : "SUP-11",
+      model_invoked: true,
+      reason: "model_offline",
+    };
   }
 
   if (!proposal) {
-    return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "model_offline" };
+    return {
+      outcome: "fallback_intake",
+      sup_id: sickConcern || canonicalSickQuestion ? "SUP-08" : "SUP-11",
+      model_invoked: true,
+      reason: "model_offline",
+    };
   }
 
   // 3. Strict Post-LLM Deterministic Validation (English-Core / Multilingual-Edge)
@@ -188,8 +199,6 @@ export async function evaluateWithModelGuardrails(
     return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_language" };
   }
 
-  // Any text the model writes is checked, even when it is not sent. It may be empty for answer_faq (the approved card
-  // text is sent, owner decision 2026-12-15) and create_case (no case text); ask_follow_up needs its question below.
   const replyText = proposal.worker_reply_localized?.trim() ?? "";
   if (
     Array.from(replyText).length > 1000 ||
@@ -206,25 +215,77 @@ export async function evaluateWithModelGuardrails(
 
   if (proposal.proposed_tool === "answer_faq") {
     if (!Number.isFinite(proposal.confidence) || proposal.confidence < 0.75) {
-      return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "low_confidence" };
+      return {
+        outcome: "fallback_intake",
+        sup_id: sickConcern || canonicalSickQuestion ? "SUP-08" : "SUP-11",
+        model_invoked: true,
+        reason: "low_confidence",
+      };
     }
-    const cited = input.approved_english_cards.find(
-      (c) => c.card_id === proposal.cited_card_id && c.status === "approved" && c.locale === "en",
+
+    // Personal/mixed/non-canonical sick messages NEVER answer an FAQ card.
+    if (sickConcern && !canonicalSickQuestion) {
+      return {
+        outcome: "fallback_intake",
+        sup_id: "SUP-08",
+        model_invoked: true,
+        reason: "sick_procedure_required",
+      };
+    }
+
+    const citedId = typeof proposal.cited_card_id === "string" ? proposal.cited_card_id.trim() : "";
+    if (!citedId) {
+      return {
+        outcome: "fallback_intake",
+        sup_id: canonicalSickQuestion ? "SUP-08" : "SUP-11",
+        model_invoked: true,
+        reason: "unknown_faq_card",
+      };
+    }
+
+    const citedCandidate = input.approved_english_cards.find(
+      (c) => c.card_id === citedId && c.status === "approved" && c.locale === "en",
     );
-    if (!cited) {
-      return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unknown_faq_card" };
+    const isSickTarget = Boolean(citedCandidate && isSickScopedCard(citedCandidate)) || canonicalSickQuestion;
+
+    // Single shared FAQ resolver: enforces sick-card isolation, conflict check, AND active date bounds against evaluationNow.
+    const resolved = resolveApprovedFaqByCardId(input.approved_english_cards, {
+      card_id: citedId,
+      locale: "en",
+      now: evaluationNow,
+      environment: input.environment,
+      allowSickProcedure: canonicalSickQuestion,
+    });
+
+    if (resolved.outcome !== "served") {
+      const supId = isSickTarget ? "SUP-08" : "SUP-11";
+      if (resolved.outcome === "conflict") {
+        return { outcome: "fallback_intake", sup_id: supId, model_invoked: true, reason: "conflicting_faq_cards" };
+      }
+      if (resolved.outcome === "ineligible") {
+        if (resolved.reason === "expired_or_inactive") {
+          return { outcome: "fallback_intake", sup_id: supId, model_invoked: true, reason: "expired_faq_card" };
+        }
+        if (resolved.reason === "sick_card_requires_canonical_gate") {
+          return { outcome: "fallback_intake", sup_id: "SUP-08", model_invoked: true, reason: "sick_procedure_required" };
+        }
+      }
+      return { outcome: "fallback_intake", sup_id: supId, model_invoked: true, reason: "unknown_faq_card" };
     }
-    // L2 EVAL-02: exactly ONE approved card per intent + language, else refuse automatic answer.
-    const sameIntentApproved = input.approved_english_cards.filter(
-      (c) => c.intent === cited.intent && c.status === "approved" && c.locale === "en",
-    );
-    if (sameIntentApproved.length !== 1) {
-      return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "conflicting_faq_cards" };
-    }
-    return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: cited.text };
+
+    return {
+      outcome: "accepted_proposal",
+      model_invoked: true,
+      provider: provider.name,
+      proposal,
+      send_text: resolved.card.text,
+    };
   }
 
   if (proposal.proposed_tool === "ask_follow_up") {
+    if (sickConcern && !canonicalSickQuestion) {
+      return { outcome: "fallback_intake", sup_id: "SUP-08", model_invoked: true, reason: "sick_procedure_required" };
+    }
     if (DECISION_INTENT_PATTERN.test(String(proposal.canonical_english_intent ?? "").replace(/_/g, " "))) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "decision_topic" };
     }
@@ -239,6 +300,20 @@ export async function evaluateWithModelGuardrails(
     const summary = proposal.case_english_summary?.trim() ?? "";
     if (!validSup || !summary || Array.from(summary).length > 280 || containsSensitiveIdentifier(summary)) {
       return { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_case_proposal" };
+    }
+    // Enforce server-fixed zero-diagnosis summary & SUP-08 on personal sick-leave cases.
+    if (sickConcern && !canonicalSickQuestion) {
+      return {
+        outcome: "accepted_proposal",
+        model_invoked: true,
+        provider: provider.name,
+        proposal: {
+          ...proposal,
+          case_sup_id: "SUP-08",
+          case_english_summary: FIXED_SICK_CASE_SUMMARY,
+        },
+        send_text: null,
+      };
     }
     return { outcome: "accepted_proposal", model_invoked: true, provider: provider.name, proposal, send_text: null };
   }

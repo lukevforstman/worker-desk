@@ -22,6 +22,7 @@ import {
   type OutcomeCode,
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
+import { sanitizeTranscriptForStorage } from "../core/policy/policy-engine.ts";
 import {
   migrateTriageTaskDeskV1,
   type CaseQueue,
@@ -410,9 +411,10 @@ export async function storeProtectedTranscript(
   db: Kysely<PersistenceDatabase>,
   input: { text_ref: string; conversation_id: string; environment: Environment; body: string; created_at?: string },
 ): Promise<void> {
+  const sanitized = sanitizeTranscriptForStorage(input.body);
   await sql`
     INSERT INTO desk_transcripts (text_ref, conversation_id, environment, body, created_at)
-    VALUES (${input.text_ref}, ${input.conversation_id}, ${input.environment}, ${input.body}, ${input.created_at ?? new Date().toISOString()}::timestamptz)
+    VALUES (${input.text_ref}, ${input.conversation_id}, ${input.environment}, ${sanitized.body}, ${input.created_at ?? new Date().toISOString()}::timestamptz)
     ON CONFLICT (text_ref) DO NOTHING
   `.execute(db);
 }

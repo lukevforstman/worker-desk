@@ -256,6 +256,7 @@ interface FaqCardSpec {
 }
 
 async function mountBoard(specs: CaseSpec[], opts: { faqCards?: FaqCardSpec[] } = {}) {
+  const faqGdprJs = readFileSync(new URL("../../desk/faq-gdpr-rules.cjs", import.meta.url), "utf8");
   const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
   const mutableSpecs = specs.map((s) => ({ ...s }));
   const faqCards = (opts.faqCards ?? []).map((c) => ({
@@ -443,7 +444,9 @@ async function mountBoard(specs: CaseSpec[], opts: { faqCards?: FaqCardSpec[] } 
     encodeURIComponent,
   };
 
-  vm.runInNewContext(deskJs, sandbox, { filename: "desk/desk.js" });
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(faqGdprJs, ctx, { filename: "desk/faq-gdpr-rules.cjs" });
+  vm.runInContext(deskJs, ctx, { filename: "desk/desk.js" });
   await flushMicrotasks();
 
   return {
