@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { evaluateWithModelGuardrails, type ModelProposal, type ModelProvider } from "../ai/model-provider.ts";
+import { evaluateWithModelGuardrails, type ModelClassification, type ModelProvider } from "../ai/model-provider.ts";
 import { CANONICAL_SICK_PROCEDURE_CARD_ID, CANONICAL_SICK_PROCEDURE_INTENT } from "../faq/faq-resolver.ts";
 import { assertFixtureEnvelopes } from "../persistence/slice-1-fixtures.ts";
 import { routeInbound, type RoutingCard } from "../routing/route.ts";
@@ -164,15 +164,12 @@ test("WO-2 1: Accident and danger phrases (EN + NL/PL/RO/LV UNVERIFIED native re
   let modelCalls = 0;
   const spyModel: ModelProvider = {
     name: "wo2-spy",
-    async propose(): Promise<ModelProposal> {
+    async classify(): Promise<ModelClassification> {
       modelCalls += 1;
       return {
-        detected_language: "en",
-        canonical_english_intent: "pay_day",
-        proposed_tool: "answer_faq",
-        confidence: 0.99,
-        cited_card_id: "FAQ-PAY-DAY",
-        worker_reply_localized: "Should never be invoked",
+        type: "question",
+        card_id: "FAQ-PAY-DAY",
+        topic: "pay",
       };
     },
   };

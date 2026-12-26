@@ -1,22 +1,51 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import {
+  ENGLISH_ONLY_NOTICE_TEXT,
+  FIXED_SICK_CASE_SUMMARY,
+  NEW_CASE_NOTICE_TEXT,
+  SAFETY_112_NOTICE_TEXT,
+  SICK_CASE_NOTICE_TEXT,
+} from "../policy/policy-engine.ts";
 import type { RoutingCard } from "../routing/route.ts";
 import {
   evaluateWithModelGuardrails,
-  type ModelProposal,
+  type ModelClassification,
   type ModelProvider,
 } from "./model-provider.ts";
+
+const FIXED_NOW = new Date("2026-12-26T12:00:00.000Z");
 
 const cards = JSON.parse(
   readFileSync(new URL("../../../fixtures/faq-cards.json", import.meta.url), "utf8"),
 ) as RoutingCard[];
 
-test("Stage 2 guardrails: safety, human handoff, BSN/IBAN PII, and human-mode ALWAYS bypass LLM (0 model calls)", async () => {
+const payslipCard = cards.find(
+  (c) => c.status === "approved" && c.locale === "en" && c.intent === "payslip_location",
+)!;
+
+const base = {
+  automation: "auto" as const,
+  kill_switch_enabled: true,
+  approved_english_cards: cards,
+  now: FIXED_NOW,
+};
+
+function fixedProvider(classification: unknown): ModelProvider {
+  return {
+    name: "fixed-test",
+    async classify() {
+      return classification as ModelClassification;
+    },
+  };
+}
+
+test("Stage 2 guardrails: safety, human handoff, BSN/IBAN PII, sick, fixed complaints, non-English, and human-mode ALWAYS bypass LLM (0 model calls)", async () => {
   let calls = 0;
   const spyProvider: ModelProvider = {
     name: "stub-spy",
-    async propose() {
+    async classify() {
       calls += 1;
       return null;
     },
@@ -24,185 +53,167 @@ test("Stage 2 guardrails: safety, human handoff, BSN/IBAN PII, and human-mode AL
 
   // Urgent safety in Polish -> bypass_safety, 0 LLM calls
   const safetyRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "Wypadek w pracy, ktos spadl z drabiny!", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
+    { ...base, raw_worker_text: "Wypadek w pracy, ktos spadl z drabiny!" },
     spyProvider,
   );
   assert.deepEqual(safetyRes, { outcome: "bypass_safety", sup_id: "SUP-12", model_invoked: false });
 
   // Human handoff in Romanian -> bypass_human_handoff, 0 LLM calls
   const handoffRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "Vreau sa vorbesc cu o persoana acum", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
+    { ...base, raw_worker_text: "Vreau sa vorbesc cu o persoana acum" },
     spyProvider,
   );
   assert.deepEqual(handoffRes, { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false });
 
   // Sensitive BSN / IBAN -> bypass_sensitive_pii, 0 LLM calls
   const piiRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "My BSN is 123456789 where is my pay?", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
+    { ...base, raw_worker_text: "My BSN is 123456789 where is my pay?" },
     spyProvider,
   );
   assert.deepEqual(piiRes, { outcome: "bypass_sensitive_pii", sup_id: "SUP-11", model_invoked: false });
 
+  // Personal sick concern -> bypass_sick (SUP-08), 0 LLM calls
+  const sickRes = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "I am sick and cannot come tomorrow" },
+    spyProvider,
+  );
+  assert.deepEqual(sickRes, {
+    outcome: "bypass_sick",
+    sup_id: "SUP-08",
+    model_invoked: false,
+    send_text: SICK_CASE_NOTICE_TEXT,
+  });
+
+  // Fixed-rule complaint with FAQ words -> bypass_complaint, 0 LLM calls
+  const complaintRes = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "my holiday pay is wrong, 200 euro missing" },
+    spyProvider,
+  );
+  assert.equal(complaintRes.outcome, "bypass_complaint");
+  assert.equal(complaintRes.model_invoked, false);
+
+  // Non-English message (D3 English-only automated answers) -> bypass_non_english, 0 LLM calls
+  const plRes = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "ej gdzie moj pasek wyplaty tydzien 48??" },
+    spyProvider,
+  );
+  assert.deepEqual(plRes, {
+    outcome: "bypass_non_english",
+    sup_id: "SUP-11",
+    model_invoked: false,
+    send_text: ENGLISH_ONLY_NOTICE_TEXT,
+  });
+
   // Human takeover or Kill Switch OFF -> bypass_automation_disabled, 0 LLM calls
   const humanRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "bro where my money week 48??", automation: "human", kill_switch_enabled: true, approved_english_cards: cards },
+    { ...base, raw_worker_text: "where can i view my wage slip", automation: "human" },
     spyProvider,
   );
   assert.deepEqual(humanRes, { outcome: "bypass_automation_disabled", model_invoked: false });
 
-  assert.equal(calls, 0, "ModelProvider MUST NOT be called for any bypass condition");
+  assert.equal(calls, 0, "ModelProvider MUST NOT be called for any fixed-rule bypass condition");
 });
 
-test("Stage 2 English-core / Multilingual-edge: messy Polish payslip utterance maps to approved English FAQ card and replies in Polish", async () => {
-  const approvedPayslipCard = cards.find((c) => c.status === "approved" && c.locale === "en" && c.intent === "payslip_location")!;
-  const stubQwen: ModelProvider = {
-    name: "qwen-local-stub",
-    async propose(): Promise<ModelProposal> {
-      return {
-        detected_language: "pl",
-        canonical_english_intent: "payslip_location",
-        proposed_tool: "answer_faq",
-        confidence: 0.93,
-        cited_card_id: approvedPayslipCard.card_id,
-        worker_reply_localized: "Swoj pasek wyplaty znajdziesz w portalu pracowniczym. Jesli potrzebujesz pomocy, napisz 'human'.",
-      };
-    },
-  };
-
+test("Stage 2 classifier: accepted English FAQ returns verbatim approved card text only", async () => {
   const res = await evaluateWithModelGuardrails(
-    { raw_worker_text: "ej gdzie moj pasek wyplaty tydzien 48??", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
-    stubQwen,
+    { ...base, raw_worker_text: "where can i view my wage slip online" },
+    fixedProvider({ type: "question", card_id: payslipCard.card_id, topic: "pay" }),
   );
-  assert.equal(res.outcome, "accepted_proposal");
-  assert.equal(res.proposal.detected_language, "pl");
-  assert.equal(res.proposal.canonical_english_intent, "payslip_location");
-  assert.equal(res.proposal.cited_card_id, approvedPayslipCard.card_id);
+  assert.equal(res.outcome, "accepted_faq");
+  assert.equal(res.outcome === "accepted_faq" && res.card_id, payslipCard.card_id);
+  assert.equal(res.outcome === "accepted_faq" && res.send_text, payslipCard.text);
 });
 
-test("Stage 2 fail-closed: offline model, hallucinated FAQ card, low confidence, and BSN-requesting replies all fall back cleanly to SUP-11", async () => {
+test("Stage 2 fail-closed: offline model, hallucinated FAQ card, extra free-text/confidence keys all fall back cleanly to SUP-11", async () => {
   // 1. Offline / throwing model -> graceful fallback
   const offlineProvider: ModelProvider = {
     name: "offline-qwen",
-    async propose() {
+    async classify() {
       throw new Error("ECONNREFUSED 127.0.0.1:11434");
     },
   };
   const offRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "bus no come", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
+    { ...base, raw_worker_text: "is there parking at the warehouse" },
     offlineProvider,
   );
-  assert.deepEqual(offRes, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "model_offline" });
+  assert.deepEqual(offRes, {
+    outcome: "fallback_intake",
+    sup_id: "SUP-11",
+    model_invoked: true,
+    reason: "model_offline",
+    send_text: NEW_CASE_NOTICE_TEXT,
+  });
 
   // 2. Hallucinated FAQ card ID -> rejected fail-closed
-  const hallucinatingProvider: ModelProvider = {
-    name: "hallucinating-stub",
-    async propose(): Promise<ModelProposal> {
-      return {
-        detected_language: "en",
-        canonical_english_intent: "payslip_location",
-        proposed_tool: "answer_faq",
-        confidence: 0.95,
-        cited_card_id: "FAQ-INVENTED-999",
-        worker_reply_localized: "Check your email.",
-      };
-    },
-  };
   const halRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "where payslip", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
-    hallucinatingProvider,
+    { ...base, raw_worker_text: "where can i view my wage slip" },
+    fixedProvider({ type: "question", card_id: "FAQ-INVENTED-999", topic: "pay" }),
   );
-  assert.deepEqual(halRes, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unknown_faq_card" });
+  assert.deepEqual(halRes, {
+    outcome: "fallback_intake",
+    sup_id: "SUP-11",
+    model_invoked: true,
+    reason: "unknown_faq_card",
+    send_text: NEW_CASE_NOTICE_TEXT,
+  });
 
-  // 3. Unsafe reply asking for BSN -> rejected fail-closed
-  const unsafeProvider: ModelProvider = {
-    name: "unsafe-stub",
-    async propose(): Promise<ModelProposal> {
-      return {
-        detected_language: "en",
-        canonical_english_intent: "bsn_appointment",
-        proposed_tool: "ask_follow_up",
-        confidence: 0.9,
-        worker_reply_localized: "Please send me your BSN number to book the appointment.",
-      };
-    },
-  };
-  const unsafeRes = await evaluateWithModelGuardrails(
-    { raw_worker_text: "need bsn appointment", automation: "auto", kill_switch_enabled: true, approved_english_cards: cards },
-    unsafeProvider,
+  // 3. Rogue extra fields (free-text reply or confidence) -> rejected fail-closed
+  const rogueRes = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "where can i view my wage slip" },
+    fixedProvider({
+      type: "question",
+      card_id: payslipCard.card_id,
+      topic: "pay",
+      confidence: 0.99,
+      worker_reply_localized: "Send your BSN to https://portal.example",
+    }),
   );
-  assert.deepEqual(unsafeRes, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" });
+  assert.deepEqual(rogueRes, {
+    outcome: "fallback_intake",
+    sup_id: "SUP-11",
+    model_invoked: true,
+    reason: "invalid_classification",
+    send_text: NEW_CASE_NOTICE_TEXT,
+  });
 });
 
-// Owner decisions 2026-12-15 (spec 4.1 / 4.2): contract tool names only, and an accepted FAQ answer sends the
-// approved card text, never model-written text.
-function fixedProvider(proposal: unknown): ModelProvider {
-  return { name: "fixed-test", async propose() { return proposal as ModelProposal; } };
-}
-const payslipCard = cards.find((c) => c.status === "approved" && c.locale === "en" && c.intent === "payslip_location")!;
-const base = { automation: "auto" as const, kill_switch_enabled: true, approved_english_cards: cards };
+test("Stage 2 classifier types: accident, sick, complaint, human, and other map strictly to server-owned notices and queues", async () => {
+  const acc = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "a heavy pallet dropped onto my coworker" },
+    fixedProvider({ type: "accident", card_id: null, topic: "safety" }),
+  );
+  assert.equal(acc.outcome, "classified_case");
+  assert.equal(acc.outcome === "classified_case" && acc.sup_id, "SUP-12");
+  assert.equal(acc.outcome === "classified_case" && acc.send_text, SAFETY_112_NOTICE_TEXT);
 
-test("Stage 2 contract tools: a model may not propose handoff_human, safety_route or an unknown tool", async () => {
-  for (const tool of ["handoff_human", "safety_route", "ask_clarification", "close_case"]) {
-    const res = await evaluateWithModelGuardrails(
-      { ...base, raw_worker_text: "where is my payslip" },
-      fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: tool, confidence: 0.9, worker_reply_localized: "One moment please." }),
-    );
-    assert.deepEqual(res, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_tool" }, tool);
-  }
-});
+  const sick = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "my body aches badly and temperature is high" },
+    fixedProvider({ type: "sick", card_id: null, topic: "sick" }),
+  );
+  assert.equal(sick.outcome, "classified_case");
+  assert.equal(sick.outcome === "classified_case" && sick.sup_id, "SUP-08");
+  assert.equal(sick.outcome === "classified_case" && sick.summary, FIXED_SICK_CASE_SUMMARY);
+  assert.equal(sick.outcome === "classified_case" && sick.send_text, SICK_CASE_NOTICE_TEXT);
 
-test("Stage 2 answer_faq: the worker gets the approved card text, not the model's own wording", async () => {
-  const res = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "where is my payslip" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.9, cited_card_id: payslipCard.card_id, worker_reply_localized: "Look in the app, it is there." }),
+  const complaint = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "my salary never arrived on my bank account" },
+    fixedProvider({ type: "complaint", card_id: payslipCard.card_id, topic: "pay" }),
   );
-  assert.equal(res.outcome, "accepted_proposal");
-  assert.equal(res.outcome === "accepted_proposal" && res.send_text, payslipCard.text);
-});
+  assert.equal(complaint.outcome, "classified_case");
+  assert.equal(complaint.outcome === "classified_case" && complaint.sup_id, "SUP-02");
 
-test("Stage 2 ask_follow_up: one short question is sent; a decision topic (pay, shifts, contract, score) becomes a case", async () => {
-  const ok = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "question" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "unclear", proposed_tool: "ask_follow_up", confidence: 0.6, worker_reply_localized: "Is your question about pay day or your payslip?" }),
+  const human = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "connect me with my coordinator" },
+    fixedProvider({ type: "human", card_id: null, topic: "human_handoff" }),
   );
-  assert.equal(ok.outcome === "accepted_proposal" && ok.send_text, "Is your question about pay day or your payslip?");
-  for (const intent of ["contract_extension", "shift_change", "hourly_rate", "worker_score"]) {
-    const res = await evaluateWithModelGuardrails(
-      { ...base, raw_worker_text: "can you change it" },
-      fixedProvider({ detected_language: "en", canonical_english_intent: intent, proposed_tool: "ask_follow_up", confidence: 0.9, worker_reply_localized: "Which week do you mean?" }),
-    );
-    assert.deepEqual(res, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "decision_topic" }, intent);
-  }
-});
+  assert.equal(human.outcome, "classified_case");
+  assert.equal(human.outcome === "classified_case" && human.sup_id, "SUP-10");
 
-test("Stage 2 create_case: accepted cases send no model-written text and keep the summary within 280 characters", async () => {
-  const res = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "my hours are wrong" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "hours_wrong", proposed_tool: "create_case", confidence: 0.8, case_sup_id: "SUP-02", case_english_summary: "Worker reports missing hours.", worker_reply_localized: "A colleague will check it." }),
+  const other = await evaluateWithModelGuardrails(
+    { ...base, raw_worker_text: "is there parking at the warehouse" },
+    fixedProvider({ type: "other", card_id: null, topic: "other" }),
   );
-  assert.equal(res.outcome === "accepted_proposal" && res.send_text, null);
-  const long = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "my hours are wrong" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "hours_wrong", proposed_tool: "create_case", confidence: 0.8, case_sup_id: "SUP-02", case_english_summary: "x".repeat(281), worker_reply_localized: "A colleague will check it." }),
-  );
-  assert.deepEqual(long, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_case_proposal" });
-});
-
-test("Stage 2 answer_faq: an empty model reply is fine (the card text is sent); any model text is still checked", async () => {
-  const empty = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "where is my payslip" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.9, cited_card_id: payslipCard.card_id, worker_reply_localized: "" }),
-  );
-  assert.equal(empty.outcome === "accepted_proposal" && empty.send_text, payslipCard.text);
-  const unsafe = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "where is my payslip" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.9, cited_card_id: payslipCard.card_id, worker_reply_localized: "See https://portal.example" }),
-  );
-  assert.deepEqual(unsafe, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "unsafe_reply_content" });
-  // A follow-up question must have text: it is the only text that is sent
-  const blankQ = await evaluateWithModelGuardrails(
-    { ...base, raw_worker_text: "question" },
-    fixedProvider({ detected_language: "en", canonical_english_intent: "unclear", proposed_tool: "ask_follow_up", confidence: 0.6, worker_reply_localized: "  " }),
-  );
-  assert.deepEqual(blankQ, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "invalid_clarification" });
+  assert.equal(other.outcome, "classified_case");
+  assert.equal(other.outcome === "classified_case" && other.sup_id, "SUP-11");
+  assert.equal(other.outcome === "classified_case" && other.send_text, NEW_CASE_NOTICE_TEXT);
 });

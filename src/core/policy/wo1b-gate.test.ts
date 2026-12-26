@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createTelegramIngress } from "../../adapter/telegram/telegram-ingress.ts";
 import type { DurableReceipt } from "../../adapter/meta/receipt.ts";
-import { evaluateWithModelGuardrails, type ModelProposal, type ModelProvider } from "../ai/model-provider.ts";
+import { evaluateWithModelGuardrails, type ModelClassification, type ModelProvider } from "../ai/model-provider.ts";
 import { ATTACHMENT_CASE_SUMMARY, ATTACHMENT_NOTICE_TEXT } from "./policy-engine.ts";
 import { routeInbound } from "../routing/route.ts";
 import { cards as fixtureCards } from "../routing/routing-fixtures.ts";
@@ -38,15 +38,12 @@ test("WO-1b Telegram attachment: photo/document/voice/video create SUP-11 human 
   let modelCalls = 0;
   const spyModel: ModelProvider = {
     name: "wo1b-spy",
-    async propose(): Promise<ModelProposal> {
+    async classify(): Promise<ModelClassification> {
       modelCalls += 1;
       return {
-        detected_language: "en",
-        canonical_english_intent: "payslip_location",
-        proposed_tool: "answer_faq",
-        confidence: 0.99,
-        cited_card_id: "FAQ-PAYSLIP-LOCATION",
-        worker_reply_localized: "Should never be called",
+        type: "question",
+        card_id: "FAQ-PAYSLIP-LOCATION",
+        topic: "pay",
       };
     },
   };
