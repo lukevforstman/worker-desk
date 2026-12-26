@@ -1,0 +1,285 @@
+// Spec Kit 001-worker-intake-conversation — Approved Synthetic Intake Question Cards (T-1).
+// Locked by Luke decisions ID-1..ID-8 (2026-12-26):
+//   - ID-1: Turn 1 is ONE combined acknowledgment (Ack + Q1 + "Write 'human' anytime to skip").
+//   - ID-2: Sick (SUP-08) asks 0 intake questions (strict GDPR Art. 9 safety).
+//   - ID-3: Inactivity timeout is 15 minutes, silent (no timeout nag message).
+//   - ID-4: Unknown (SUP-11) asks 1 short routing question (INTAKE-GENERAL-V1).
+//   - ID-5: Non-English asks 0 intake questions (D3 English-only automated replies).
+//   - ID-7: Code-owned approved synthetic cards for v1; every card passes shared GDPR rules.
+//   - ID-8: Feature flag INTAKE_CONVERSATION_ENABLED defaults strictly false (OFF).
+import { createRequire } from "node:module";
+import {
+  FORBIDDEN_INVENTED_POLICY_PATTERN,
+  FORBIDDEN_PII_REQUEST_PATTERN,
+} from "../policy/policy-engine.ts";
+
+const require = createRequire(import.meta.url);
+const sharedGdpr = require("../../../desk/faq-gdpr-rules.cjs") as {
+  findFaqGdprViolation: (card: {
+    card_id: string;
+    intent: string;
+    locale: string;
+    text: string;
+    aliases?: string[];
+    policy_owner?: string;
+    approved_by?: string;
+    source_ref?: string;
+  }) => { field: string; kind: string; reason: string } | null;
+};
+
+export type IntakeTopic = "pay" | "housing" | "transport" | "general";
+
+export const INTAKE_HARD_MAX_QUESTIONS = 3;
+export const INTAKE_PROMPT_MAX_CHARS = 280;
+export const INTAKE_TIMEOUT_MS = 15 * 60_000;
+export const INTAKE_DOUBLE_TEXT_WINDOW_MS = 15_000;
+
+export const INTAKE_SKIP_HANDOFF_TEXT =
+  "No problem — I've stopped the questions and passed your case straight to a colleague. They will reply to you here.";
+
+export interface IntakeQuestionDef {
+  readonly step: number;
+  readonly key: string;
+  readonly labelEn: string;
+  readonly labelNl: string;
+  readonly prompt: string;
+}
+
+export interface IntakeCardDef {
+  readonly card_id: string;
+  readonly sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-11";
+  readonly topic: IntakeTopic;
+  readonly locale: "en";
+  readonly synthetic: true;
+  readonly policy_owner: string;
+  readonly approved_by: string;
+  readonly source_ref: string;
+  readonly questions: readonly IntakeQuestionDef[];
+  readonly handoff_text: string;
+}
+
+export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
+  {
+    card_id: "INTAKE-PAY-V1",
+    sup_id: "SUP-02",
+    topic: "pay",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot intake card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "pay_period",
+        labelEn: "Pay period",
+        labelNl: "Betaalperiode",
+        prompt:
+          "I'm sorry to hear there's an issue with your pay — I've opened a case for our payroll team. To help them check faster, which week number or pay period is this about? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "issue_type",
+        labelEn: "What looks wrong",
+        labelNl: "Wat er niet klopt",
+        prompt:
+          "Thank you. Briefly, what looks wrong (for example: missing hours, holiday pay, or payment not received)? Please do not share personal numbers, bank details, or documents here.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've added these details to your payroll case. A payroll colleague will review it and reply to you here.",
+  },
+  {
+    card_id: "INTAKE-HOUSING-V1",
+    sup_id: "SUP-05",
+    topic: "housing",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot intake card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "housing_issue",
+        labelEn: "Housing issue",
+        labelNl: "Woonprobleem",
+        prompt:
+          "I'm sorry you're having trouble at your housing — I've logged this for our operations team. What kind of issue is it (keys/access, heating/water, or a repair)? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "urgency_tonight",
+        labelEn: "Urgent tonight",
+        labelNl: "Spoed vanavond",
+        prompt:
+          "Got it. Does this need attention tonight (for example no access or no heating), or can maintenance plan a visit? Please avoid sharing full street details.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've added these details to your housing case. A coordinator will follow up with you here.",
+  },
+  {
+    card_id: "INTAKE-TRANSPORT-V1",
+    sup_id: "SUP-04",
+    topic: "transport",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot intake card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "shift_time",
+        labelEn: "Pickup or shift time",
+        labelNl: "Ophaal- of diensttijd",
+        prompt:
+          "Sorry to hear about the transport issue — I've alerted our operations team. What time was your pickup or shift supposed to start? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "current_status",
+        labelEn: "Current status",
+        labelNl: "Huidige situatie",
+        prompt:
+          "Thanks. Are you still waiting at the pickup spot right now, or do you need a new pickup arranged?",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've added this to your transport case so operations can follow up with you here.",
+  },
+  {
+    card_id: "INTAKE-GENERAL-V1",
+    sup_id: "SUP-11",
+    topic: "general",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot intake card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "topic_clarification",
+        labelEn: "Topic note",
+        labelNl: "Onderwerp",
+        prompt:
+          "Thank you for reaching out — I've passed your message to our team so a colleague can help. In one short sentence, is this about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've added that note to your case. A colleague will reply to you here.",
+  },
+];
+
+const CARD_BY_SUP_ID = new Map<string, IntakeCardDef>(
+  APPROVED_INTAKE_CARDS.map((card) => [card.sup_id, card]),
+);
+
+const CARD_BY_ID = new Map<string, IntakeCardDef>(
+  APPROVED_INTAKE_CARDS.map((card) => [card.card_id, card]),
+);
+
+/**
+ * Strictly defaults to false (OFF) per Luke decision ID-8.
+ * Only explicit "true", "1", or "yes" (case-insensitive) enables intake conversations.
+ */
+export function parseIntakeConversationEnabled(raw: string | undefined): boolean {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  return normalized === "true" || normalized === "1" || normalized === "yes";
+}
+
+/**
+ * Maps a case SUP ID to its approved intake card, or null if zero intake questions apply
+ * (SUP-08 sick, SUP-12 accident, SUP-10 human handoff, SUP-01, etc.).
+ */
+export function getIntakeCardForSupId(supId: string): IntakeCardDef | null {
+  return CARD_BY_SUP_ID.get(supId) ?? null;
+}
+
+export function getIntakeCardById(cardId: string): IntakeCardDef | null {
+  return CARD_BY_ID.get(cardId) ?? null;
+}
+
+export function getIntakeQuestionLabels(
+  cardId: string,
+  questionKey: string,
+): { labelEn: string; labelNl: string } {
+  const card = getIntakeCardById(cardId);
+  const found = card?.questions.find((q) => q.key === questionKey);
+  if (found) {
+    return { labelEn: found.labelEn, labelNl: found.labelNl };
+  }
+  return { labelEn: questionKey, labelNl: questionKey };
+}
+
+export interface IntakeCardValidationIssue {
+  card_id: string;
+  field: string;
+  reason: string;
+}
+
+export function validateAllApprovedIntakeCards(): IntakeCardValidationIssue[] {
+  const issues: IntakeCardValidationIssue[] = [];
+  for (const card of APPROVED_INTAKE_CARDS) {
+    if (!card.synthetic) {
+      issues.push({ card_id: card.card_id, field: "synthetic", reason: "must be synthetic: true in v1" });
+    }
+    if (card.locale !== "en") {
+      issues.push({ card_id: card.card_id, field: "locale", reason: "must be en per D3/ID-5" });
+    }
+    if (card.questions.length < 1 || card.questions.length > INTAKE_HARD_MAX_QUESTIONS) {
+      issues.push({
+        card_id: card.card_id,
+        field: "questions",
+        reason: `question count must be between 1 and ${INTAKE_HARD_MAX_QUESTIONS}`,
+      });
+    }
+    const textEntries: Array<{ field: string; text: string }> = [
+      ...card.questions.map((q) => ({ field: `questions[${q.step}]`, text: q.prompt })),
+      { field: "handoff_text", text: card.handoff_text },
+      { field: "skip_handoff_text", text: INTAKE_SKIP_HANDOFF_TEXT },
+    ];
+    for (const entry of textEntries) {
+      if (Array.from(entry.text).length > INTAKE_PROMPT_MAX_CHARS) {
+        issues.push({
+          card_id: card.card_id,
+          field: entry.field,
+          reason: `exceeds ${INTAKE_PROMPT_MAX_CHARS} characters`,
+        });
+      }
+      if (FORBIDDEN_PII_REQUEST_PATTERN.test(entry.text)) {
+        issues.push({
+          card_id: card.card_id,
+          field: entry.field,
+          reason: "matches forbidden PII request pattern",
+        });
+      }
+      if (FORBIDDEN_INVENTED_POLICY_PATTERN.test(entry.text)) {
+        issues.push({
+          card_id: card.card_id,
+          field: entry.field,
+          reason: "matches forbidden invented policy/SLA/number pattern",
+        });
+      }
+      const gdpr = sharedGdpr.findFaqGdprViolation({
+        card_id: card.card_id,
+        intent: `intake_${card.topic}`,
+        locale: card.locale,
+        text: entry.text,
+        policy_owner: card.policy_owner,
+        approved_by: card.approved_by,
+        source_ref: card.source_ref,
+      });
+      if (gdpr) {
+        issues.push({
+          card_id: card.card_id,
+          field: `${entry.field}.${gdpr.field}`,
+          reason: `${gdpr.kind}: ${gdpr.reason}`,
+        });
+      }
+    }
+  }
+  return issues;
+}

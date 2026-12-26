@@ -22,6 +22,10 @@ import {
   type OutcomeCode,
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
+import {
+  getBulkCaseIntakeBadges,
+  getCaseIntakeSummary,
+} from "../core/intake/intake-store.ts";
 import { sanitizeTranscriptForStorage } from "../core/policy/policy-engine.ts";
 import {
   migrateTriageTaskDeskV1,
@@ -1097,12 +1101,13 @@ export async function loadScopedDeskState(
         FROM persistence_effects e
         JOIN persistence_events ev ON ev.event_id = e.event_id
         WHERE e.kind = 'reply'
-          AND e.envelope->>'kind' = 'faq'
+          AND e.envelope->>'kind' IN ('faq', 'follow_up')
           AND e.envelope->>'state' = 'pending'
           AND ev.conversation_id = ANY(${convIds}::text[])
       `.execute(db)
     : { rows: [] };
   const pendingAutoSet = new Set(pendingEffects.rows.map((r) => r.conversation_id));
+  const intakeBadges = await getBulkCaseIntakeBadges(db, visibleCaseIds);
 
   const unknownRes = visibleCaseIds.length
     ? await sql<DeskStaffReplyRow>`
@@ -1225,6 +1230,7 @@ export async function loadScopedDeskState(
       notes_text: (notesByCase.get(c.case_id) ?? []).join(" "),
       open_tasks_count: caseTasks.length,
       next_task_due_at: caseTasks[0]?.due_at ?? null,
+      intake_badge: intakeBadges.get(c.case_id) ?? null,
     };
   });
 
@@ -1367,8 +1373,18 @@ export async function loadScopedCaseDetail(
     rows: staffRepliesRaw.rows.filter((r) => !unauthorizedCaseIds.has(r.case_id)),
   };
 
-  const [notes, audits, metaRow, profRow, caseEventRows, taskRows, templates, staffDirectory, activeViewers] =
-    await Promise.all([
+  const [
+    notes,
+    audits,
+    metaRow,
+    profRow,
+    caseEventRows,
+    taskRows,
+    templates,
+    staffDirectory,
+    activeViewers,
+    intakeSummary,
+  ] = await Promise.all([
       sql<DeskNoteRow>`
         SELECT note_id, case_id, conversation_id, environment, actor, body, created_at
         FROM desk_internal_notes
@@ -1409,6 +1425,7 @@ export async function loadScopedCaseDetail(
         display_name: staff.displayName,
         now,
       }),
+      getCaseIntakeSummary(db, kase.case_id),
     ]);
 
   const env = kase.envelope as unknown as CaseEnvelopeRecord;
@@ -1564,6 +1581,7 @@ export async function loadScopedCaseDetail(
     controlled_tags: CONTROLLED_TAGS,
     templates,
     active_viewers: activeViewers,
+    intake_summary: intakeSummary,
     timeline,
     audits,
   };

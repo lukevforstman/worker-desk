@@ -1,16 +1,16 @@
 # STATE
 
-_Updated 2026-12-26 (WO-7 Dispatch timer 30s, authorized by Luke)._
+_Updated 2026-12-26 (Spec Kit 001 Worker Intake Conversation, Luke approved ID-1..ID-8)._
 
 **Truth model:** GitHub is the source of truth for the build. Notion is client presentation only (never build from Notion). Written state in Git survives LLM swaps; mark unverified facts `UNVERIFIED`.
 
 ## Verified revisions
 
-- **Stable `main` base:** `a8b1f4265df348149776680b9260d27dc57f4eca` (`a8b1f42`, PR #57 WO-6 classifier wired OFF merged on top of PR #56 `0154e3c` WO-5, PR #55 `02e8a67` WO-4, PR #54 `7122d6a` WO-3, PR #53 `11addf8` WO-2, PR #52 `8efeeb3` WO-1b, PR #51 `6761545` WO-1a, and PR #50 `5d52965` ENG-00).
-- **Active Draft PR (`wo-7/dispatch-timer`):** 30-second periodic outbound dispatch & Telegram disclosure retry timer (`DISPATCH_INTERVAL_MS=30000`, overlap-safe, clean shutdown on `SIGTERM`/`SIGINT`), `SUP-12` safety reply priority-first ordering, bounded exponential retry backoff (3 attempts max -> dead-letter `failed`, zero infinite loop), kill-switch hold for automatic replies while human staff replies still send, and read-only dispatch queue depth / oldest lag / dead-letter / last-error telemetry on `/api/admin/health` & `/admin`. **Classifier remains strictly OFF by default (`CLASSIFIER_MODE=off`).** Pending independent ENG-04 review and Luke merge decision.
-- **Live staging server:** older `b044f183c06037f6c6a30c434266cffa66c0719a` (`b044f18`). **Do not deploy** without explicit Luke approval.
-- **Applied migrations on live VPS:** `0001` through `0008` (immutable; `0009` merged on `main`, pending deploy approval; WO-7 adds zero migrations).
-- **Frozen contracts:** `contracts/` v1.0 (`inbound-event`, `conversation`, `case`, `reply`, `faq-card`, `action`, `states.md`) — unchanged.
+- **Stable `main` base:** `d59e13cce7bd69579a802218ada49efbe4e295f4` (`d59e13c`, PR #58 WO-7 dispatch timer 30s merged on top of WO-1a..WO-6 and ENG-00).
+- **Live staging server (`srv2175850`):** Deployed to `d59e13c` (2026-12-26, Luke approved; `CLASSIFIER_MODE=off`, `TELEGRAM_ENABLED=true`, migrations `0001`–`0009` applied, `b044f18` rollback backups verified). **Do not deploy** `feature/001-worker-intake-conversation` without explicit Luke approval.
+- **Active Draft PR (`feature/001-worker-intake-conversation`):** Spec Kit `001-worker-intake-conversation` (`T-0`..`T-4`), implementing approved decisions `ID-1`..`ID-8` behind `INTAKE_CONVERSATION_ENABLED=false` (default OFF) with `CLASSIFIER_MODE=off`. Includes locked specs under `specs/001-worker-intake-conversation/`, `contracts/states.md` `ID-6` clarification (zero `contracts/*.schema.json` edits), code-owned GDPR-checked synthetic intake cards (`INTAKE-PAY-V1`, `INTAKE-HOUSING-V1`, `INTAKE-TRANSPORT-V1`, `INTAKE-GENERAL-V1`), reversible migration `0010_case_intake_sessions`, atomic `I4` takeover suppression for `faq` + `follow_up`, silent 15m timeout sweep via the 30s dispatch timer, Staff Desk `"Intake summary"` / `"Intake-overzicht"` card (EN/NL, `I7` RBAC), and read-only Admin Health intake counts (EN/NL, zero PII). Pending independent ENG-04 review and Luke merge decision.
+- **Applied migrations on live VPS:** `0001` through `0009` (immutable; `0010` additive & reversible in this Draft PR, not deployed).
+- **Frozen contracts:** `contracts/*.schema.json` v1.0 — **unchanged**; `contracts/states.md` carries Luke-approved `ID-6` clarification for rules-originated `follow_up` and `I4` suppression (`faq` + `follow_up`).
 - **Repository visibility:** Public on GitHub (synthetic data only; zero secrets/tokens/private docs).
 
 ## Closed PRs (do not reopen, merge, or continue)
@@ -39,7 +39,8 @@ One small PR per slice, failing test first, independent ENG-04 review `PASS` on 
 6. **WO-4 (`02e8a67`, PR #55):** MERGED — migration `0009` (`FAQ-WELCOME` + v2 cards removing unsupported promises + staggered future `review_by < 2027-03-08`), 30-day expiry warnings in admin health & moderator Desk, eval synced to live DB cards, D2 `SUP-08`/`SUP-10` doc fix.
 7. **WO-5 (`0154e3c`, PR #56):** MERGED — strict JSON classifier (`{ type, card_id, topic }`), closed DB card list, zero free text, zero confidence trust, local Ollama `qwen3:8b` 3-run eval PASS (`174/174`, `0` false FAQ, `p95 232 ms`).
 8. **WO-6 (`a8b1f42`, PR #57):** MERGED — gated classifier wired OFF by default (`CLASSIFIER_MODE=off`, supports `off | shadow | on`), loopback-only Ollama, kill-switch & takeover override, read-only admin health classifier card.
-9. **WO-7 (`wo-7/dispatch-timer`):** IN REVIEW (Draft PR) — 30s periodic outbound dispatch + disclosure retry timer, safety-first priority, bounded exponential retry backoff to dead-letter, clean shutdown, and read-only admin health dispatch metrics (classifier remains OFF by default).
+9. **WO-7 (`d59e13c`, PR #58):** MERGED & DEPLOYED ON STAGING — 30s periodic outbound dispatch + disclosure retry timer, safety-first priority, bounded exponential retry backoff to dead-letter, clean shutdown, and read-only admin health dispatch metrics (classifier remains OFF by default).
+10. **Spec Kit 001 (`feature/001-worker-intake-conversation`):** IN REVIEW (Draft PR) — Worker Intake Conversation (`T-0`..`T-4`), Luke-approved `ID-1`..`ID-8`, shipped default OFF (`INTAKE_CONVERSATION_ENABLED=false`), `CLASSIFIER_MODE=off`.
 
 ## Open notes / ADR alignment
 

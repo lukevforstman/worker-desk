@@ -5,6 +5,7 @@
 // - Clean shutdown via stop(): clears interval and awaits any in-flight tick (zero leaked handles).
 // - Bounded retry backoff & dead-letter visibility via DispatchTimerTelemetry (zero worker text/secrets).
 import type { Kysely } from "kysely";
+import { expireTimedOutIntakeSessions } from "../core/intake/intake-store.ts";
 import type { PersistenceDatabase } from "../core/persistence/database.ts";
 import {
   computeRetryBackoffMs,
@@ -208,6 +209,8 @@ export function createDispatchTimer(options: DispatchTimerOptions): DispatchTime
       disclosuresDelivered: 0,
     };
     if (db) {
+      // Spec Kit 001 (ID-3): silent 15-minute intake inactivity timeout sweep (zero timeout nag messages).
+      await expireTimedOutIntakeSessions(db, now());
       for (const target of channels) {
         const rep = await dispatchPendingReplies(db, target.sender, {
           now,

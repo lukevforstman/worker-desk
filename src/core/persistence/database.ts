@@ -231,6 +231,31 @@ export interface PersistenceDatabase {
     effect_id: string;
     received_at: Date | string;
   };
+  case_intake_sessions: {
+    session_id: string;
+    case_id: string;
+    conversation_id: string;
+    environment: Environment;
+    topic: "pay" | "housing" | "transport" | "general";
+    card_id: string;
+    status: "active" | "completed" | "timed_out" | "stopped_by_takeover" | "stopped_by_worker" | "preempted_by_policy";
+    current_step: number;
+    max_steps: number;
+    last_prompt_event_id: string | null;
+    expires_at: Date | string;
+    created_at: Date | string;
+    updated_at: Date | string;
+  };
+  case_intake_answers: {
+    answer_id: string;
+    session_id: string;
+    step: number;
+    question_key: string;
+    answer_redacted: string;
+    redacted: boolean;
+    source_event_id: string;
+    created_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -314,5 +339,16 @@ export async function migrateFaqCardsV2(
   direction: "up" | "down",
 ): Promise<void> {
   const file = direction === "up" ? "0009_faq_cards_v2.up.sql" : "0009_faq_cards_v2.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateCaseIntakeSessions(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0010_case_intake_sessions.up.sql"
+      : "0010_case_intake_sessions.down.sql";
   await runMigrationFile(db, file);
 }

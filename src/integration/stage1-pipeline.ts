@@ -50,6 +50,17 @@ import {
   type Stage1CaseIntakeInput,
 } from "../core/cases/lifecycle.ts";
 import {
+  evaluateActiveIntakeTurn,
+  evaluateTurn1Intake,
+} from "../core/intake/intake-machine.ts";
+import {
+  getActiveIntakeSessionForConversation,
+  mergeDoubleTextAnswerInTx,
+  recordIntakeAnswerAndAdvanceInTx,
+  startIntakeSessionInTx,
+  stopIntakeSessionByIdInTx,
+} from "../core/intake/intake-store.ts";
+import {
   selectCaseWorkerNotice,
   SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT,
   SYNTHETIC_PAYROLL_ACK_TEXT,
@@ -85,6 +96,8 @@ export interface Stage1InboundSinkDeps {
   resolveContext: (event: InboundEvent) => RoutingContext | Promise<RoutingContext | undefined> | undefined;
   /** Optional Stage 2 classifier configuration (WO-6). Strictly OFF unless mode is "shadow" or "on" with a provider. */
   classifier?: Stage1ClassifierOption;
+  /** Optional Spec Kit 001 worker intake conversation flag (default false = OFF per ID-8). */
+  intakeEnabled?: boolean;
   /** Optional approved first-contact disclosure text (FR-01). When set, prepended once atomically on first reply. */
   firstContactDisclosureText?: string;
   now?: () => Date;
@@ -453,6 +466,216 @@ export function createStage1InboundSink(
       : undefined;
 
     const currentNow = now();
+    const intakeEnabled = deps.intakeEnabled === true;
+
+    // Spec Kit 001 (default OFF per ID-8): check for an active worker intake session on this conversation.
+    // Fixed pre-routing policy (safety, handoff, attachment, PII, sick, non-EN) ALWAYS preempts intake.
+    let priorSessionClose: {
+      sessionId: string;
+      status: "timed_out" | "stopped_by_takeover" | "preempted_by_policy";
+      reason?: string;
+      caseSupId: string;
+    } | null = null;
+
+    if (intakeEnabled) {
+      const activeIntake = await getActiveIntakeSessionForConversation(deps.db, event.conversation_id);
+      if (activeIntake) {
+        if (existingConv?.automation_state === "human" || activeIntake.caseState === "resolved") {
+          priorSessionClose = {
+            sessionId: activeIntake.session.session_id,
+            status: "stopped_by_takeover",
+            caseSupId: activeIntake.caseSupId,
+          };
+        } else {
+          const turnDecision = evaluateActiveIntakeTurn({
+            session: activeIntake.session,
+            rawText: transcript?.body ?? "",
+            attachmentPresent: event.attachment_present === true,
+            messageType: typeof event.message_type === "string" ? event.message_type : undefined,
+            localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+            contextLocale: externalContext?.locale ?? null,
+            lastPromptStillPending: activeIntake.lastPromptStillPending,
+            now: currentNow,
+          });
+
+          if (turnDecision.action === "expired") {
+            priorSessionClose = {
+              sessionId: activeIntake.session.session_id,
+              status: "timed_out",
+              caseSupId: activeIntake.caseSupId,
+            };
+          } else if (turnDecision.action === "preempt") {
+            priorSessionClose = {
+              sessionId: activeIntake.session.session_id,
+              status: "preempted_by_policy",
+              reason: turnDecision.reason,
+              caseSupId: activeIntake.caseSupId,
+            };
+          } else {
+            // Active intake continuation: converge onto the existing open case atomically.
+            const createdAt = currentNow.toISOString();
+            const actionId = nextId();
+            const supId = activeIntake.caseSupId;
+            const queue = activeIntake.caseQueue as CaseQueue;
+            const severity = activeIntake.caseSeverity as CaseSeverity;
+            const visibility = queue === "payroll" || queue === "restricted_welfare" ? "restricted" : "queue";
+            const canQueueFollowUp =
+              globalAutomationEnabled &&
+              turnDecision.action !== "merge_double_text";
+            const replyText = turnDecision.action === "merge_double_text" ? undefined : turnDecision.replyText;
+
+            const followUpReply: AcknowledgmentReplyRecord | undefined =
+              canQueueFollowUp && replyText
+                ? {
+                    reply_id: nextId(),
+                    conversation_id: event.conversation_id,
+                    source_event_id: event.event_id,
+                    action_id: actionId,
+                    idempotency_key: `${event.dedupe_key}:follow_up`,
+                    kind: "follow_up",
+                    faq: null,
+                    actor: "system",
+                    state: "pending",
+                    provider_message_id: null,
+                    history: [{ state: "pending", source: "core", at: createdAt }],
+                    created_at: createdAt,
+                  }
+                : undefined;
+
+            const intakeCaseInput: Stage1CaseIntakeInput = {
+              event: toNormalizedEvent(event),
+              decision: {
+                schema_version: "1.0",
+                action_id: actionId,
+                event_id: event.event_id,
+                conversation_id: event.conversation_id,
+                source: "rules",
+                kind: "create_case",
+                ...(replyText ? { text: replyText } : {}),
+                case: {
+                  sup_id: supId,
+                  queue,
+                  severity,
+                  summary: `Intake continuation (${activeIntake.session.topic})`,
+                },
+                validation: { result: "accepted", reasons: [] },
+                created_at: createdAt,
+              },
+              caseRecord: {
+                schema_version: "1.0",
+                case_id: nextId(),
+                conversation_id: event.conversation_id,
+                source_event_ids: [event.event_id],
+                sup_id: supId,
+                queue,
+                severity,
+                visibility,
+                state: "open",
+                assignee: null,
+                version: 0,
+                next_update_due: null,
+                outcome: null,
+                reopen_count: 0,
+                history: [{ from: "none", to: "open", actor: "system", at: createdAt }],
+                created_at: createdAt,
+              },
+              acknowledgment: followUpReply,
+              convergeCaseId: activeIntake.session.case_id,
+            };
+
+            const multi = await persistStage1CaseIntake(
+              deps.db,
+              intakeCaseInput,
+              deps.caseCheckpoint,
+              async (trx, committed) => {
+                const lockedConv = await trx
+                  .selectFrom("persistence_conversations")
+                  .select(["automation_state"])
+                  .where("conversation_id", "=", event.conversation_id)
+                  .executeTakeFirst();
+                if (lockedConv?.automation_state === "human") {
+                  await stopIntakeSessionByIdInTx(trx, {
+                    sessionId: activeIntake.session.session_id,
+                    status: "stopped_by_takeover",
+                    at: createdAt,
+                  });
+                } else if (turnDecision.action === "stop_by_worker") {
+                  await stopIntakeSessionByIdInTx(trx, {
+                    sessionId: activeIntake.session.session_id,
+                    status: "stopped_by_worker",
+                    at: createdAt,
+                  });
+                } else if (turnDecision.action === "merge_double_text") {
+                  await mergeDoubleTextAnswerInTx(trx, {
+                    sessionId: activeIntake.session.session_id,
+                    step: turnDecision.answeredStep,
+                    questionKey: turnDecision.questionKey,
+                    rawAnswerText: transcript?.body ?? "",
+                    sourceEventId: event.event_id,
+                    at: createdAt,
+                  });
+                } else if (turnDecision.action === "ask_next") {
+                  await recordIntakeAnswerAndAdvanceInTx(trx, {
+                    sessionId: activeIntake.session.session_id,
+                    answeredStep: turnDecision.answeredStep,
+                    questionKey: turnDecision.questionKey,
+                    rawAnswerText: transcript?.body ?? "",
+                    sourceEventId: event.event_id,
+                    nextStatus: "active",
+                    nextStep: turnDecision.nextStep,
+                    nextExpiresAt: turnDecision.nextExpiresAt.toISOString(),
+                    lastPromptEventId: event.event_id,
+                    at: createdAt,
+                  });
+                } else if (turnDecision.action === "complete") {
+                  await recordIntakeAnswerAndAdvanceInTx(trx, {
+                    sessionId: activeIntake.session.session_id,
+                    answeredStep: turnDecision.answeredStep,
+                    questionKey: turnDecision.questionKey,
+                    rawAnswerText: transcript?.body ?? "",
+                    sourceEventId: event.event_id,
+                    nextStatus: "completed",
+                    lastPromptEventId: event.event_id,
+                    at: createdAt,
+                  });
+                }
+
+                if (deps.onBeforeCommit) {
+                  const txReceipt: DurableReceipt = {
+                    status: committed.status,
+                    dedupe_key: event.dedupe_key,
+                    environment: event.environment,
+                    inbox_id: event.inbox_id,
+                    worker_ref: event.worker_ref,
+                    conversation_id: event.conversation_id,
+                    event_id: committed.event_id,
+                    action_id: committed.action_id,
+                    effect: committed.effect,
+                  };
+                  await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+                }
+              },
+              { firstContactDisclosureText: deps.firstContactDisclosureText },
+            );
+
+            const receipt: DurableReceipt = {
+              status: multi.status,
+              dedupe_key: event.dedupe_key,
+              environment: event.environment,
+              inbox_id: event.inbox_id,
+              worker_ref: event.worker_ref,
+              conversation_id: event.conversation_id,
+              event_id: multi.event_id,
+              action_id: multi.action_id,
+              effect: multi.effect,
+            };
+            deps.onReceipt?.(receipt, multi);
+            return receipt;
+          }
+        }
+      }
+    }
+
     const activeCards = deps.loadCards ? await deps.loadCards(event.environment) : deps.cards;
     const routed = routeInbound({
       event: toNormalizedEvent(event),
@@ -719,64 +942,123 @@ export function createStage1InboundSink(
       const shouldQueueNotice =
         freshGlobalAutomationEnabled &&
         (freshConversationAutomationState !== "human" || caseEnv.sup_id === "SUP-12");
-      const selectedNotice = shouldQueueNotice
-        ? selectCaseWorkerNotice({
-            supId: caseEnv.sup_id,
-            attachmentPresent: event.attachment_present === true,
-            localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
-            contextLocale: externalContext?.locale ?? null,
-            rawText: transcript?.body ?? "",
-          })
+
+      // Spec Kit 001 (default OFF per ID-8): on eligible Turn 1 cases, use ONE combined Ack+Q1 message (ID-1).
+      const turn1IntakePlan =
+        intakeEnabled && priorSessionClose?.status !== "preempted_by_policy"
+          ? evaluateTurn1Intake({
+              intakeEnabled: true,
+              globalAutomationEnabled: freshGlobalAutomationEnabled,
+              conversationAutomationState: freshConversationAutomationState === "human" ? "human" : "auto",
+              supId: caseEnv.sup_id,
+              attachmentPresent: event.attachment_present === true,
+              localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+              contextLocale: externalContext?.locale ?? null,
+              rawText: transcript?.body ?? "",
+              now: currentNow,
+            })
+          : null;
+
+      const baseSelectedNotice = shouldQueueNotice
+        ? turn1IntakePlan
+          ? { kind: "acknowledgment" as const, text: turn1IntakePlan.replyText }
+          : selectCaseWorkerNotice({
+              supId: caseEnv.sup_id,
+              attachmentPresent: event.attachment_present === true,
+              localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+              contextLocale: externalContext?.locale ?? null,
+              rawText: transcript?.body ?? "",
+            })
         : undefined;
+
+      // If a mid-intake preemption (e.g., attachment or non-English) converges onto the same SUP-11 open case,
+      // deliver the policy notice as follow_up so the worker still gets an immediate clear notice.
+      const deliverConvergedPreemptNotice =
+        priorSessionClose?.status === "preempted_by_policy" &&
+        (priorSessionClose.reason === "attachment" || priorSessionClose.reason === "non_english") &&
+        priorSessionClose.caseSupId === caseEnv.sup_id &&
+        baseSelectedNotice?.kind === "acknowledgment";
+
+      const effectiveReplyKind: AcknowledgmentReplyRecord["kind"] | undefined = baseSelectedNotice
+        ? deliverConvergedPreemptNotice
+          ? "follow_up"
+          : baseSelectedNotice.kind
+        : undefined;
+
       // Contract-pure: reply envelope conforms strictly to frozen reply.schema.json (no text property);
       // outbound text lives on decision.text (allowed by frozen action.schema.json) for outbound-dispatch.
-      const acknowledgment: AcknowledgmentReplyRecord | undefined = selectedNotice
-        ? {
-            reply_id: nextId(),
-            conversation_id: event.conversation_id,
-            source_event_id: event.event_id,
-            action_id: decision.action_id,
-            idempotency_key: `${event.dedupe_key}:${selectedNotice.kind}`,
-            kind: selectedNotice.kind,
-            faq: null,
-            actor: "system",
-            state: "pending",
-            provider_message_id: null,
-            history: [{ state: "pending", source: "core", at: createdAt }],
-            created_at: createdAt,
-          }
-        : undefined;
+      const acknowledgment: AcknowledgmentReplyRecord | undefined =
+        baseSelectedNotice && effectiveReplyKind
+          ? {
+              reply_id: nextId(),
+              conversation_id: event.conversation_id,
+              source_event_id: event.event_id,
+              action_id: decision.action_id,
+              idempotency_key: `${event.dedupe_key}:${effectiveReplyKind}`,
+              kind: effectiveReplyKind,
+              faq: null,
+              actor: "system",
+              state: "pending",
+              provider_message_id: null,
+              history: [{ state: "pending", source: "core", at: createdAt }],
+              created_at: createdAt,
+            }
+          : undefined;
 
       const intakeInput: Stage1CaseIntakeInput = {
         event: activeRoutedInput.event,
         decision: {
           ...decision,
           kind: decisionKind,
-          ...(selectedNotice ? { text: selectedNotice.text } : {}),
+          ...(baseSelectedNotice ? { text: baseSelectedNotice.text } : {}),
           case: caseDetails,
         },
         caseRecord: caseEnv,
         acknowledgment,
       };
 
+      const needsBeforeCommit = Boolean(deps.onBeforeCommit || priorSessionClose || turn1IntakePlan);
       const multi = await persistStage1CaseIntake(
         deps.db,
         intakeInput,
         deps.caseCheckpoint,
-        deps.onBeforeCommit
+        needsBeforeCommit
           ? async (trx, committed) => {
-              const txReceipt: DurableReceipt = {
-                status: committed.status,
-                dedupe_key: event.dedupe_key,
-                environment: event.environment,
-                inbox_id: event.inbox_id,
-                worker_ref: event.worker_ref,
-                conversation_id: event.conversation_id,
-                event_id: committed.event_id,
-                action_id: committed.action_id,
-                effect: committed.effect,
-              };
-              await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
+              if (priorSessionClose) {
+                await stopIntakeSessionByIdInTx(trx, {
+                  sessionId: priorSessionClose.sessionId,
+                  status: priorSessionClose.status,
+                  at: createdAt,
+                });
+              }
+              // Start intake session ONLY for brand-new cases (never re-start on converged open cases -> zero loops).
+              if (turn1IntakePlan && !committed.converged) {
+                await startIntakeSessionInTx(trx, {
+                  caseId: committed.effect.id,
+                  conversationId: event.conversation_id,
+                  environment: event.environment,
+                  topic: turn1IntakePlan.card.topic,
+                  cardId: turn1IntakePlan.card.card_id,
+                  maxSteps: turn1IntakePlan.maxSteps,
+                  lastPromptEventId: event.event_id,
+                  expiresAt: turn1IntakePlan.expiresAt.toISOString(),
+                  at: createdAt,
+                });
+              }
+              if (deps.onBeforeCommit) {
+                const txReceipt: DurableReceipt = {
+                  status: committed.status,
+                  dedupe_key: event.dedupe_key,
+                  environment: event.environment,
+                  inbox_id: event.inbox_id,
+                  worker_ref: event.worker_ref,
+                  conversation_id: event.conversation_id,
+                  event_id: committed.event_id,
+                  action_id: committed.action_id,
+                  effect: committed.effect,
+                };
+                await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+              }
             }
           : undefined,
         { firstContactDisclosureText: deps.firstContactDisclosureText },
@@ -799,22 +1081,32 @@ export function createStage1InboundSink(
     const persisted = await persistStage1FaqAtomic(deps.db, routed.input, {
       checkpoint: deps.faqCheckpoint,
       firstContactDisclosureText: deps.firstContactDisclosureText,
-      onBeforeCommit: deps.onBeforeCommit
-        ? async (trx, committed) => {
-            const txReceipt: DurableReceipt = {
-              status: committed.status,
-              dedupe_key: event.dedupe_key,
-              environment: event.environment,
-              inbox_id: event.inbox_id,
-              worker_ref: event.worker_ref,
-              conversation_id: event.conversation_id,
-              event_id: committed.event_id,
-              action_id: committed.action_id,
-              effect: committed.effect,
-            };
-            await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
-          }
-        : undefined,
+      onBeforeCommit:
+        deps.onBeforeCommit || priorSessionClose
+          ? async (trx, committed) => {
+              if (priorSessionClose) {
+                await stopIntakeSessionByIdInTx(trx, {
+                  sessionId: priorSessionClose.sessionId,
+                  status: priorSessionClose.status,
+                  at: currentNow.toISOString(),
+                });
+              }
+              if (deps.onBeforeCommit) {
+                const txReceipt: DurableReceipt = {
+                  status: committed.status,
+                  dedupe_key: event.dedupe_key,
+                  environment: event.environment,
+                  inbox_id: event.inbox_id,
+                  worker_ref: event.worker_ref,
+                  conversation_id: event.conversation_id,
+                  event_id: committed.event_id,
+                  action_id: committed.action_id,
+                  effect: committed.effect,
+                };
+                await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+              }
+            }
+          : undefined,
     });
     const receipt: DurableReceipt = {
       status: persisted.status,
@@ -861,6 +1153,7 @@ export function createStage1TelegramIngress(
     cards: deps.cards,
     loadCards: deps.loadCards,
     classifier: deps.classifier,
+    intakeEnabled: deps.intakeEnabled,
     now: deps.now,
     nextId: deps.nextId,
     caseCheckpoint: deps.caseCheckpoint,

@@ -69,7 +69,9 @@ import {
 import { isAutomationEnabled } from "./core/cases/controls.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
+import { parseIntakeConversationEnabled } from "./core/intake/intake-cards.ts";
 import {
+  migrateCaseIntakeSessions,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateFaqCardsV2,
@@ -141,6 +143,8 @@ export interface MetaRuntimeOptions {
   telegramSender?: OutboundSender;
   /** Optional Stage 2 classifier config (WO-6, default OFF). */
   classifier?: Stage1ClassifierOption;
+  /** Optional Spec Kit 001 worker intake conversation flag (default false = OFF per ID-8). */
+  intakeEnabled?: boolean;
   /** Optional read-only classifier telemetry for GET /api/admin/health. */
   classifierTelemetry?: ClassifierTelemetry;
   /** Optional read-only outbound dispatch timer telemetry for GET /api/admin/health (WO-7). */
@@ -152,6 +156,7 @@ export interface TelegramLiveRuntimeOptions {
   cards: readonly RoutingCard[];
   loadCards?: (environment: Environment) => Promise<readonly RoutingCard[]>;
   classifier?: Stage1ClassifierOption;
+  intakeEnabled?: boolean;
   environment: Environment;
   inboxId: string;
   providerAccountId: string;
@@ -286,6 +291,7 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       cards: options.cards,
       loadCards: options.loadCards,
       classifier: options.classifier,
+      intakeEnabled: options.intakeEnabled,
       now,
       caseCheckpoint: options.caseCheckpoint,
       faqCheckpoint: options.faqCheckpoint,
@@ -408,6 +414,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     cards: options.cards,
     loadCards: options.loadCards,
     classifier: options.classifier,
+    intakeEnabled: options.intakeEnabled,
     now,
     resolveContext: async (event) => ({
       locale: "en",
@@ -483,11 +490,13 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
   await migrateFaqCardsV2(db, "up");
+  await migrateCaseIntakeSessions(db, "up");
 }
 
 async function main(): Promise<void> {
   const transport = parseWhatsAppTransport(process.env.WHATSAPP_TRANSPORT);
   const telegramEnabled = parseTelegramEnabled(process.env.TELEGRAM_ENABLED);
+  const intakeEnabled = parseIntakeConversationEnabled(process.env.INTAKE_CONVERSATION_ENABLED);
   const databaseUrl = requiredEnv("DATABASE_URL");
   const deskPort = Number(process.env.DESK_PORT || "8787");
   const webhookPort = Number(process.env.WAHA_BRIDGE_PORT || process.env.WEBHOOK_PORT || "8789");
@@ -574,6 +583,7 @@ async function main(): Promise<void> {
         cards,
         loadCards,
         classifier: classifierOption,
+        intakeEnabled,
         environment,
         inboxId,
         providerAccountId: wabaId,
@@ -603,6 +613,7 @@ async function main(): Promise<void> {
       cards,
       loadCards,
       classifier: classifierOption,
+      intakeEnabled,
       classifierTelemetry: classifierRuntime.telemetry,
       dispatchTimerTelemetry: dispatchTimer.telemetry,
       environment,
@@ -629,7 +640,7 @@ async function main(): Promise<void> {
     registerShutdown(dispatchTimer);
 
     deskServer.listen(deskPort, "0.0.0.0", () => {
-      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_live=${telegramEnabled}, dispatch_interval_ms=${dispatchIntervalMs})`);
+      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_live=${telegramEnabled}, intake_enabled=${intakeEnabled}, dispatch_interval_ms=${dispatchIntervalMs})`);
     });
     webhookServer.listen(webhookPort, "0.0.0.0", () => {
       console.log(`[vps] Meta Cloud webhook listening on 0.0.0.0:${webhookPort} (env=${environment})`);
@@ -680,6 +691,7 @@ async function main(): Promise<void> {
     cards,
     loadCards,
     classifier: classifierOption,
+    intakeEnabled,
     resolveContext: async (event) => ({
       locale: "en",
       automation: (await isAutomationEnabled(db, event.environment)) ? "auto" : "human",
@@ -736,6 +748,7 @@ async function main(): Promise<void> {
       cards,
       loadCards,
       classifier: classifierOption,
+      intakeEnabled,
       environment,
       inboxId,
       providerAccountId,
@@ -777,7 +790,7 @@ async function main(): Promise<void> {
   const wahaServer = createWahaWebhookHttpServer({ ingress });
 
   deskServer.listen(deskPort, "0.0.0.0", () => {
-    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_live=${telegramEnabled}, dispatch_interval_ms=${dispatchIntervalMs})`);
+    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_live=${telegramEnabled}, intake_enabled=${intakeEnabled}, dispatch_interval_ms=${dispatchIntervalMs})`);
   });
   wahaServer.listen(webhookPort, "0.0.0.0", () => {
     console.log(`[vps] WAHA webhook bridge listening on 0.0.0.0:${webhookPort}/webhooks/waha (demo only)`);
