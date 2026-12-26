@@ -2159,6 +2159,10 @@
     const convEl = $(".dk-conv");
     if (convEl && state.lastScrolledKey !== scrollKey) {
       convEl.scrollTop = convEl.scrollHeight;
+      const cmainEl = $(".dk-cmain");
+      if (cmainEl && convEl.scrollHeight <= convEl.clientHeight && cmainEl.scrollHeight > cmainEl.clientHeight) {
+        cmainEl.scrollTop = cmainEl.scrollHeight;
+      }
       state.lastScrolledKey = scrollKey;
     }
 

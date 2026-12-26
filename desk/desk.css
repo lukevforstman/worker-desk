@@ -376,7 +376,7 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-date-sep::before, .dk-date-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .dk-case-sep { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border-radius: 8px; background: var(--surface); border: 1px dashed var(--line); font-size: 12px; color: var(--muted); }
 .dk-siblings { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 4px; }
-.dk-sib-lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
+.dk-sib-lbl { font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
 .dk-sib-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 2px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
 .dk-sib-btn:hover { border-color: var(--primary); }
 .dk-sib-btn.is-current { background: var(--teal-tint); border-color: var(--primary); font-weight: 600; }
