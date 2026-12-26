@@ -7,9 +7,11 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "test": "node --test \"test/**/*.test.ts\"",
+    "test": "node test/run-unit-tests.mjs",
+    "test:contracts": "node --test \"test/**/*.test.ts\"",
     "check": "tsc --noEmit",
-    "test:integration": "node --test src/core/persistence/slice-1.integration.test.ts"
+    "test:integration": "node --test src/core/persistence/slice-1.integration.test.ts",
+    "test:wo1b": "node --test src/integration/wo1b-gate.integration.test.ts"
   },
   "dependencies": {
     "kysely": "0.29.9",

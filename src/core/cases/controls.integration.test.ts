@@ -131,15 +131,16 @@ test("S5 A7d: kill switch toggles atomically with optimistic lock, rejects syste
   assert.ok(db && reader && dbConfig);
   await resetDb();
 
+  // Fail-closed: absent control row MUST report automation_enabled = false
   const initial = await getAutomationControl(db, "local");
-  assert.equal(initial.automation_enabled, true);
+  assert.equal(initial.automation_enabled, false);
   assert.equal(initial.version, 0);
 
   // Reject system actor
   await assert.rejects(
     setAutomationEnabled(db, {
       environment: "local",
-      automation_enabled: false,
+      automation_enabled: true,
       expected_version: 0,
       actor: "system",
       at: "2026-12-10T10:00:00.000Z",
@@ -147,23 +148,33 @@ test("S5 A7d: kill switch toggles atomically with optimistic lock, rejects syste
     (err: unknown) => err instanceof ControlError && err.code === "invalid_input",
   );
 
-  // Disable automation
+  // Enable automation explicitly (v0 -> v1), then disable (v1 -> v2)
+  const enabled = await setAutomationEnabled(db, {
+    environment: "local",
+    automation_enabled: true,
+    expected_version: 0,
+    actor: "staff-joost",
+    at: "2026-12-10T10:00:30.000Z",
+  });
+  assert.equal(enabled.automation_enabled, true);
+  assert.equal(enabled.version, 1);
+
   const disabled = await setAutomationEnabled(db, {
     environment: "local",
     automation_enabled: false,
-    expected_version: 0,
+    expected_version: 1,
     actor: "staff-joost",
     at: "2026-12-10T10:01:00.000Z",
   });
   assert.equal(disabled.automation_enabled, false);
-  assert.equal(disabled.version, 1);
+  assert.equal(disabled.version, 2);
 
   // Stale expected_version fails closed
   await assert.rejects(
     setAutomationEnabled(db, {
       environment: "local",
       automation_enabled: true,
-      expected_version: 0,
+      expected_version: 1,
       actor: "staff-joost",
       at: "2026-12-10T10:02:00.000Z",
     }),
@@ -201,13 +212,14 @@ test("S5 A7d: kill switch toggles atomically with optimistic lock, rejects syste
     audits: Array<{ entity_kind: string; action: string; actor: string; revision: number }>;
   };
   assert.equal(parsed.ctrl.automation_enabled, false);
-  assert.equal(parsed.ctrl.version, 1);
+  assert.equal(parsed.ctrl.version, 2);
   assert.deepEqual(parsed.audits, [
-    { entity_kind: "control", action: "automation_disable", actor: "staff-joost", revision: 1 },
+    { entity_kind: "control", action: "automation_enable", actor: "staff-joost", revision: 1 },
+    { entity_kind: "control", action: "automation_disable", actor: "staff-joost", revision: 2 },
   ]);
 });
 
-test("S5 A5/A7d: kill switch OFF holds automatic FAQ dispatch while safety and payroll intake continue; re-enabling resumes dispatch", async () => {
+test("S5 A5/A7d: kill switch OFF holds automatic FAQ and acknowledgment dispatch while safety and payroll intake continue; re-enabling resumes dispatch", async () => {
   assert.ok(db && reader);
   await resetDb();
 
@@ -219,25 +231,34 @@ test("S5 A5/A7d: kill switch OFF holds automatic FAQ dispatch while safety and p
     now: fixedNow,
   });
 
+  // Enable automation first so payslip FAQ + payroll acknowledgment are queued as pending, then turn kill switch OFF.
+  await setAutomationEnabled(db, {
+    environment: "local",
+    automation_enabled: true,
+    expected_version: 0,
+    actor: "staff-joost",
+    at: "2026-12-10T11:50:00.000Z",
+  });
+  assert.deepEqual(await handle(signed(metaFixture(FIXTURES.payslip))), { status: 200, outcome: "processed" });
+  assert.deepEqual(await handle(signed(metaFixture(FIXTURES.missingHours))), { status: 200, outcome: "processed" });
+
   // Turn kill switch OFF
   await setAutomationEnabled(db, {
     environment: "local",
     automation_enabled: false,
-    expected_version: 0,
+    expected_version: 1,
     actor: "staff-joost",
     at: "2026-12-10T11:55:00.000Z",
   });
 
-  // Intake continues: FAQ queued, urgent safety SUP-12 persisted, payroll SUP-02 persisted
-  assert.deepEqual(await handle(signed(metaFixture(FIXTURES.payslip))), { status: 200, outcome: "processed" });
+  // Urgent safety intake continues while kill switch is OFF
   assert.deepEqual(await handle(signed(metaFixture(FIXTURES.safety))), { status: 200, outcome: "processed" });
-  assert.deepEqual(await handle(signed(metaFixture(FIXTURES.missingHours))), { status: 200, outcome: "processed" });
 
   const cases = await reader.selectFrom("persistence_cases").selectAll().execute();
   assert.ok(cases.some((c) => c.sup_id === "SUP-12"), "Safety routing must continue while kill switch is OFF");
   assert.ok(cases.some((c) => c.sup_id === "SUP-02"), "Payroll intake must continue while kill switch is OFF");
 
-  // Dispatcher sends ONLY the authorized payroll acknowledgment — holds automatic FAQ while kill switch is OFF!
+  // Dispatcher MUST hold BOTH pending automatic FAQ and pending automatic acknowledgment while kill switch is OFF
   const sentKinds: string[] = [];
   const dispOff = await dispatchPendingReplies(
     db,
@@ -247,32 +268,40 @@ test("S5 A5/A7d: kill switch OFF holds automatic FAQ dispatch while safety and p
     },
     { now: fixedNow },
   );
-  assert.deepEqual(dispOff, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
-  assert.deepEqual(sentKinds, ["acknowledgment"]);
+  assert.deepEqual(dispOff, { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 });
+  assert.deepEqual(sentKinds, []);
 
-  // Re-enable kill switch -> held FAQ now dispatches cleanly!
+  // Re-enable kill switch -> BOTH held replies now dispatch cleanly!
   await setAutomationEnabled(db, {
     environment: "local",
     automation_enabled: true,
-    expected_version: 1,
+    expected_version: 2,
     actor: "staff-joost",
     at: "2026-12-10T12:01:00.000Z",
   });
+  const sentOnKinds: string[] = [];
   const dispOn = await dispatchPendingReplies(
     db,
     async (req) => {
-      sentKinds.push(req.kind);
-      return { ok: true, provider_message_id: `wamid.SYNTH-S5-${sentKinds.length}` };
+      sentOnKinds.push(req.kind);
+      return { ok: true, provider_message_id: `wamid.SYNTH-S5-${sentOnKinds.length}` };
     },
     { now: fixedNow },
   );
-  assert.deepEqual(dispOn, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
-  assert.deepEqual(sentKinds, ["acknowledgment", "faq"]);
+  assert.deepEqual(dispOn, { recovered: 0, attempted: 2, accepted: 2, failed: 0, unknown: 0 });
+  assert.deepEqual(sentOnKinds.sort(), ["acknowledgment", "faq"]);
 });
 
 test("S5 A6/A10: 24-hour reply window blocks free-form dispatch at >=24h and resumes when fresh inbound refreshes last_inbound_at", async () => {
   assert.ok(db && reader);
   await resetDb();
+  await setAutomationEnabled(db, {
+    environment: "local",
+    automation_enabled: true,
+    expected_version: 0,
+    actor: "staff-joost",
+    at: "2026-12-10T11:50:00.000Z",
+  });
 
   // Pure unit boundary checks
   const base = new Date("2026-12-10T12:00:00.000Z");

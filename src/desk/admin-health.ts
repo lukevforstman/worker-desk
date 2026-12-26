@@ -452,8 +452,8 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
             updated_at: row.updated_at,
           };
         } else {
-          // Default when no control row written yet is enabled (matches controls.ts read semantics without writing).
-          bot = { status: "on", automation_enabled: true, updated_at: null };
+          // Fail closed when no control row is written yet (matches controls.ts read semantics without writing).
+          bot = { status: "paused", automation_enabled: false, updated_at: null };
         }
       }
     } catch {

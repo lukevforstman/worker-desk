@@ -237,21 +237,30 @@ export interface TelegramIngressDeps {
   now?: () => Date;
 }
 
-const NON_TEXT_MESSAGE_KEYS = [
-  "photo",
+const IGNORED_NON_TEXT_MESSAGE_KEYS = [
   "sticker",
-  "voice",
-  "audio",
-  "video",
-  "document",
-  "animation",
-  "video_note",
   "location",
   "venue",
   "contact",
   "poll",
   "dice",
 ] as const;
+
+type TelegramAttachmentMessageType = "image" | "document" | "audio" | "video";
+
+function detectTelegramAttachmentType(msg: Record<string, unknown>): TelegramAttachmentMessageType | null {
+  if ("photo" in msg && msg.photo !== undefined) return "image";
+  if ("document" in msg && msg.document !== undefined) return "document";
+  if (("voice" in msg && msg.voice !== undefined) || ("audio" in msg && msg.audio !== undefined)) return "audio";
+  if (
+    ("video" in msg && msg.video !== undefined) ||
+    ("video_note" in msg && msg.video_note !== undefined) ||
+    ("animation" in msg && msg.animation !== undefined)
+  ) {
+    return "video";
+  }
+  return null;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -433,18 +442,32 @@ export function createTelegramIngress(
     }
   }
 
-  async function processPrivateTextMessage(input: {
+  async function processPrivateMessage(input: {
     updateId: number;
     rawChatId: string;
     rawUserId: string;
     messageId: number;
     msgDate: unknown;
     text: string;
+    messageType: "text" | TelegramAttachmentMessageType;
+    attachmentPresent: boolean;
     locale: TelegramLocale;
     workerRef: string;
     conversationId: string;
   }): Promise<TelegramIngressResponse> {
-    const { updateId, rawChatId, rawUserId, messageId, msgDate, text, locale, workerRef, conversationId } = input;
+    const {
+      updateId,
+      rawChatId,
+      rawUserId,
+      messageId,
+      msgDate,
+      text,
+      messageType,
+      attachmentPresent,
+      locale,
+      workerRef,
+      conversationId,
+    } = input;
     const receivedAt = now().toISOString();
     const disclosureKey = deriveTelegramDisclosureNoticeKey(resolved.environment, resolved.inboxId, workerRef);
 
@@ -507,7 +530,7 @@ export function createTelegramIngress(
 
       // 4. STOP / /stop MUST be evaluated BEFORE the rate limiter:
       //    STOP never counts toward the limit and is never rate-limited.
-      if (isStopCommand(text)) {
+      if (!attachmentPresent && isStopCommand(text)) {
         try {
           if (deps.onTelegramRoute) {
             await deps.onTelegramRoute({
@@ -552,7 +575,7 @@ export function createTelegramIngress(
       // 6. /start (complete /start token only): NEVER creates a case — first contact or not.
       //    First /start records disclosure + update_id receipt durably and delivers once; repeat /start
       //    records update_id receipt and sends nothing.
-      if (isStartCommand(text)) {
+      if (!attachmentPresent && isStartCommand(text)) {
         if (routeState?.disclosureDeliveredAt) {
           try {
             if (deps.onRecordStartUpdate) {
@@ -647,9 +670,10 @@ export function createTelegramIngress(
       const dedupeKey = `${resolved.environment}:${resolved.phoneNumberId}:${providerMessageId}`;
       const eventId = newEventId();
       const occurredAt = isPositiveSafeInt(msgDate) ? new Date(msgDate * 1000).toISOString() : receivedAt;
-      const textRef = `text_ref:${eventId}`;
+      // Never store raw attachment metadata/file_ids or unredacted attachment captions in desk_transcripts.
+      const textRef = attachmentPresent ? null : `text_ref:${eventId}`;
 
-      // Canonical frozen InboundEvent (contracts/inbound-event.schema.json) — zero raw chat/user IDs.
+      // Canonical frozen InboundEvent (contracts/inbound-event.schema.json) — zero raw chat/user/file IDs.
       const event: InboundEvent = {
         event_id: eventId,
         environment: resolved.environment,
@@ -661,8 +685,8 @@ export function createTelegramIngress(
         signature_verified: true,
         worker_ref: workerRef,
         conversation_id: conversationId,
-        message_type: "text",
-        attachment_present: false,
+        message_type: messageType,
+        attachment_present: attachmentPresent,
         text_ref: textRef,
         locale_hint: locale,
         provider_timestamp: occurredAt,
@@ -670,7 +694,7 @@ export function createTelegramIngress(
       };
 
       const transcript: Transcript = {
-        text_ref: textRef,
+        text_ref: textRef ?? `attachment:${eventId}`,
         body: text,
       };
 
@@ -888,15 +912,28 @@ export function createTelegramIngress(
       return { status: 200, outcome: "ignored_bot" };
     }
 
-    // Ignore non-text updates (photo, sticker, voice, audio, video, document, etc.) or empty text with 0 writes.
-    for (const mediaKey of NON_TEXT_MESSAGE_KEYS) {
-      if (mediaKey in msg && msg[mediaKey] !== undefined) {
+    // Private 1:1 attachments (photo, document, voice/audio, video) route to a SUP-11 human case + fixed notice
+    // (never silently dropped, never answered by FAQ/LLM, never stores raw media/caption in desk_transcripts).
+    const attachmentType = detectTelegramAttachmentType(msg);
+    let text = "";
+    let messageType: "text" | TelegramAttachmentMessageType = "text";
+    let attachmentPresent = false;
+
+    if (attachmentType) {
+      messageType = attachmentType;
+      attachmentPresent = true;
+      text = "";
+    } else {
+      // Ignore non-attachment non-text updates (sticker, location, contact, poll, dice) or empty text with 0 writes.
+      for (const mediaKey of IGNORED_NON_TEXT_MESSAGE_KEYS) {
+        if (mediaKey in msg && msg[mediaKey] !== undefined) {
+          return { status: 200, outcome: "ignored_non_text" };
+        }
+      }
+      text = typeof msg.text === "string" ? msg.text.trim() : "";
+      if (!text) {
         return { status: 200, outcome: "ignored_non_text" };
       }
-    }
-    const text = typeof msg.text === "string" ? msg.text.trim() : "";
-    if (!text) {
-      return { status: 200, outcome: "ignored_non_text" };
     }
 
     if (!isPositiveSafeInt(msg.chat.id) || !isPositiveSafeInt(msg.from.id) || !isPositiveSafeInt(msg.message_id)) {
@@ -909,13 +946,15 @@ export function createTelegramIngress(
     const conversationId = deriveTelegramConversationId(resolved.environment, resolved.inboxId, workerRef);
     const locale = resolveTelegramLocale(msg.from.language_code);
 
-    return processPrivateTextMessage({
+    return processPrivateMessage({
       updateId,
       rawChatId,
       rawUserId,
       messageId: msg.message_id as number,
       msgDate: msg.date,
       text,
+      messageType,
+      attachmentPresent,
       locale,
       workerRef,
       conversationId,

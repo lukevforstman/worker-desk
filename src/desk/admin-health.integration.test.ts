@@ -280,7 +280,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(health.telegram_webhook_info.has_last_error, false);
     assert.equal(health.migrations.applied_count, 6);
     assert.equal(health.migrations.pending_count, 0);
-    assert.equal(health.bot.status, "on");
+    assert.equal(health.bot.status, "paused");
     assert.equal(health.faq_sync.table_present, true);
     assert.equal(health.faq_sync.by_environment.local, 4);
     assert.equal(health.faq_sync.by_environment.staging, 0);

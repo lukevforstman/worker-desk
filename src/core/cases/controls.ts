@@ -4,7 +4,7 @@
 // Global deadlock-free lock order:
 //   persistence_controls (FOR UPDATE / FOR SHARE) -> persistence_conversations -> persistence_cases -> persistence_effects
 import { randomUUID } from "node:crypto";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { Environment, PersistenceDatabase } from "../persistence/database.ts";
 
 export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -78,7 +78,7 @@ export async function getAutomationControl(
   if (!row) {
     return {
       environment,
-      automation_enabled: true,
+      automation_enabled: false,
       version: 0,
       updated_by: "default",
       updated_at: new Date(0).toISOString(),
@@ -92,6 +92,23 @@ export async function getAutomationControl(
     updated_by: row.updated_by,
     updated_at: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
   };
+}
+
+/**
+ * Checks whether global automation is enabled for the environment.
+ * Fails closed (false) whenever persistence_controls exists and the row is absent or false.
+ * Preserves 0001-only compatibility (returns true) when persistence_controls does not exist.
+ */
+export async function isAutomationEnabled(
+  db: Kysely<PersistenceDatabase>,
+  environment: Environment,
+): Promise<boolean> {
+  const probe = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
+  `.execute(db);
+  if (!probe.rows[0]?.exists) return true;
+  const ctrl = await getAutomationControl(db, environment);
+  return ctrl.automation_enabled === true;
 }
 
 /**
@@ -116,7 +133,7 @@ export async function setAutomationEnabled(
       .insertInto("persistence_controls")
       .values({
         environment: cmd.environment,
-        automation_enabled: true,
+        automation_enabled: false,
         version: 0,
         updated_by: actor,
         updated_at: cmd.at,
