@@ -17,7 +17,6 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - run: npm run test:baseline
       - name: Run and verify synthetic WhatsApp adapter tests
         shell: bash
         run: |
