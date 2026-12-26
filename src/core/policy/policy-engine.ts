@@ -36,7 +36,7 @@ export const SYNTHETIC_PAYROLL_ACK_TEXT =
   "Thank you for letting us know about your pay question. Please do not share documents, BSN, or bank details here. A payroll colleague will review it and reply to you here.";
 
 export const SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT =
-  "[SYNTHETIC] Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";
+  "Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";
 
 // D1 approved Appendix C welcome card text + short automation disclosure phrase (zero BSN keyword).
 // Consumed by WO-4 when seeding FAQ-WELCOME.

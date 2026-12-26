@@ -271,6 +271,7 @@ test("WO-3 (7): FAQ exact match returns approved card text only with zero extra 
 
 test("WO-3 (9): canonical first-contact disclosure and D1 FAQ-WELCOME text include automation disclosure and zero BSN keyword", () => {
   assert.ok(SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT.toLowerCase().includes("automated"));
+  assert.equal(/\[SYNTHETIC\]/i.test(SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT), false, "First-contact disclosure must never contain [SYNTHETIC]");
   assert.ok(FAQ_WELCOME_CARD_TEXT.toLowerCase().includes("automated"));
   assert.ok(FAQ_WELCOME_CARD_TEXT.toLowerCase().includes("write: help"));
   assert.equal(/\bbsn\b/i.test(FAQ_WELCOME_CARD_TEXT), false, "FAQ-WELCOME must never contain the word BSN");

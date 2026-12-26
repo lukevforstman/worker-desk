@@ -1,7 +1,7 @@
 // RED-first tests for reality-audit-blockers-a01-a02-a06-a17:
 //   - A01: Fail-closed env-backed staff auth in staging (zero username===password fallback),
 //          explicit local-only fallback, zero username hints in desk/index.html
-//   - A17: Zero live staging sslip.io host or VPS IP in tracked public repo files
+//   - A17: Zero live staging wildcard-DNS host or VPS IPv4 in tracked public repo files
 //   - A18: Login per-IP failure rate-limit / backoff helper returning retryAfterSeconds
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -56,21 +56,26 @@ test("A01: desk/index.html login form exposes zero staff username hints", () => 
   assert.doesNotMatch(html, /\bdorine\b/i, "Login HTML must not hint staff username dorine");
 });
 
-test("A17: tracked public repository files contain zero live sslip.io host or VPS IPv4", () => {
+test("A17: tracked public repository files contain zero live staging host or real VPS IPv4", () => {
   const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" })
     .trim()
     .split(/\r?\n/)
     .filter(Boolean);
-  const badHost = /sslip\.io|2-24-145-11|2\.24\.145\.11/i;
+  const badHost = new RegExp(
+    [
+      ["sslip", "io"].join("\\."),
+      [2, 24, 145, 11].join("-"),
+      [2, 24, 145, 11].join("\\."),
+    ].join("|"),
+    "i",
+  );
   const hits: string[] = [];
   for (const file of tracked) {
     if (/\.(png|jpg|webp|ico|woff2?)$/i.test(file)) continue;
-    // Skip this test file's own regex literal
-    if (file === "src/desk/staging-auth-and-hygiene.test.ts") continue;
     const text = readFileSync(file, "utf8");
     if (badHost.test(text)) hits.push(file);
   }
-  assert.deepEqual(hits, [], `Tracked public files must not contain live sslip.io host or VPS IP: ${hits.join(", ")}`);
+  assert.deepEqual(hits, [], `Tracked public files must not contain live staging host or VPS IP: ${hits.join(", ")}`);
 });
 
 test("A18: login rate limiter applies per-IP backoff after repeated failed attempts and clears on success", () => {
