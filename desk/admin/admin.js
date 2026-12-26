@@ -60,6 +60,13 @@
       clsLatency: "Last latency",
       clsLastError: "Last error",
       clsCalls: "Calls",
+      cardDispatch: "Outbound Dispatch",
+      dispTimer: "Timer",
+      dispQueueDepth: "Pending queue depth",
+      dispOldestLag: "Oldest pending lag",
+      dispDeadLetter: "Dead-letter (failed)",
+      dispLastTick: "Last tick",
+      dispLastError: "Last dispatch error",
       cardFaq: "FAQ Sync State",
       faqTable: "FAQ store",
       faqCurrentEnv: "Cards in this environment",
@@ -140,6 +147,13 @@
       clsLatency: "Laatste reactietijd",
       clsLastError: "Laatste fout",
       clsCalls: "Aanroepen",
+      cardDispatch: "Uitgaande Verzending",
+      dispTimer: "Timer",
+      dispQueueDepth: "Wachtrij (in afwachting)",
+      dispOldestLag: "Oudste vertraging",
+      dispDeadLetter: "Mislukt (dead-letter)",
+      dispLastTick: "Laatste cyclus",
+      dispLastError: "Laatste verzendfout",
       cardFaq: "FAQ-synchronisatie",
       faqTable: "FAQ-opslag",
       faqCurrentEnv: "Kaarten in deze omgeving",
@@ -267,6 +281,29 @@
         ? badge("ok", clsModeText)
         : badge("muted", clsModeText);
 
+    const disp = data.dispatch || {
+      status: "unavailable",
+      timer_running: false,
+      interval_ms: 30000,
+      pending_queue_depth: null,
+      oldest_pending_lag_seconds: null,
+      dead_letter_failed_count: null,
+      unknown_count: null,
+      ticks_total: 0,
+      skipped_overlaps_total: 0,
+      last_tick_at: null,
+      last_tick_duration_ms: null,
+      last_error: null,
+    };
+    const dispUnavailable = disp.status !== "ok";
+    const dispBadge = dispUnavailable
+      ? badge("err", t.statusUnavailable)
+      : disp.last_error || (disp.dead_letter_failed_count ?? 0) > 0
+        ? badge("warn", t.statusWarn)
+        : disp.timer_running
+          ? badge("ok", `${Math.round(disp.interval_ms / 1000)}s`)
+          : badge("muted", t.statusOff);
+
     const faq = data.faq_sync;
     const faqExpired = Number(faq.expired_cards_count ?? 0);
     const faqExpiringSoon = Number(faq.expiring_within_30d_count ?? 0);
@@ -382,6 +419,21 @@
           <dt>${esc(t.clsLatency)}</dt><dd>${esc(cls.last_latency_ms != null ? `${cls.last_latency_ms} ms` : t.none)}</dd>
           <dt>${esc(t.clsLastError)}</dt><dd>${esc(cls.last_error || t.none)}</dd>
           <dt>${esc(t.clsCalls)}</dt><dd>${esc(cls.calls_total)}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="dispatch">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardDispatch)}</h2>
+          ${dispBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.dispTimer)}</dt><dd>${esc(disp.timer_running ? `${t.statusOn} (${Math.round(disp.interval_ms / 1000)} s)` : t.statusOff)}</dd>
+          <dt>${esc(t.dispQueueDepth)}</dt><dd>${esc(dispUnavailable ? t.statusUnavailable : disp.pending_queue_depth)}</dd>
+          <dt>${esc(t.dispOldestLag)}</dt><dd>${esc(dispUnavailable ? t.statusUnavailable : `${disp.oldest_pending_lag_seconds ?? 0} s`)}</dd>
+          <dt>${esc(t.dispDeadLetter)}</dt><dd>${esc(dispUnavailable ? t.statusUnavailable : disp.dead_letter_failed_count)}</dd>
+          <dt>${esc(t.dispLastTick)}</dt><dd>${esc(formatTime(disp.last_tick_at))}</dd>
+          <dt>${esc(t.dispLastError)}</dt><dd>${esc(disp.last_error || t.none)}</dd>
         </dl>
       </section>
 

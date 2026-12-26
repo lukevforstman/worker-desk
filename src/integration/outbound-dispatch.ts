@@ -41,6 +41,30 @@ export interface DispatchReport {
   unknown: number;
 }
 
+export interface OutboundRetryPolicy {
+  /** Maximum total attempts before dead-lettering as state='failed' (default 3). */
+  maxAttempts?: number;
+  /** Initial backoff delay in ms after attempt 1 fails transiently (default 30_000). */
+  baseBackoffMs?: number;
+  /** Cap on exponential backoff delay in ms (default 120_000). */
+  maxBackoffMs?: number;
+}
+
+/** Transient provider/channel errors eligible for bounded retry (429 rate-limit or 5xx server failure). */
+export function isTransientChannelError(errorCode: number): boolean {
+  return errorCode === 429 || (Number.isInteger(errorCode) && errorCode >= 500 && errorCode <= 599);
+}
+
+/** Exponential backoff in ms for 1-based failed attempt number, capped at maxBackoffMs. */
+export function computeRetryBackoffMs(
+  failedAttempts: number,
+  baseBackoffMs = 30_000,
+  maxBackoffMs = 120_000,
+): number {
+  const exp = Math.max(0, Math.floor(failedAttempts) - 1);
+  return Math.min(maxBackoffMs, baseBackoffMs * Math.pow(2, exp));
+}
+
 type ReplyHistoryEntry = {
   state: string;
   source: "core" | "provider_response" | "status_webhook" | "reconciliation" | "staff";
@@ -173,6 +197,8 @@ export async function dispatchPendingReplies(
     maxBatch?: number;
     recoverInterrupted?: boolean;
     channel?: OutboundDispatchChannel;
+    retryPolicy?: OutboundRetryPolicy;
+    onRetryScheduled?: (info: { eventId: string; attempt: number; errorCode: number; nextBackoffMs: number }) => void;
     onClaimedSending?: (eventId: string) => void | Promise<void>;
   } = {},
 ): Promise<DispatchReport> {
@@ -180,6 +206,10 @@ export async function dispatchPendingReplies(
   const maxBatch = options.maxBatch ?? 20;
   const shouldRecover = options.recoverInterrupted ?? true;
   const channel: OutboundDispatchChannel = options.channel ?? "all";
+  const retryEnabled = options.retryPolicy !== undefined;
+  const maxAttempts = Math.max(1, options.retryPolicy?.maxAttempts ?? 3);
+  const baseBackoffMs = Math.max(0, options.retryPolicy?.baseBackoffMs ?? 30_000);
+  const maxBackoffMs = Math.max(baseBackoffMs, options.retryPolicy?.maxBackoffMs ?? 120_000);
   const report: DispatchReport = { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 };
 
   if (shouldRecover) {
@@ -236,9 +266,40 @@ export async function dispatchPendingReplies(
               )`
             : sql``;
 
+          const backoffClause = retryEnabled
+            ? sql`AND (
+                (
+                  SELECT COUNT(*)
+                  FROM jsonb_array_elements(COALESCE(e.envelope->'history', '[]'::jsonb)) AS h
+                  WHERE h->>'state' = 'sending'
+                ) = 0
+                OR (
+                  EXTRACT(EPOCH FROM (
+                    ${checkNowIso}::timestamptz
+                    - COALESCE((e.envelope->'history'->-1->>'at')::timestamptz, '1970-01-01T00:00:00Z'::timestamptz)
+                  )) * 1000
+                  >= LEAST(
+                    ${maxBackoffMs}::double precision,
+                    ${baseBackoffMs}::double precision * POWER(
+                      2,
+                      GREATEST(
+                        0,
+                        (
+                          SELECT COUNT(*)
+                          FROM jsonb_array_elements(COALESCE(e.envelope->'history', '[]'::jsonb)) AS h
+                          WHERE h->>'state' = 'sending'
+                        ) - 1
+                      )
+                    )
+                  )
+                )
+              )`
+            : sql``;
+
           // 1. Unlocked peek for one eligible pending reply (zero locks acquired yet),
-          // respecting channel isolation, opt-out state (opaque worker_ref), human takeover,
-          // global kill switch (if 0002), and 24h reply window (if last_inbound_at set).
+          // prioritizing SUP-12 safety replies FIRST, then oldest created_at FIFO,
+          // respecting channel isolation, bounded backoff, opt-out state (opaque worker_ref),
+          // human takeover, global kill switch (if 0002), and 24h reply window (if last_inbound_at set).
           const peek = hasControlsTable
             ? await sql<{ event_id: string; conversation_id: string; environment: string }>`
                 SELECT e.event_id, ev.conversation_id, ev.environment
@@ -249,6 +310,7 @@ export async function dispatchPendingReplies(
                 WHERE e.kind = 'reply'
                   AND e.envelope->>'state' = 'pending'
                   ${channelClause}
+                  ${backoffClause}
                   ${telegramOptOutClause}
                   ${profileOptOutClause}
                   AND NOT (
@@ -264,7 +326,10 @@ export async function dispatchPendingReplies(
                     OR (to_jsonb(c)->>'last_inbound_at') IS NULL
                     OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
                   )
-                ORDER BY e.event_id
+                ORDER BY
+                  CASE WHEN e.envelope->>'kind' = 'safety' THEN 0 ELSE 1 END ASC,
+                  COALESCE((e.envelope->>'created_at')::timestamptz, '1970-01-01T00:00:00Z'::timestamptz) ASC,
+                  e.event_id ASC
                 LIMIT 1
               `.execute(trx)
             : await sql<{ event_id: string; conversation_id: string; environment: string }>`
@@ -275,6 +340,7 @@ export async function dispatchPendingReplies(
                 WHERE e.kind = 'reply'
                   AND e.envelope->>'state' = 'pending'
                   ${channelClause}
+                  ${backoffClause}
                   ${telegramOptOutClause}
                   ${profileOptOutClause}
                   AND NOT (
@@ -286,7 +352,10 @@ export async function dispatchPendingReplies(
                     OR (to_jsonb(c)->>'last_inbound_at') IS NULL
                     OR (${checkNowIso}::timestamptz - (to_jsonb(c)->>'last_inbound_at')::timestamptz) < interval '24 hours'
                   )
-                ORDER BY e.event_id
+                ORDER BY
+                  CASE WHEN e.envelope->>'kind' = 'safety' THEN 0 ELSE 1 END ASC,
+                  COALESCE((e.envelope->>'created_at')::timestamptz, '1970-01-01T00:00:00Z'::timestamptz) ASC,
+                  e.event_id ASC
                 LIMIT 1
               `.execute(trx);
 
@@ -444,11 +513,26 @@ export async function dispatchPendingReplies(
           report.accepted += 1;
         } else {
           const errorCode = outcome.ok ? 0 : outcome.error_code;
-          nextEnvelope = {
-            ...appendHistory(claimed.envelope, { state: "failed", source: "provider_response", at }),
-            error_code: errorCode,
-          };
-          report.failed += 1;
+          const sendingAttempts = claimed.envelope.history.filter((h) => h.state === "sending").length;
+          if (retryEnabled && isTransientChannelError(errorCode) && sendingAttempts < maxAttempts) {
+            const nextBackoffMs = computeRetryBackoffMs(sendingAttempts, baseBackoffMs, maxBackoffMs);
+            nextEnvelope = {
+              ...appendHistory(claimed.envelope, { state: "pending", source: "reconciliation", at }),
+              error_code: errorCode,
+            };
+            options.onRetryScheduled?.({
+              eventId: claimed.event_id,
+              attempt: sendingAttempts,
+              errorCode,
+              nextBackoffMs,
+            });
+          } else {
+            nextEnvelope = {
+              ...appendHistory(claimed.envelope, { state: "failed", source: "provider_response", at }),
+              error_code: errorCode,
+            };
+            report.failed += 1;
+          }
         }
 
         const fin = await conn

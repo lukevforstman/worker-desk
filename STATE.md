@@ -1,15 +1,15 @@
 # STATE
 
-_Updated 2026-12-26 (WO-6 Connect Qwen classifier switched OFF, authorized by Luke)._
+_Updated 2026-12-26 (WO-7 Dispatch timer 30s, authorized by Luke)._
 
 **Truth model:** GitHub is the source of truth for the build. Notion is client presentation only (never build from Notion). Written state in Git survives LLM swaps; mark unverified facts `UNVERIFIED`.
 
 ## Verified revisions
 
-- **Stable `main` base:** `0154e3ca255587f5cb88c67ca52437854718026f` (`0154e3c`, PR #56 WO-5 Qwen classifier eval merged on top of PR #55 `02e8a67` WO-4, PR #54 `7122d6a` WO-3, PR #53 `11addf8` WO-2, PR #52 `8efeeb3` WO-1b, PR #51 `6761545` WO-1a, and PR #50 `5d52965` ENG-00).
-- **Active Draft PR (`wo-6/connect-classifier-off`):** Wires the strict Qwen classifier into `stage1-pipeline.ts` and `vps-start.ts` **switched OFF by default (`CLASSIFIER_MODE=off`)**, supporting `off | shadow | on` (shadow/off only in production until Luke enables), loopback-only Ollama URL validation with zero hosted fallback, kill-switch and takeover (`I4`) override, `source: "model"` persistence compliance with frozen `contracts/action.schema.json`, and read-only classifier mode/model/latency/last-error telemetry on `/api/admin/health` & `/admin`. Pending independent ENG-04 review and Luke merge decision.
+- **Stable `main` base:** `a8b1f4265df348149776680b9260d27dc57f4eca` (`a8b1f42`, PR #57 WO-6 classifier wired OFF merged on top of PR #56 `0154e3c` WO-5, PR #55 `02e8a67` WO-4, PR #54 `7122d6a` WO-3, PR #53 `11addf8` WO-2, PR #52 `8efeeb3` WO-1b, PR #51 `6761545` WO-1a, and PR #50 `5d52965` ENG-00).
+- **Active Draft PR (`wo-7/dispatch-timer`):** 30-second periodic outbound dispatch & Telegram disclosure retry timer (`DISPATCH_INTERVAL_MS=30000`, overlap-safe, clean shutdown on `SIGTERM`/`SIGINT`), `SUP-12` safety reply priority-first ordering, bounded exponential retry backoff (3 attempts max -> dead-letter `failed`, zero infinite loop), kill-switch hold for automatic replies while human staff replies still send, and read-only dispatch queue depth / oldest lag / dead-letter / last-error telemetry on `/api/admin/health` & `/admin`. **Classifier remains strictly OFF by default (`CLASSIFIER_MODE=off`).** Pending independent ENG-04 review and Luke merge decision.
 - **Live staging server:** older `b044f183c06037f6c6a30c434266cffa66c0719a` (`b044f18`). **Do not deploy** without explicit Luke approval.
-- **Applied migrations on live VPS:** `0001` through `0008` (immutable; `0009` merged on `main`, pending deploy approval; WO-6 adds zero migrations).
+- **Applied migrations on live VPS:** `0001` through `0008` (immutable; `0009` merged on `main`, pending deploy approval; WO-7 adds zero migrations).
 - **Frozen contracts:** `contracts/` v1.0 (`inbound-event`, `conversation`, `case`, `reply`, `faq-card`, `action`, `states.md`) — unchanged.
 - **Repository visibility:** Public on GitHub (synthetic data only; zero secrets/tokens/private docs).
 
@@ -38,8 +38,8 @@ One small PR per slice, failing test first, independent ENG-04 review `PASS` on 
 5. **WO-3 (`7122d6a`, PR #54):** MERGED — universal case notices (`acknowledgment` + `SUP-12` `safety` reply starting `"Call 112"`), single canonical D1 notice texts in `policy-engine.ts`, non-English exact notice, atomic first-contact disclosure once, kill switch holding all automatic replies including `safety`.
 6. **WO-4 (`02e8a67`, PR #55):** MERGED — migration `0009` (`FAQ-WELCOME` + v2 cards removing unsupported promises + staggered future `review_by < 2027-03-08`), 30-day expiry warnings in admin health & moderator Desk, eval synced to live DB cards, D2 `SUP-08`/`SUP-10` doc fix.
 7. **WO-5 (`0154e3c`, PR #56):** MERGED — strict JSON classifier (`{ type, card_id, topic }`), closed DB card list, zero free text, zero confidence trust, local Ollama `qwen3:8b` 3-run eval PASS (`174/174`, `0` false FAQ, `p95 232 ms`).
-8. **WO-6 (`wo-6/connect-classifier-off`):** IN REVIEW (Draft PR) — gated classifier wired OFF by default (`CLASSIFIER_MODE=off`, supports `off | shadow | on`), loopback-only Ollama, kill-switch & takeover override, read-only admin health classifier card.
-9. **WO-7:** 30s outbox & disclosure retry timer (`src/vps-start.ts`).
+8. **WO-6 (`a8b1f42`, PR #57):** MERGED — gated classifier wired OFF by default (`CLASSIFIER_MODE=off`, supports `off | shadow | on`), loopback-only Ollama, kill-switch & takeover override, read-only admin health classifier card.
+9. **WO-7 (`wo-7/dispatch-timer`):** IN REVIEW (Draft PR) — 30s periodic outbound dispatch + disclosure retry timer, safety-first priority, bounded exponential retry backoff to dead-letter, clean shutdown, and read-only admin health dispatch metrics (classifier remains OFF by default).
 
 ## Open notes / ADR alignment
 
