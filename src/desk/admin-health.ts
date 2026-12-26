@@ -44,6 +44,28 @@ export interface TelegramWebhookProbeResult {
   last_error_message: string | null;
 }
 
+export interface DeadLetterChannelSplit {
+  telegram: number;
+  whatsapp: number;
+}
+
+export interface DeskRuntimeStatus {
+  classifier_mode: "off" | "shadow" | "on";
+  intake_enabled: boolean;
+  webhook: {
+    status: "ok" | "error" | "disabled" | "unconfigured";
+    pending_update_count: number | null;
+    has_error: boolean;
+  };
+  dispatch: {
+    status: "ok" | "warn" | "unavailable";
+    timer_running: boolean;
+    pending_count: number | null;
+    dead_letter_telegram: number | null;
+    dead_letter_whatsapp: number | null;
+  };
+}
+
 export interface AdminHealthSnapshot {
   checked_at: string;
   read_only: true;
@@ -96,6 +118,7 @@ export interface AdminHealthSnapshot {
     pending_queue_depth: number | null;
     oldest_pending_lag_seconds: number | null;
     dead_letter_failed_count: number | null;
+    dead_letter_by_channel: DeadLetterChannelSplit | null;
     unknown_count: number | null;
     ticks_total: number;
     skipped_overlaps_total: number;
@@ -120,6 +143,7 @@ export interface AdminHealthSnapshot {
   recent_errors: {
     status: "ok" | "unavailable";
     failed_outbox_count: number | null;
+    failed_by_channel: DeadLetterChannelSplit | null;
     unknown_outbox_count: number | null;
     last_failed_at: string | null;
     telegram_last_error: string | null;
@@ -146,14 +170,27 @@ export interface AdminHealthConfig {
   dispatchTimerTelemetry?: DispatchTimerTelemetry;
 }
 
-const MIGRATION_TABLE_CHECKS: ReadonlyArray<{ id: string; tables: readonly string[] }> = [
+interface MigrationCheckSpec {
+  readonly id: string;
+  readonly tables: readonly string[];
+  /** Optional read-only seed marker in faq_cards.updated_by for data-only migrations (0007-0009). */
+  readonly faqSeedUpdatedBy?: string;
+}
+
+const MIGRATION_TABLE_CHECKS: readonly MigrationCheckSpec[] = [
   { id: "0001_slice_1_persistence", tables: ["public.persistence_inboxes", "public.persistence_events"] },
   { id: "0002_stage1_lifecycle", tables: ["public.persistence_cases", "public.persistence_case_events", "public.persistence_audit_log"] },
   { id: "0003_triage_task_desk_v1", tables: ["public.case_triage_meta", "public.case_events", "public.whatsapp_templates"] },
   { id: "0004_meta_cloud_routes", tables: ["public.desk_meta_routes", "public.desk_meta_message_ids"] },
   { id: "0005_faq_cards", tables: ["public.faq_cards"] },
   { id: "0006_telegram_routes", tables: ["public.desk_telegram_routes", "public.desk_telegram_updates"] },
+  { id: "0007_faq_cards_staging_seed", tables: ["public.faq_cards"], faqSeedUpdatedBy: "seed:migration-0007-staging" },
+  { id: "0008_faq_cards_staging_approved_seed", tables: ["public.faq_cards"], faqSeedUpdatedBy: "seed:migration-0008-staging" },
+  { id: "0009_faq_cards_v2", tables: ["public.faq_cards"], faqSeedUpdatedBy: "seed:migration-0009-staging" },
+  { id: "0010_case_intake_sessions", tables: ["public.case_intake_sessions", "public.case_intake_answers"] },
 ];
+
+export const KNOWN_MIGRATION_IDS: readonly string[] = MIGRATION_TABLE_CHECKS.map((m) => m.id);
 
 const SHA_HEX_RE = /^[0-9a-f]{7,40}$/i;
 // Matches Telegram bot tokens WITH or WITHOUT the "bot" prefix and with literal ":" or
@@ -461,6 +498,16 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           break;
         }
       }
+      if (allPresent && m.faqSeedUpdatedBy) {
+        const seedRes = await sql<{ exists: boolean }>`
+          SELECT EXISTS (
+            SELECT 1 FROM faq_cards WHERE updated_by = ${m.faqSeedUpdatedBy}
+          ) AS exists
+        `.execute(cfg.db);
+        if (!seedRes.rows[0]?.exists) {
+          allPresent = false;
+        }
+      }
       if (allPresent) applied.push(m.id);
       else pending.push(m.id);
     }
@@ -613,6 +660,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
   // Fail loud: any DB or query failure surfaces status = "unavailable" with null counts — never silent 0/0.
   let outboxErrorsStatus: "ok" | "unavailable" = "unavailable";
   let failedOutboxCount: number | null = null;
+  let failedByChannel: DeadLetterChannelSplit | null = null;
   let unknownOutboxCount: number | null = null;
   let pendingQueueDepth: number | null = null;
   let oldestPendingLagSeconds: number | null = null;
@@ -625,9 +673,16 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           to_regclass('public.persistence_events') IS NOT NULL AS ev_exists
       `.execute(cfg.db);
       if (hasTables.rows[0]?.eff_exists && hasTables.rows[0]?.ev_exists) {
-        const effRes = await sql<{ state: string; cnt: string; last_at: string | null; oldest_created_at: string | null }>`
+        const effRes = await sql<{
+          state: string;
+          channel: "telegram" | "whatsapp";
+          cnt: string;
+          last_at: string | null;
+          oldest_created_at: string | null;
+        }>`
           SELECT
             e.envelope->>'state' AS state,
+            CASE WHEN ev.conversation_id LIKE 'conv_tg_%' THEN 'telegram' ELSE 'whatsapp' END AS channel,
             COUNT(*)::text AS cnt,
             MAX(COALESCE(e.envelope->'history'->-1->>'at', e.envelope->>'created_at')) AS last_at,
             MIN(e.envelope->>'created_at') AS oldest_created_at
@@ -636,26 +691,34 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           WHERE ev.environment = ${cfg.environment}
             AND e.kind = 'reply'
             AND e.envelope->>'state' IN ('pending', 'failed', 'unknown')
-          GROUP BY e.envelope->>'state'
+          GROUP BY 1, 2
         `.execute(cfg.db);
         let failed = 0;
+        let failedTg = 0;
+        let failedWa = 0;
         let unknown = 0;
         let pending = 0;
         let oldestPendingIso: string | null = null;
         for (const r of effRes.rows) {
+          const n = Number(r.cnt);
           if (r.state === "failed") {
-            failed = Number(r.cnt);
+            failed += n;
+            if (r.channel === "telegram") failedTg += n;
+            else failedWa += n;
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
           } else if (r.state === "unknown") {
-            unknown = Number(r.cnt);
+            unknown += n;
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
           } else if (r.state === "pending") {
-            pending = Number(r.cnt);
-            oldestPendingIso = r.oldest_created_at;
+            pending += n;
+            if (r.oldest_created_at && (!oldestPendingIso || r.oldest_created_at < oldestPendingIso)) {
+              oldestPendingIso = r.oldest_created_at;
+            }
           }
         }
         outboxErrorsStatus = "ok";
         failedOutboxCount = failed;
+        failedByChannel = { telegram: failedTg, whatsapp: failedWa };
         unknownOutboxCount = unknown;
         pendingQueueDepth = pending;
         if (pending > 0 && oldestPendingIso) {
@@ -670,6 +733,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     } catch {
       outboxErrorsStatus = "unavailable";
       failedOutboxCount = null;
+      failedByChannel = null;
       unknownOutboxCount = null;
       pendingQueueDepth = null;
       oldestPendingLagSeconds = null;
@@ -796,6 +860,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       pending_queue_depth: pendingQueueDepth,
       oldest_pending_lag_seconds: oldestPendingLagSeconds,
       dead_letter_failed_count: failedOutboxCount,
+      dead_letter_by_channel: failedByChannel,
       unknown_count: unknownOutboxCount,
       ticks_total: timerSnap?.ticks_total ?? 0,
       skipped_overlaps_total: timerSnap?.skipped_overlaps_total ?? 0,
@@ -807,6 +872,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     recent_errors: {
       status: outboxErrorsStatus,
       failed_outbox_count: failedOutboxCount,
+      failed_by_channel: failedByChannel,
       unknown_outbox_count: unknownOutboxCount,
       last_failed_at: lastFailedAt,
       telegram_last_error: tgWebhookInfo.last_error_message,
@@ -817,6 +883,97 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       pulls_url: "https://github.com/lukevforstman/worker-desk/pulls",
       logs_url: sanitizePublicUrl(env.ADMIN_LOGS_URL, secretTokens),
       not_collected_in_container: ["sibling_docker_containers", "container_logs", "remote_main_sha"],
+    },
+  };
+}
+
+/**
+ * Lightweight, strictly non-secret, zero-PII operational status for Staff Desk (/api/cases).
+ * Never exposes tokens, raw URLs, admin-only metadata, or restricted queue details.
+ */
+export async function collectDeskRuntimeStatus(cfg: {
+  db: Kysely<PersistenceDatabase>;
+  environment: Environment;
+  env?: NodeJS.ProcessEnv;
+  classifierTelemetry?: ClassifierTelemetry;
+  dispatchTimerTelemetry?: DispatchTimerTelemetry;
+  probeTelegramWebhook?: (botToken: string) => Promise<TelegramWebhookProbeResult>;
+}): Promise<DeskRuntimeStatus> {
+  const env = cfg.env ?? process.env;
+  const clsSnap = cfg.classifierTelemetry ? cfg.classifierTelemetry.snapshot() : resolveClassifierHealthFromEnv(env);
+  const intakeEnabled = parseIntakeConversationEnabled(env.INTAKE_CONVERSATION_ENABLED);
+  const telegramEnabled = parseBoolFlag(env.TELEGRAM_ENABLED);
+  const telegramBotToken = typeof env.TELEGRAM_BOT_TOKEN === "string" ? env.TELEGRAM_BOT_TOKEN.trim() : "";
+  const telegramApiBaseUrl = (env.TELEGRAM_API_BASE_URL ?? "").trim() || "https://api.telegram.org";
+  const probeTg = cfg.probeTelegramWebhook ?? ((tok: string) => defaultProbeTelegramWebhook(tok, telegramApiBaseUrl));
+
+  let webhook: DeskRuntimeStatus["webhook"];
+  if (!telegramEnabled) {
+    webhook = { status: "disabled", pending_update_count: null, has_error: false };
+  } else if (!telegramBotToken) {
+    webhook = { status: "unconfigured", pending_update_count: null, has_error: false };
+  } else {
+    try {
+      const wh = await probeTg(telegramBotToken);
+      webhook = {
+        status: wh.status === "ok" && wh.url_configured && !wh.has_last_error ? "ok" : wh.status === "disabled" || wh.status === "unconfigured" ? wh.status : "error",
+        pending_update_count: wh.pending_update_count,
+        has_error: wh.has_last_error || wh.status === "error",
+      };
+    } catch {
+      webhook = { status: "error", pending_update_count: null, has_error: true };
+    }
+  }
+
+  let dispatchStatus: "ok" | "warn" | "unavailable" = "unavailable";
+  let pendingCount: number | null = null;
+  let deadLetterTelegram: number | null = null;
+  let deadLetterWhatsapp: number | null = null;
+  const timerSnap = cfg.dispatchTimerTelemetry?.snapshot();
+  try {
+    const effRes = await sql<{ state: string; channel: "telegram" | "whatsapp"; cnt: string }>`
+      SELECT
+        e.envelope->>'state' AS state,
+        CASE WHEN ev.conversation_id LIKE 'conv_tg_%' THEN 'telegram' ELSE 'whatsapp' END AS channel,
+        COUNT(*)::text AS cnt
+      FROM persistence_effects e
+      JOIN persistence_events ev ON ev.event_id = e.event_id
+      WHERE ev.environment = ${cfg.environment}
+        AND e.kind = 'reply'
+        AND e.envelope->>'state' IN ('pending', 'failed', 'unknown')
+      GROUP BY 1, 2
+    `.execute(cfg.db);
+    let pend = 0;
+    let tgFail = 0;
+    let waFail = 0;
+    let unk = 0;
+    for (const r of effRes.rows) {
+      const n = Number(r.cnt);
+      if (r.state === "pending") pend += n;
+      else if (r.state === "unknown") unk += n;
+      else if (r.state === "failed") {
+        if (r.channel === "telegram") tgFail += n;
+        else waFail += n;
+      }
+    }
+    pendingCount = pend;
+    deadLetterTelegram = tgFail;
+    deadLetterWhatsapp = waFail;
+    dispatchStatus = timerSnap?.last_error || tgFail > 0 || unk > 0 ? "warn" : "ok";
+  } catch {
+    dispatchStatus = "unavailable";
+  }
+
+  return {
+    classifier_mode: clsSnap.mode,
+    intake_enabled: intakeEnabled,
+    webhook,
+    dispatch: {
+      status: dispatchStatus,
+      timer_running: timerSnap?.timer_running ?? false,
+      pending_count: pendingCount,
+      dead_letter_telegram: deadLetterTelegram,
+      dead_letter_whatsapp: deadLetterWhatsapp,
     },
   };
 }

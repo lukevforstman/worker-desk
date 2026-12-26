@@ -75,6 +75,7 @@
       dispQueueDepth: "Pending queue depth",
       dispOldestLag: "Oldest pending lag",
       dispDeadLetter: "Dead-letter (failed)",
+      dispDeadLetterByCh: "Dead-letter by channel",
       dispLastTick: "Last tick",
       dispLastError: "Last dispatch error",
       cardFaq: "FAQ Sync State",
@@ -89,6 +90,7 @@
       faqByEnv: "Cards by environment",
       cardErrors: "Recent Delivery Errors",
       failedOutbox: "Failed replies",
+      failedByCh: "Failed by channel",
       unknownOutbox: "Unconfirmed replies",
       lastFailedAt: "Latest delivery issue",
       telegramErr: "Telegram API error",
@@ -172,6 +174,7 @@
       dispQueueDepth: "Wachtrij (in afwachting)",
       dispOldestLag: "Oudste vertraging",
       dispDeadLetter: "Mislukt (dead-letter)",
+      dispDeadLetterByCh: "Mislukt per kanaal",
       dispLastTick: "Laatste cyclus",
       dispLastError: "Laatste verzendfout",
       cardFaq: "FAQ-synchronisatie",
@@ -186,6 +189,7 @@
       faqByEnv: "Kaarten per omgeving",
       cardErrors: "Recente Bezorgfouten",
       failedOutbox: "Mislukte antwoorden",
+      failedByCh: "Mislukt per kanaal",
       unknownOutbox: "Onbevestigde antwoorden",
       lastFailedAt: "Laatste bezorgprobleem",
       telegramErr: "Telegram API-fout",
@@ -368,6 +372,12 @@
         ? badge("ok", t.none)
         : badge("warn", String(errTotal));
 
+    const dispByChText = dispUnavailable || !disp.dead_letter_by_channel
+      ? t.statusUnavailable
+      : `Telegram: ${disp.dead_letter_by_channel.telegram} · WhatsApp/WAHA: ${disp.dead_letter_by_channel.whatsapp}`;
+    const errByChText = errUnavailable || !errs.failed_by_channel
+      ? t.statusUnavailable
+      : `Telegram: ${errs.failed_by_channel.telegram} · WhatsApp/WAHA: ${errs.failed_by_channel.whatsapp}`;
     const refs = data.references;
 
     $("#admGrid").innerHTML = `
@@ -434,6 +444,7 @@
         </dl>
         <ul class="adm-list">
           ${mig.applied.map((m) => `<li class="adm-chip">${esc(m.slice(0, 4))}</li>`).join("")}
+          ${(mig.pending || []).map((m) => `<li class="adm-chip adm-chip-pending">${esc(m.slice(0, 4))}</li>`).join("")}
         </ul>
       </section>
 
@@ -488,6 +499,7 @@
           <dt>${esc(t.dispQueueDepth)}</dt><dd>${esc(dispUnavailable ? t.statusUnavailable : disp.pending_queue_depth)}</dd>
           <dt>${esc(t.dispOldestLag)}</dt><dd>${esc(dispUnavailable ? t.statusUnavailable : `${disp.oldest_pending_lag_seconds ?? 0} s`)}</dd>
           <dt>${esc(t.dispDeadLetter)}</dt><dd>${esc(dispUnavailable ? t.statusUnavailable : disp.dead_letter_failed_count)}</dd>
+          <dt>${esc(t.dispDeadLetterByCh)}</dt><dd>${esc(dispByChText)}</dd>
           <dt>${esc(t.dispLastTick)}</dt><dd>${esc(formatTime(disp.last_tick_at))}</dd>
           <dt>${esc(t.dispLastError)}</dt><dd>${esc(disp.last_error || t.none)}</dd>
         </dl>
@@ -518,6 +530,7 @@
         </div>
         <dl class="adm-kv">
           <dt>${esc(t.failedOutbox)}</dt><dd>${esc(errUnavailable ? t.statusUnavailable : errs.failed_outbox_count)}</dd>
+          <dt>${esc(t.failedByCh)}</dt><dd>${esc(errByChText)}</dd>
           <dt>${esc(t.unknownOutbox)}</dt><dd>${esc(errUnavailable ? t.statusUnavailable : errs.unknown_outbox_count)}</dd>
           <dt>${esc(t.lastFailedAt)}</dt><dd>${esc(errUnavailable ? t.statusUnavailable : formatTime(errs.last_failed_at))}</dd>
           <dt>${esc(t.telegramErr)}</dt><dd>${esc(errs.telegram_last_error || t.none)}</dd>
