@@ -1,13 +1,13 @@
 # STATE
 
-_Updated 2026-12-26 (WO-1b CI, Postgres integration, fail-closed kill switch & Telegram attachment gate, authorized by Luke)._
+_Updated 2026-12-26 (WO-2 accidents and complaints policy gate, authorized by Luke)._
 
 **Truth model:** GitHub is the source of truth for the build. Notion is client presentation only (never build from Notion). Written state in Git survives LLM swaps; mark unverified facts `UNVERIFIED`.
 
 ## Verified revisions
 
-- **Stable `main` base:** `6761545550021e6d405f70b8454b3aaeefbfc4c5` (`6761545`, PR #51 WO-1a clean core foundation merged on top of PR #50 `5d52965` ENG-00 repo hygiene).
-- **Active Draft PR (`wo-1b/ci-integration-gate`):** Fail-closed kill switch, Telegram 1:1 attachment case+notice gate, `npm test` covering all contract + unit suites (including WO-1a & WO-1b), and full GitHub Actions CI gate with Postgres service container + all PostgreSQL integration suites (zero test files outside the gate). Pending independent ENG-04 review and Luke merge decision.
+- **Stable `main` base:** `8efeeb34ff3baa569fadca5f76c5c4a166f2a453` (`8efeeb3`, PR #52 WO-1b fail-closed kill switch, Telegram attachment gate & full Postgres CI merged on top of PR #51 `6761545` WO-1a and PR #50 `5d52965` ENG-00).
+- **Active Draft PR (`wo-2/accidents-complaints`):** Single policy engine accident/danger detection (`SUP-12` urgent + `"Call 112"` safety text; EN + `UNVERIFIED` NL/PL/RO/LV), personal-problem & complaint detection before FAQ, whole-message FAQ matching after polite-word stripping, strict English-only automated answers (non-English opens human case). Pending independent ENG-04 review and Luke merge decision.
 - **Live staging server:** older `b044f183c06037f6c6a30c434266cffa66c0719a` (`b044f18`). **Do not deploy** without explicit Luke approval.
 - **Applied migrations:** `0001` through `0008` (immutable; next free migration is `0009`).
 - **Frozen contracts:** `contracts/` v1.0 (`inbound-event`, `conversation`, `case`, `reply`, `faq-card`, `action`, `states.md`).
@@ -16,8 +16,6 @@ _Updated 2026-12-26 (WO-1b CI, Postgres integration, fail-closed kill switch & T
 ## Closed PRs (do not reopen, merge, or continue)
 
 - **PR #44, #45, #47, #48, #49:** Closed by Luke's decision (2026-12-26).
-- **Reference only:**
-  - `origin/eng-02/qwen-fallback` (`12e5369`): phrase list in `src/core/ai/turn-plan.ts` (L65, L156–368) for WO-2 reuse (`NL/PL/RO/LV` phrases remain `UNVERIFIED` by native speakers).
 
 ## Approved decisions (Luke, 2026-12-26)
 
@@ -35,10 +33,11 @@ One small PR per slice, failing test first, independent ENG-04 review `PASS` on 
 
 1. **ENG-00 (`5d52965`, PR #50):** MERGED — repo hygiene and root docs refresh.
 2. **WO-1a (`6761545`, PR #51):** MERGED — single `policy-engine.ts` (excluding `cold`/`doctor`/`gp`/`huisarts`/`absent`/`absence`), single `faq-resolver.ts`, single GDPR module (`desk/faq-gdpr-rules.cjs`) + `FAQ-BSN` educational whitelist, transcript redaction.
-3. **WO-1b (`wo-1b/ci-integration-gate`):** IN REVIEW (Draft PR) — fail-closed kill switch (empty/missing row = OFF; inbound & outbound), Telegram 1:1 attachment case+notice gate, `npm test` + GitHub Actions CI covering 100% of unit and PostgreSQL integration tests (including Postgres service container).
-4. **WO-2 → WO-7:** Topic phrases + whole-message FAQ match (`WO-2`), universal case + safety 112 notices (`WO-3`), migration `0009` cards + `FAQ-WELCOME` + 30-day expiry health (`WO-4`), classifier refactor + DB-backed 3x eval (`WO-5`), gated classifier wiring off by default (`WO-6`), 30s outbox/disclosure timer (`WO-7`).
+3. **WO-1b (`8efeeb3`, PR #52):** MERGED — fail-closed kill switch (empty/missing row = OFF; inbound & outbound), Telegram 1:1 attachment case+notice gate, `npm test` + GitHub Actions CI covering 100% of unit and PostgreSQL integration tests (4/4 jobs green, incl. Postgres service container).
+4. **WO-2 (`wo-2/accidents-complaints`):** IN REVIEW (Draft PR) — accident/danger phrases (`SUP-12` urgent + `"Call 112"` text; NL/PL/RO/LV `UNVERIFIED` native review), complaint/personal-problem detection before FAQ, whole-message FAQ matching, strict English-only automated answers.
+5. **WO-3 → WO-7:** Universal case + safety 112 notices (`WO-3`), migration `0009` cards + `FAQ-WELCOME` + 30-day expiry health (`WO-4`), classifier refactor + DB-backed 3x eval (`WO-5`), gated classifier wiring off by default (`WO-6`), 30s outbox/disclosure timer (`WO-7`).
 
-## Open conflicts to decide before WO-2
+## Open conflicts to decide before WO-3 / WO-5
 
 - Non-English auto-FAQ (`cand primesc salariul` / multilingual `FAQ-WELCOME` aliases) vs frozen `contracts/states.md` I5 (`en` only, escalate unsupported locales).
 - Model-originated `danger` → `create_case(SUP-12, urgent)` vs `ADR-002` #3 ("never through the model").
