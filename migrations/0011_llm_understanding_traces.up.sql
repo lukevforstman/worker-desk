@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS llm_understanding_traces (
     trace_id UUID PRIMARY KEY,
     event_id UUID NOT NULL REFERENCES persistence_events(event_id) ON DELETE CASCADE,
     conversation_id TEXT NOT NULL REFERENCES persistence_conversations(conversation_id) ON DELETE CASCADE,
-    case_id UUID NULL REFERENCES persistence_cases(case_id) ON DELETE SET NULL,
+    case_id TEXT NULL REFERENCES persistence_cases(case_id) ON DELETE SET NULL,
     environment TEXT NOT NULL CHECK (environment IN ('local', 'staging', 'production')),
     mode TEXT NOT NULL CHECK (mode IN ('shadow', 'on')),
     stage TEXT NOT NULL DEFAULT 'initial' CHECK (stage IN ('initial', 'post_intake_recheck')),
