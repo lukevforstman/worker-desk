@@ -147,7 +147,7 @@ export async function startIntakeSessionInTx(
       updated_at
     ) VALUES (
       ${sessionId}::uuid,
-      ${input.caseId}::uuid,
+      ${input.caseId},
       ${input.conversationId},
       ${input.environment},
       ${input.topic},
@@ -425,7 +425,7 @@ export async function getBulkCaseIntakeBadges(
       COUNT(DISTINCT a.step)::text AS answered_count
     FROM case_intake_sessions s
     LEFT JOIN case_intake_answers a ON a.session_id = s.session_id
-    WHERE s.case_id = ANY(${caseIds as string[]}::uuid[])
+    WHERE s.case_id = ANY(${caseIds as string[]}::text[])
     GROUP BY s.case_id, s.status, s.max_steps
   `.execute(db);
 

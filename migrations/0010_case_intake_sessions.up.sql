@@ -6,7 +6,7 @@
 
 CREATE TABLE IF NOT EXISTS case_intake_sessions (
   session_id uuid PRIMARY KEY,
-  case_id uuid NOT NULL UNIQUE REFERENCES persistence_cases(case_id) ON DELETE CASCADE,
+  case_id text NOT NULL UNIQUE REFERENCES persistence_cases(case_id) ON DELETE CASCADE,
   conversation_id text NOT NULL REFERENCES persistence_conversations(conversation_id),
   environment text NOT NULL CHECK (environment IN ('local', 'staging')),
   topic text NOT NULL CHECK (topic IN ('pay', 'housing', 'transport', 'general')),
