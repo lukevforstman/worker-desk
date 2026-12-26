@@ -579,12 +579,19 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const resumeMatch = path.match(/^\/api\/cases\/([^/]+)\/resume$/);
         if (req.method === "POST" && resumeMatch) {
           const body = await readJson(req);
+          const caseId = decodeURIComponent(resumeMatch[1]!);
           const result = await transitionCase(db, {
             kind: "resume",
-            case_id: decodeURIComponent(resumeMatch[1]!),
+            case_id: caseId,
             expected_version: Number(body.expected_version),
             scope,
             at: nowIso,
+          });
+          await updateCaseTriageMeta(db, {
+            case_id: caseId,
+            scope,
+            at: nowIso,
+            patch: { waiting_on: "none", waiting_since: null },
           });
           sendJson(res, 200, { ok: true, result });
           return;

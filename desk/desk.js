@@ -303,6 +303,7 @@
       routeNoAccessBody: "This case belongs to a restricted queue outside your permissions.",
       backToBoardBtn: "Back to board",
       titleBase: "Worker Desk · Flextalent4U",
+      urgentAlertPill: "{n} urgent",
       outcomes: [
         ["answered", "Answered the question"],
         ["action_completed", "Fixed by our team"],
@@ -612,6 +613,7 @@
       routeNoAccessBody: "Deze melding staat in een beperkte wachtrij buiten jouw rechten.",
       backToBoardBtn: "Terug naar bord",
       titleBase: "Worker Desk · Flextalent4U",
+      urgentAlertPill: "{n} spoed",
       outcomes: [
         ["answered", "Vraag beantwoord"],
         ["action_completed", "Opgelost door ons team"],
@@ -700,6 +702,7 @@
     faqEdit: null, // { key, vals } keeps typed values when going back from the check step
     faqNoChange: null, // key of the answer where "Check change" found nothing to save
     selectedFaqKey: initialRoute.kind === "faqs" && initialRoute.cardId && initialRoute.locale ? `${initialRoute.cardId}::${initialRoute.locale}` : null,
+    faqCardOpen: Boolean(initialRoute.kind === "faqs" && initialRoute.cardId && initialRoute.locale),
     faqHistory: [],
     faqError: "",
     showFaqImport: false,
@@ -1515,17 +1518,30 @@
     $("#dkMe").innerHTML = `<b>${esc(state.staff.displayName)}</b><small>${esc(state.lang === "nl" ? state.staff.roleNl : state.staff.roleEn)}</small>`;
     renderOverlays();
 
-    // Only show an alert bar if unconfirmed sends require manual review (no duplicated counts).
+    // Alert bar: unconfirmed sends (board) + zero-PII urgent count pill on phone (<768px) across all modes.
     const unknownCount = state.data.unknown_replies?.length || state.data.counts?.unknown_outbox || 0;
+    const urgentCount = (state.data.cases || []).filter((c) => c.state !== "resolved" && c.priority === "urgent").length;
+    const urgentPillHtml = urgentCount > 0
+      ? `<button type="button" class="btn btn-sm dk-urgent-pill" data-urgent-alert="1">${esc(fmt(L().urgentAlertPill, { n: urgentCount }))}</button>`
+      : "";
     const todayBar = $("#dkToday");
+    const todayParts = [];
     if (state.mode === "board" && unknownCount > 0) {
+      todayParts.push(`<button type="button" class="btn btn-danger" id="dkReconBtn">${esc(L().unconfirmedAlert)} (${unknownCount})</button>`);
+    }
+    if (urgentCount > 0) {
+      todayParts.push(`<button type="button" class="btn btn-sm dk-urgent-pill dk-today-urgent" data-urgent-alert="1">${esc(fmt(L().urgentAlertPill, { n: urgentCount }))}</button>`);
+    }
+    if (todayParts.length > 0) {
       todayBar.hidden = false;
-      todayBar.innerHTML = `<button type="button" class="btn btn-danger" id="dkReconBtn">${esc(L().unconfirmedAlert)} (${unknownCount})</button>`;
+      todayBar.classList.toggle("dk-today-mobile-only", !(state.mode === "board" && unknownCount > 0));
+      todayBar.innerHTML = todayParts.join("");
       if ($("#dkReconBtn")) {
         $("#dkReconBtn").onclick = () => { state.showReconcile = !state.showReconcile; render(); };
       }
     } else {
       todayBar.innerHTML = "";
+      todayBar.classList.remove("dk-today-mobile-only");
       todayBar.hidden = true;
     }
 
@@ -1563,6 +1579,7 @@
         <button type="button" data-mode="conversations" aria-pressed="${state.mode === "conversations"}">${esc(L().modeConversations)}${convBotBadge}</button>
         <button type="button" data-mode="faqs" aria-pressed="${state.mode === "faqs"}">${esc(L().modeFaqs)}</button>
       </div>
+      ${urgentPillHtml}
       ${rtHtml}
       <button type="button" class="btn btn-sm dk-refresh-btn" id="dkRefreshBtn" data-act="refresh">${esc(L().refresh)}</button>`;
 
@@ -2114,6 +2131,7 @@
   }
 
   function renderFaqListAndEditor() {
+    $("#dkApp").classList.toggle("open-case", Boolean(state.faqCardOpen && state.selectedFaqKey));
     const fd = state.faqData || { cards: [], conflicts: [], servable_count: 0, total_count: 0 };
     if (state.faqLang !== "all" && !fd.cards.some((c) => c.locale === state.faqLang)) state.faqLang = "all";
     const topicCount = new Set(fd.cards.map((c) => c.intent)).size;
@@ -3239,9 +3257,9 @@
     state.routeError = null;
     $("#dkApp").classList.remove("open-case");
     if (state.mode === "faqs") {
+      state.faqCardOpen = false;
       if (!opts.fromPopstate) {
-        const parts = state.selectedFaqKey ? state.selectedFaqKey.split("::") : [];
-        pushRoutePath({ kind: "faqs", cardId: parts[0] || null, locale: parts[1] || null });
+        pushRoutePath({ kind: "faqs", cardId: null, locale: null });
       }
       void refreshFaqs();
       return;
@@ -3286,7 +3304,10 @@
     }
     if (route.kind === "faqs") {
       state.mode = "faqs";
-      const key = route.cardId && route.locale ? `${route.cardId}::${route.locale}` : undefined;
+      const hasCard = Boolean(route.cardId && route.locale);
+      state.faqCardOpen = hasCard;
+      $("#dkApp").classList.toggle("open-case", hasCard);
+      const key = hasCard ? `${route.cardId}::${route.locale}` : undefined;
       void refreshFaqs(key);
     }
   });
@@ -3335,6 +3356,7 @@
   if (controlsBtnEl) {
     controlsBtnEl.onclick = () => {
       state.controlsOpen = !state.controlsOpen;
+      if (state.controlsOpen) state.menuOpen = false;
       state.killSwitchConfirm = false;
       render();
     };
@@ -3556,6 +3578,7 @@
     if (faqRow) {
       state.faqError = "";
       state.faqNoChange = null;
+      state.faqCardOpen = true;
       $("#dkApp").classList.add("open-case");
       const nextKey = faqRow.dataset.faqKey || faqRow.dataset.faqOpen;
       const parts = String(nextKey || "").split("::");
@@ -3770,6 +3793,7 @@
     if (!act) return;
     if (act.dataset.act === "back") {
       if (state.mode === "faqs") {
+        state.faqCardOpen = false;
         $("#dkApp").classList.remove("open-case");
         pushRoutePath({ kind: "faqs", cardId: null, locale: null });
         return;
@@ -3892,10 +3916,15 @@
     setMode(b.dataset.ptab === "faqs" ? "faqs" : b.dataset.ptab === "conversations" ? "conversations" : "board");
   };
 
-  // Delegated handlers for Conversations mode (tab switch, filter pills, row selection, escalate to case)
+  // Delegated handlers for Conversations mode + zero-PII urgent count pill
   document.addEventListener("click", (e) => {
     const target = e.target;
     if (!target || typeof target.closest !== "function") return;
+    const urgBtn = target.closest("[data-urgent-alert]");
+    if (urgBtn) {
+      setMode("board");
+      return;
+    }
     const modeBtn = target.closest("[data-mode]");
     if (modeBtn && modeBtn.id !== "dkApp") {
       setMode(modeBtn.dataset.mode);

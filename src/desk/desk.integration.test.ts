@@ -1006,6 +1006,25 @@ test("Spec 002 Slice 1 (T007/T021/T025): Desk SPA routes vs 404 assets & /admin 
     assert.equal((detailAfterWait.json.case as Record<string, unknown>).state, "waiting");
     assert.equal((detailAfterWait.json.triage as Record<string, unknown>).waiting_on, "internal");
 
+    // T033 (Phase 9 Convergence F1): POST /api/cases/:id/resume clears waiting_on="none" and waiting_since=null
+    // so resumed case leaves Waiting column and returns to Mine on the Board.
+    const okResume = await apiReq(base1, `/api/cases/${caseId}/resume`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 2 },
+    });
+    assert.equal(okResume.status, 200);
+    const detailAfterResume = await apiReq(base1, `/api/cases/${caseId}`, { cookie: joost });
+    assert.equal(detailAfterResume.status, 200);
+    assert.equal((detailAfterResume.json.case as Record<string, unknown>).state, "claimed");
+    assert.equal((detailAfterResume.json.triage as Record<string, unknown>).waiting_on, "none");
+    assert.equal((detailAfterResume.json.triage as Record<string, unknown>).waiting_since, null);
+    const casesAfterResume = await apiReq(base1, "/api/cases", { cookie: joost });
+    const resumedRow = (casesAfterResume.json.cases as Array<Record<string, unknown>>).find((c) => c.case_id === caseId);
+    assert.equal(resumedRow?.state, "claimed");
+    assert.equal(resumedRow?.waiting_on, "none");
+    assert.equal(resumedRow?.waiting_since, null);
+
     // T025: Persistent desk_staff_duty survives fresh createDeskServer restart
     const dutyOff = await apiReq(base1, "/api/staff/duty", {
       method: "POST",
