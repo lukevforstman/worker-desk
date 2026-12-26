@@ -58,6 +58,8 @@
       faqDraft: "Draft",
       faqRetired: "Retired",
       faqConflicts: "Conflicts",
+      faqExpiringSoon: "Expiring within 30 days",
+      faqExpired: "Expired (not served)",
       faqByEnv: "Cards by environment",
       cardErrors: "Recent Delivery Errors",
       failedOutbox: "Failed replies",
@@ -127,6 +129,8 @@
       faqDraft: "Concept",
       faqRetired: "Uit gebruik",
       faqConflicts: "Conflicten",
+      faqExpiringSoon: "Verloopt binnen 30 dagen",
+      faqExpired: "Verlopen (niet verstuurd)",
       faqByEnv: "Kaarten per omgeving",
       cardErrors: "Recente Bezorgfouten",
       failedOutbox: "Mislukte antwoorden",
@@ -225,11 +229,17 @@
           : badge("err", t.statusUnavailable);
 
     const faq = data.faq_sync;
+    const faqExpired = Number(faq.expired_cards_count ?? 0);
+    const faqExpiringSoon = Number(faq.expiring_within_30d_count ?? 0);
     const faqBadge = !faq.table_present
       ? badge("err", t.statusUnavailable)
       : faq.conflicts_count > 0
         ? badge("warn", `${faq.conflicts_count} ${t.faqConflicts}`)
-        : badge("ok", `${faq.servable_cards}/${faq.total_cards}`);
+        : faqExpired > 0
+          ? badge("warn", `${faqExpired} ${t.faqExpired}`)
+          : faqExpiringSoon > 0
+            ? badge("warn", `${faqExpiringSoon} ${t.faqExpiringSoon}`)
+            : badge("ok", `${faq.servable_cards}/${faq.total_cards}`);
 
     const errs = data.recent_errors;
     const errUnavailable = errs.status !== "ok";
@@ -334,6 +344,8 @@
           <dt>${esc(t.faqDraft)}</dt><dd>${faq.draft_cards}</dd>
           <dt>${esc(t.faqRetired)}</dt><dd>${faq.retired_cards}</dd>
           <dt>${esc(t.faqConflicts)}</dt><dd>${faq.conflicts_count}</dd>
+          <dt>${esc(t.faqExpiringSoon)}</dt><dd>${faqExpiringSoon}</dd>
+          <dt>${esc(t.faqExpired)}</dt><dd>${faqExpired}</dd>
           <dt>${esc(t.faqByEnv)}</dt><dd>local: ${faq.by_environment.local} · staging: ${faq.by_environment.staging}</dd>
         </dl>
       </section>

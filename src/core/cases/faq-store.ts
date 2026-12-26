@@ -8,7 +8,9 @@ import addFormatsModule from "ajv-formats";
 import { sql, type Kysely } from "kysely";
 import {
   evaluateFaqCardEligibility,
+  getFaqExpiryStatus,
   resolveApprovedFaqByIntent,
+  type FaqExpiryState,
   type FaqIneligibilityReason,
 } from "../faq/faq-resolver.ts";
 import {
@@ -69,6 +71,8 @@ export interface FaqCardListItem extends FaqCardRecord {
   conflict: boolean;
   conflicting_card_ids: string[];
   history_count: number;
+  expiry_status: FaqExpiryState;
+  days_until_review: number | null;
 }
 
 export interface FaqConflictSummary {
@@ -258,6 +262,8 @@ export async function listFaqCards(
   conflicts: FaqConflictSummary[];
   servable_count: number;
   total_count: number;
+  expiring_soon_count: number;
+  expired_count: number;
 }> {
   await ensureFaqCardsTable(db);
   const evaluationNow = options.now ?? new Date();
@@ -290,11 +296,14 @@ export async function listFaqCards(
   const cards: FaqCardListItem[] = current.map((c) => {
     const groupIds = c.status === "approved" ? conflictMap.get(`${c.intent}\n${c.locale}`) : undefined;
     const isConflict = Boolean(groupIds && groupIds.length > 1);
+    const expiry = getFaqExpiryStatus(c, evaluationNow);
     return {
       ...c,
       conflict: isConflict,
       conflicting_card_ids: isConflict ? groupIds!.filter((id) => id !== c.card_id) : [],
       history_count: histCounts.get(`${c.card_id}\n${c.locale}`) ?? 1,
+      expiry_status: expiry.status,
+      days_until_review: expiry.days_until_review,
     };
   });
 
@@ -303,7 +312,20 @@ export async function listFaqCards(
       !c.conflict &&
       evaluateFaqCardEligibility(c, { now: evaluationNow, environment, requireSynthetic: false }).eligible,
   ).length;
-  return { cards, conflicts, servable_count, total_count: cards.length };
+  const expiring_soon_count = cards.filter(
+    (c) => c.status === "approved" && c.expiry_status === "expiring_soon",
+  ).length;
+  const expired_count = cards.filter(
+    (c) => c.status === "approved" && c.expiry_status === "expired",
+  ).length;
+  return {
+    cards,
+    conflicts,
+    servable_count,
+    total_count: cards.length,
+    expiring_soon_count,
+    expired_count,
+  };
 }
 
 export async function getFaqCardHistory(

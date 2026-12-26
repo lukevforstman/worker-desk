@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sql, type Kysely } from "kysely";
+import { evaluateFaqCardEligibility, getFaqExpiryStatus } from "../core/faq/faq-resolver.ts";
 import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
 
 export interface LocalServiceProbeResult {
@@ -80,6 +81,9 @@ export interface AdminHealthSnapshot {
     draft_cards: number;
     retired_cards: number;
     conflicts_count: number;
+    expiring_within_30d_count: number;
+    expired_cards_count: number;
+    synthetic_cards_count: number;
     by_environment: { local: number; staging: number };
   };
   recent_errors: {
@@ -471,6 +475,9 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     draft_cards: 0,
     retired_cards: 0,
     conflicts_count: 0,
+    expiring_within_30d_count: 0,
+    expired_cards_count: 0,
+    synthetic_cards_count: 0,
     by_environment: { local: 0, staging: 0 },
   };
   if (pgStatus === "ok") {
@@ -491,8 +498,23 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           if (r.environment === "staging") byEnv.staging = Number(r.cnt);
         }
 
-        const curRows = await sql<{ status: string; intent: string; locale: string }>`
-          SELECT status, intent, locale
+        const curRows = await sql<{
+          card_id: string;
+          version: number;
+          status: string;
+          intent: string;
+          locale: string;
+          text: string;
+          approved_by: string | null;
+          effective_from: string;
+          review_by: string;
+          synthetic: boolean;
+        }>`
+          SELECT
+            card_id, version, status, intent, locale, text, approved_by,
+            effective_from::text AS effective_from,
+            review_by::text AS review_by,
+            synthetic
           FROM faq_cards
           WHERE environment = ${cfg.environment} AND is_current = true
         `.execute(cfg.db);
@@ -500,12 +522,19 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
         let approvedCards = 0;
         let draftCards = 0;
         let retiredCards = 0;
+        let expiringWithin30d = 0;
+        let expiredCards = 0;
+        let syntheticCards = 0;
         const approvedPairs = new Map<string, number>();
         for (const r of curRows.rows) {
+          if (r.synthetic) syntheticCards += 1;
           if (r.status === "approved") {
             approvedCards += 1;
             const k = `${r.intent}\n${r.locale}`;
             approvedPairs.set(k, (approvedPairs.get(k) ?? 0) + 1);
+            const exp = getFaqExpiryStatus(r, nowDate, 30);
+            if (exp.status === "expiring_soon") expiringWithin30d += 1;
+            else if (exp.status === "expired") expiredCards += 1;
           } else if (r.status === "draft") {
             draftCards += 1;
           } else if (r.status === "retired") {
@@ -513,10 +542,18 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           }
         }
         let conflictsCount = 0;
-        let servableCards = 0;
         for (const cnt of approvedPairs.values()) {
           if (cnt > 1) conflictsCount += 1;
-          else servableCards += 1;
+        }
+        let servableCards = 0;
+        for (const r of curRows.rows) {
+          if (r.status !== "approved") continue;
+          if ((approvedPairs.get(`${r.intent}\n${r.locale}`) ?? 0) > 1) continue;
+          const elig = evaluateFaqCardEligibility(
+            { ...r, version: Number(r.version), environment: cfg.environment, is_current: true },
+            { now: nowDate, environment: cfg.environment, requireSynthetic: false },
+          );
+          if (elig.eligible) servableCards += 1;
         }
         faqSync = {
           table_present: true,
@@ -527,6 +564,9 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           draft_cards: draftCards,
           retired_cards: retiredCards,
           conflicts_count: conflictsCount,
+          expiring_within_30d_count: expiringWithin30d,
+          expired_cards_count: expiredCards,
+          synthetic_cards_count: syntheticCards,
           by_environment: byEnv,
         };
       }

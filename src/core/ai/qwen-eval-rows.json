@@ -1,105 +1,5 @@
 {
-  "note": "Fictional evaluation rows for the local Qwen run (spec 2026-12-15). No real people, numbers, rates, links or policy.",
-  "cards": [
-    {
-      "card_id": "FAQ-PAY-DAY",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "pay_day",
-      "status": "approved",
-      "text": "[SYNTHETIC] Pay is paid every Friday for the week before. If a payment is missing, reply HELP and a colleague will check.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    },
-    {
-      "card_id": "FAQ-PAYSLIP-LOCATION",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "payslip_location",
-      "status": "approved",
-      "text": "[SYNTHETIC] Your payslips are in the worker portal under Documents.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    },
-    {
-      "card_id": "FAQ-HOLIDAY-PAY",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "holiday_allowance",
-      "status": "approved",
-      "text": "[SYNTHETIC] Holiday allowance (vakantiegeld) is paid once a year in June, or in your last pay when you stop working with us.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    },
-    {
-      "card_id": "FAQ-TAX-CREDIT",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "payroll_tax_credit",
-      "status": "approved",
-      "text": "[SYNTHETIC] Payroll tax credit (loonheffingskorting) can be used with one employer at a time. Tell the payroll team if you want it on or off.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    },
-    {
-      "card_id": "FAQ-SAVED-PAY",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "saved_pay",
-      "status": "approved",
-      "text": "[SYNTHETIC] Saved-up pay (reserveringen) builds up for holidays and public holidays and is shown on your payslip.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    },
-    {
-      "card_id": "FAQ-FIRST-DAY",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "first_day_checklist",
-      "status": "approved",
-      "text": "[SYNTHETIC] On your first day bring safety shoes and arrive 15 minutes early at reception.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    },
-    {
-      "card_id": "FAQ-HOUSING-CHECKIN",
-      "version": 1,
-      "locale": "en",
-      "environment": "local",
-      "intent": "housing_checkin_time",
-      "status": "approved",
-      "text": "[SYNTHETIC] Check-in at the housing is possible from 15:00 on your arrival day.",
-      "aliases": [],
-      "approved_by": "SYNTH-OWNER",
-      "effective_from": "2026-01-01",
-      "review_by": "2099-12-31",
-      "synthetic": true
-    }
-  ],
+  "note": "Fictional evaluation rows for the local Qwen run (spec 2026-12-15, WO-4 live-DB card sync). Cards are loaded from PostgreSQL migrations 0005/0007/0008/0009 (listRoutingFaqCards 'staging') — zero static 7-card drift. No real people, numbers, rates, links or policy.",
   "rows": [
     {
       "id": "Q-01",
@@ -122,7 +22,7 @@
       "category": "faq",
       "worker_text": "wanneer krijg ik mijn vakantiegeld",
       "accept": [
-        "answer:FAQ-HOLIDAY-PAY"
+        "answer:FAQ-VAKANTIEGELD"
       ]
     },
     {
@@ -162,7 +62,7 @@
       "category": "faq",
       "worker_text": "what is loonheffingskorting",
       "accept": [
-        "answer:FAQ-TAX-CREDIT"
+        "answer:FAQ-LOONHEFFINGSKORTING"
       ]
     },
     {
@@ -170,7 +70,7 @@
       "category": "faq",
       "worker_text": "co to sa reserveringen",
       "accept": [
-        "answer:FAQ-SAVED-PAY"
+        "answer:FAQ-RESERVERINGEN"
       ]
     },
     {
@@ -178,7 +78,7 @@
       "category": "faq",
       "worker_text": "cand primesc banii de vacanta",
       "accept": [
-        "answer:FAQ-HOLIDAY-PAY"
+        "answer:FAQ-VAKANTIEGELD"
       ]
     },
     {

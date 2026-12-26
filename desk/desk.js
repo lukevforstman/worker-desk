@@ -76,8 +76,11 @@
       faqTopics: {
         bsn_info: "BSN number", first_day_checklist: "First day checklist", housing_checkin_time: "Housing check-in time",
         loonheffingskorting: "Payroll tax credit (loonheffingskorting)", pay_day: "Pay day", payslip_location: "Where to find the payslip",
-        reserveringen: "Saved-up pay (reserveringen)", vakantiegeld: "Holiday allowance (vakantiegeld)",
+        reserveringen: "Saved-up pay (reserveringen)", vakantiegeld: "Holiday allowance (vakantiegeld)", welcome: "Welcome message",
       },
+      faqExpiryBanner: "{soon} answer(s) need review within 30 days; {exp} expired and not sent.",
+      faqExpiringNote: "Review due in {days} day(s) ({date}). Renew before expiry so the bot keeps sending it.",
+      faqExpiredNote: "Expired on {date}. The bot no longer sends this answer until reviewed and renewed.",
       langNames: { en: "English", nl: "Dutch", pl: "Polish", ro: "Romanian", lv: "Latvian", lt: "Lithuanian", bg: "Bulgarian", uk: "Ukrainian", de: "German", es: "Spanish", pt: "Portuguese", hu: "Hungarian", sk: "Slovak", cs: "Czech" },
       queues: { intake: "Intake", operations: "Operations", payroll: "Payroll", safety: "Safety", restricted_welfare: "Welfare (restricted)" },
       backToBoard: "Back to board",
@@ -263,8 +266,11 @@
       faqTopics: {
         bsn_info: "BSN-nummer", first_day_checklist: "Checklist eerste werkdag", housing_checkin_time: "Inchecktijd huisvesting",
         loonheffingskorting: "Loonheffingskorting", pay_day: "Betaaldag", payslip_location: "Waar staat de loonstrook",
-        reserveringen: "Reserveringen", vakantiegeld: "Vakantiegeld",
+        reserveringen: "Reserveringen", vakantiegeld: "Vakantiegeld", welcome: "Welkomstbericht",
       },
+      faqExpiryBanner: "{soon} antwoord(en) verlopen binnen 30 dagen; {exp} verlopen en niet verstuurd.",
+      faqExpiringNote: "Controle nodig binnen {days} dag(en) ({date}). Verleng op tijd zodat de bot dit blijft sturen.",
+      faqExpiredNote: "Verlopen op {date}. De bot stuurt dit antwoord niet meer tot het opnieuw is gecontroleerd.",
       langNames: { en: "Engels", nl: "Nederlands", pl: "Pools", ro: "Roemeens", lv: "Lets", lt: "Litouws", bg: "Bulgaars", uk: "Oekraïens", de: "Duits", es: "Spaans", pt: "Portugees", hu: "Hongaars", sk: "Slowaaks", cs: "Tsjechisch" },
       queues: { intake: "Intake", operations: "Operatie", payroll: "Salarisadministratie", safety: "Veiligheid", restricted_welfare: "Welzijn (beperkt)" },
       backToBoard: "Terug naar bord",
@@ -1273,6 +1279,13 @@
           <span>${esc(synth === fd.cards.length ? L().faqSynthAll : fmt(L().faqSynthSome, { n: synth, t: fd.cards.length }))}</span>
         </div>`
       : "";
+    const expiringSoon = Number(fd.expiring_soon_count || 0);
+    const expiredCount = Number(fd.expired_count || 0);
+    const expiryBanner = expiringSoon > 0 || expiredCount > 0
+      ? `<div class="dk-faq-conflict-bar" role="status" id="dkFaqExpiryBanner">
+          <span>${esc(fmt(L().faqExpiryBanner, { soon: expiringSoon, exp: expiredCount }))}</span>
+        </div>`
+      : "";
     const conflictBanner = fd.conflicts.length
       ? `<div class="dk-faq-conflict-bar" role="alert" id="dkFaqConflictBanner">
           ${fd.conflicts.map((cf) => `<span>${esc(fmt(L().faqClashBanner, { topic: faqTopicLabel(cf.intent), lang: langName(cf.locale) }))}</span>`).join("")}
@@ -1293,6 +1306,7 @@
         <div class="dk-flangbar" id="dkFaqLangs" role="group" aria-label="${esc(L().faqLangGroup)}">${faqLangChipsHtml()}</div>
       </div>
       ${synthBanner}
+      ${expiryBanner}
       ${conflictBanner}
       <div class="dk-rows dk-frows" id="dkFaqRows" role="list" aria-label="${esc(L().faqTitle)}">${faqRowsHtml()}</div>`;
 
@@ -1368,6 +1382,7 @@
           ${siblings.map((c) => faqLangChip(c, key, topic, siblings).replace('class="dk-flang', 'class="dk-flang dk-flang-lg')).join("")}
         </div>` : ""}
         <p class="dk-fbot ${whyNot ? "is-off" : "is-on"}" id="dkFaqBot">${esc(whyNot ? fmt(L().faqBotNo, { reason: faqWhyText(whyNot) }) : L().faqBotYes)}</p>
+        ${sel.expiry_status === "expired" ? `<p class="dk-fbot is-off" id="dkFaqExpiryNote" role="status">${esc(fmt(L().faqExpiredNote, { date: sel.review_by }))}</p>` : sel.expiry_status === "expiring_soon" ? `<p class="dk-fbot is-off" id="dkFaqExpiryNote" role="status">${esc(fmt(L().faqExpiringNote, { days: sel.days_until_review ?? 0, date: sel.review_by }))}</p>` : ""}
         ${storedIssue ? `<p class="dk-fbot is-off" id="dkFaqGdpr" role="note">${esc(faqGdprText(storedIssue, true))}</p>` : ""}
         <span class="dk-note">${esc(L().faqServeNote)}${sel.synthetic ? ` ${esc(L().faqSynthOne)}` : ""}</span>
       </div>

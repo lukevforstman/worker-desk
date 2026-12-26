@@ -765,8 +765,8 @@ test("Blocker 1 / Migration 0008 fresh-DB probe: fresh empty PostgreSQL + stagin
       conflicts: unknown[];
       cards: Array<{ card_id: string; locale: string; environment: string; status: string; synthetic: boolean }>;
     };
-    assert.equal(faqJson.total_count, 34, "Fresh DB staging launcher must seed & serve 34 total FAQs (4 + 30)");
-    assert.equal(faqJson.servable_count, 34, "Fresh DB staging launcher must seed & serve 34 servable FAQs");
+    assert.equal(faqJson.total_count, 35, "Fresh DB staging launcher must seed & serve 35 total FAQs (34 v2 + FAQ-WELCOME)");
+    assert.equal(faqJson.servable_count, 35, "Fresh DB staging launcher must seed & serve 35 servable FAQs");
     assert.equal(faqJson.conflicts.length, 0);
     assert.equal(faqJson.cards.every((c) => c.environment === "staging" && c.status === "approved" && c.synthetic === true), true);
   } finally {

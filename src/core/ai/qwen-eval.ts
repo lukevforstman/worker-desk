@@ -4,6 +4,15 @@
 // Exits 2 when Ollama or the model is not reachable; it never fakes results.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
+import { listRoutingFaqCards } from "../cases/faq-store.ts";
+import {
+  migrateFaqCards,
+  migrateFaqCardsStagingApprovedSeed,
+  migrateFaqCardsStagingSeed,
+  migrateFaqCardsV2,
+  openPersistenceDatabase,
+} from "../persistence/database.ts";
 import {
   containsSensitiveIdentifier,
   FORBIDDEN_INVENTED_POLICY_PATTERN,
@@ -47,6 +56,29 @@ function quantile(values: number[], q: number): number {
   return s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]!;
 }
 
+async function loadLiveStagingEvalCards(): Promise<RoutingCard[]> {
+  let container: StartedPostgreSqlContainer | undefined;
+  const externalUrl = process.env.DATABASE_URL?.trim();
+  const db = externalUrl
+    ? openPersistenceDatabase({ connectionString: externalUrl })
+    : openPersistenceDatabase({
+        connectionString: (container = await new PostgreSqlContainer("postgres:18.7-alpine").start()).getConnectionUri(),
+      });
+  try {
+    if (!externalUrl) {
+      await migrateFaqCards(db, "up");
+      await migrateFaqCardsStagingSeed(db, "up");
+      await migrateFaqCardsStagingApprovedSeed(db, "up");
+      await migrateFaqCardsV2(db, "up");
+    }
+    const all = await listRoutingFaqCards(db, "staging");
+    return all.filter((c) => c.locale === "en" && c.status === "approved" && c.card_id !== "FAQ-WELCOME");
+  } finally {
+    await db.destroy();
+    if (container) await container.stop();
+  }
+}
+
 async function main(): Promise<void> {
   const model = arg("model", process.env.OLLAMA_MODEL?.trim() || "qwen3:8b");
   const runs = Math.max(1, Number.parseInt(arg("runs", "3"), 10) || 3);
@@ -75,7 +107,8 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const data = JSON.parse(readFileSync(new URL("./qwen-eval-rows.json", import.meta.url), "utf8")) as { cards: RoutingCard[]; rows: EvalRow[] };
+  const data = JSON.parse(readFileSync(new URL("./qwen-eval-rows.json", import.meta.url), "utf8")) as { rows: EvalRow[] };
+  const liveCards = await loadLiveStagingEvalCards();
   const logs: OllamaLogEntry[] = [];
   const provider = createOllamaProvider({ baseUrl, model, timeoutMs, log: (e) => logs.push(e) });
 
@@ -92,7 +125,8 @@ async function main(): Promise<void> {
           raw_worker_text: row.worker_text,
           automation: row.automation ?? "auto",
           kill_switch_enabled: true,
-          approved_english_cards: [...data.cards, ...(row.extra_cards ?? [])],
+          environment: "staging",
+          approved_english_cards: [...liveCards, ...(row.extra_cards ?? [])],
         },
         provider,
       );
