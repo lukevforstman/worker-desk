@@ -266,17 +266,37 @@ test("E2E synthetic flow: signed HTTP webhook -> schema-valid payroll case + ack
     assert.equal(claimed.automation_state, "human");
 
     // 4. Subsequent NEW signed FAQ message (with stale external context automation='auto')
-    //    -> MUST create ZERO automatic FAQ replies; safety routing still works.
+    //    -> MUST create ZERO automatic FAQ replies; urgent SUP-12 safety routing still works
+    //    and queues its Call 112 safety reply (WO-3).
     assert.deepEqual(await postJson(url, metaFixture(FIXTURES.payslip)), { status: 200, json: { outcome: "processed" } });
     assert.deepEqual(await postJson(url, metaFixture(FIXTURES.safety)), { status: 200, json: { outcome: "processed" } });
 
-    const dispAfterTakeover = await dispatchPendingReplies(db, async () => {
-      assert.fail("No automatic FAQ reply may be dispatched after durable human takeover");
-    });
-    assert.deepEqual(dispAfterTakeover, { recovered: 0, attempted: 0, accepted: 0, failed: 0, unknown: 0 });
+    const sentAfterTakeover: OutboundSendRequest[] = [];
+    const dispAfterTakeover = await dispatchPendingReplies(
+      db,
+      async (req) => {
+        if (req.kind === "faq") {
+          assert.fail("No automatic FAQ reply may be dispatched after durable human takeover");
+        }
+        sentAfterTakeover.push(req);
+        return { ok: true, provider_message_id: `wamid.SYNTH-OUT-SAFE-${sentAfterTakeover.length}` };
+      },
+      { now: fixedNow },
+    );
+    assert.deepEqual(dispAfterTakeover, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
+    assert.equal(sentAfterTakeover[0]!.kind, "safety");
+    assert.ok(sentAfterTakeover[0]!.text.startsWith("Call 112"));
 
     const allReplies = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
-    assert.equal(allReplies.length, 1, "Only the original delivered payroll acknowledgment exists; 0 FAQ replies");
+    assert.equal(
+      allReplies.filter((r) => (r.envelope as Record<string, unknown>).kind === "faq").length,
+      0,
+      "0 automatic FAQ replies may exist after durable human takeover",
+    );
+    assert.deepEqual(
+      allReplies.map((r) => (r.envelope as Record<string, unknown>).kind).sort(),
+      ["acknowledgment", "safety"],
+    );
 
     // 5. Operator resolves the payroll case with confirmed human outcome
     const resolved = await transitionCase(db, {
@@ -374,15 +394,28 @@ test("Real dispatchPendingReplies vs claimCaseWithTakeover concurrent races: cla
     let releaseSend!: () => void;
     const allowSendFinish = new Promise<void>((r) => { releaseSend = r; });
 
+    let raceOutSeq = 0;
     const dispatchPromise = dispatchPendingReplies(
       poolDispB,
-      async () => {
-        await allowSendFinish;
-        return { ok: true, provider_message_id: "wamid.SYNTH-OUT-RACE-WIN" };
+      async (req) => {
+        if (req.kind === "faq") {
+          await allowSendFinish;
+        }
+        return { ok: true, provider_message_id: `wamid.SYNTH-OUT-RACE-WIN-${++raceOutSeq}` };
       },
       {
         now: fixedNow,
-        onClaimedSending: () => { signalSending(); },
+        onClaimedSending: async (eventId) => {
+          const eff = await reader!
+            .selectFrom("persistence_effects")
+            .select(["envelope"])
+            .where("event_id", "=", eventId)
+            .where("kind", "=", "reply")
+            .executeTakeFirst();
+          if ((eff?.envelope as Record<string, unknown> | undefined)?.kind === "faq") {
+            signalSending();
+          }
+        },
       },
     );
 
@@ -399,10 +432,13 @@ test("Real dispatchPendingReplies vs claimCaseWithTakeover concurrent races: cla
 
     releaseSend();
     const dispB = await dispatchPromise;
-    assert.deepEqual(dispB, { recovered: 0, attempted: 1, accepted: 1, failed: 0, unknown: 0 });
+    assert.deepEqual(dispB, { recovered: 0, attempted: 2, accepted: 2, failed: 0, unknown: 0 });
 
-    const [faqRow] = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
+    const repliesB = await reader.selectFrom("persistence_effects").selectAll().where("kind", "=", "reply").execute();
+    const faqRow = repliesB.find((r) => (r.envelope as Record<string, unknown>).kind === "faq");
+    const safetyRow = repliesB.find((r) => (r.envelope as Record<string, unknown>).kind === "safety");
     assert.equal((faqRow!.envelope as Record<string, unknown>).state, "accepted");
+    assert.equal((safetyRow!.envelope as Record<string, unknown>).state, "accepted");
 
     // Verify ZERO leaked advisory locks while both pools remain open.
     const locks = await sql<{ held: number }>`

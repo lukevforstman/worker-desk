@@ -38,7 +38,11 @@ import {
   type MultiEffectReceipt,
   type Stage1CaseIntakeInput,
 } from "../core/cases/lifecycle.ts";
-import { ATTACHMENT_NOTICE_TEXT } from "../core/policy/policy-engine.ts";
+import {
+  selectCaseWorkerNotice,
+  SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT,
+  SYNTHETIC_PAYROLL_ACK_TEXT,
+} from "../core/policy/policy-engine.ts";
 import type { CaseQueue, CaseSeverity, Environment, PersistenceDatabase } from "../core/persistence/database.ts";
 import {
   PersistenceRejected,
@@ -49,11 +53,7 @@ import {
 import { routeInbound, type RoutingCard } from "../core/routing/route.ts";
 import type { RoutingContext } from "./inbound-pipeline.ts";
 
-export const SYNTHETIC_PAYROLL_ACK_TEXT =
-  "[SYNTHETIC] Thanks for flagging this payroll issue. Please do not share documents, BSN, or bank details here; a payroll colleague will follow up.";
-
-export const SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT =
-  "[SYNTHETIC] Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";
+export { SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT, SYNTHETIC_PAYROLL_ACK_TEXT };
 
 export type FaqIntakeCheckpoint = (stage: "after_faq_effect" | "after_timestamp") => void | Promise<void>;
 
@@ -457,26 +457,31 @@ export function createStage1InboundSink(
       };
 
       const createdAt = currentNow.toISOString();
-      // Fail-closed global kill switch suppresses automatic acknowledgments on inbound as well as outbound.
-      const isPayrollAck = globalAutomationEnabled && caseEnv.sup_id === "SUP-02";
-      const isAttachmentAck =
-        globalAutomationEnabled && event.attachment_present === true && caseEnv.sup_id === "SUP-11";
-      const ackLocale = event.locale_hint === "nl" ? "nl" : "en";
-      const ackText = isPayrollAck
-        ? SYNTHETIC_PAYROLL_ACK_TEXT
-        : isAttachmentAck
-          ? ATTACHMENT_NOTICE_TEXT[ackLocale]
-          : undefined;
+      // Fail-closed global kill switch suppresses automatic replies on inbound as well as outbound.
+      // When a human operator has already taken over the conversation (automation_state === 'human'),
+      // only urgent SUP-12 safety ("Call 112") still queues an automatic reply (never routine notices).
+      const shouldQueueNotice =
+        globalAutomationEnabled &&
+        (existingConv?.automation_state !== "human" || caseEnv.sup_id === "SUP-12");
+      const selectedNotice = shouldQueueNotice
+        ? selectCaseWorkerNotice({
+            supId: caseEnv.sup_id,
+            attachmentPresent: event.attachment_present === true,
+            localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+            contextLocale: externalContext?.locale ?? null,
+            rawText: transcript?.body ?? "",
+          })
+        : undefined;
       // Contract-pure: reply envelope conforms strictly to frozen reply.schema.json (no text property);
       // outbound text lives on decision.text (allowed by frozen action.schema.json) for outbound-dispatch.
-      const acknowledgment: AcknowledgmentReplyRecord | undefined = ackText
+      const acknowledgment: AcknowledgmentReplyRecord | undefined = selectedNotice
         ? {
             reply_id: nextId(),
             conversation_id: event.conversation_id,
             source_event_id: event.event_id,
             action_id: decision.action_id,
-            idempotency_key: `${event.dedupe_key}:acknowledgment`,
-            kind: "acknowledgment",
+            idempotency_key: `${event.dedupe_key}:${selectedNotice.kind}`,
+            kind: selectedNotice.kind,
             faq: null,
             actor: "system",
             state: "pending",
@@ -491,7 +496,7 @@ export function createStage1InboundSink(
         decision: {
           ...decision,
           kind: decisionKind,
-          ...(ackText ? { text: ackText } : {}),
+          ...(selectedNotice ? { text: selectedNotice.text } : {}),
           case: caseDetails,
         },
         caseRecord: caseEnv,
@@ -518,6 +523,7 @@ export function createStage1InboundSink(
               await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
             }
           : undefined,
+        { firstContactDisclosureText: deps.firstContactDisclosureText },
       );
       const receipt: DurableReceipt = {
         status: multi.status,
