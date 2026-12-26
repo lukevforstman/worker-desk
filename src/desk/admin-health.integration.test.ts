@@ -893,3 +893,415 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Chat Mirror + Bot/LLM trace + aggregate counts, I7/I8 RBAC, and staff Escalate + I4 suppression", async () => {
+  assert.ok(db);
+
+  const inboxId = "inbox-b3-probe";
+  const botConvId = "conv_tg_s4_botonly";
+  const welfareConvId = "conv_tg_s4_welfare";
+  const payrollConvId = "conv_tg_s4_payroll";
+
+  // Seed 3 conversations: bot-only (failed FAQ + pending FAQ for I4 check), restricted_welfare, payroll
+  for (const [convId, workerRef, atIso] of [
+    [botConvId, "worker:synth_s4_botonly", "2026-12-26T15:26:49.000Z"],
+    [welfareConvId, "worker:synth_s4_welfare", "2026-12-26T15:30:00.000Z"],
+    [payrollConvId, "worker:synth_s4_payroll", "2026-12-26T15:35:00.000Z"],
+  ] as const) {
+    await db
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: convId,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+        automation_state: "auto",
+        last_inbound_at: atIso,
+      })
+      .onConflict((oc) => oc.column("conversation_id").doNothing())
+      .execute();
+  }
+
+  // Bot-only conversation: inbound + transcript + rules answer_faq decision + failed FAQ reply + pending FAQ reply
+  const botEvId = randomUUID();
+  const botActId = randomUUID();
+  const botFailReplyId = randomUUID();
+  const botPendEvId = randomUUID();
+  const botPendActId = randomUUID();
+  const botPendReplyId = randomUUID();
+  const botTextRef = `text_ref:s4:${botEvId}`;
+
+  await sql`
+    INSERT INTO desk_transcripts (text_ref, conversation_id, environment, body, created_at)
+    VALUES (${botTextRef}, ${botConvId}, 'staging', 'Where can I download my synthetic payslip?', '2026-12-26T15:26:49.000Z')
+    ON CONFLICT (text_ref) DO NOTHING
+  `.execute(db);
+  await db
+    .insertInto("persistence_events")
+    .values({
+      event_id: botEvId,
+      dedupe_key: `s4:${botEvId}`,
+      environment: "staging",
+      inbox_id: inboxId,
+      worker_ref: "worker:synth_s4_botonly",
+      conversation_id: botConvId,
+      envelope: JSON.stringify({
+        text_ref: botTextRef,
+        message_type: "text",
+        attachment_present: false,
+        provider_timestamp: "2026-12-26T15:26:49.000Z",
+        received_at: "2026-12-26T15:26:49.000Z",
+      }),
+    })
+    .execute();
+  await db
+    .insertInto("persistence_decisions")
+    .values({
+      action_id: botActId,
+      event_id: botEvId,
+      envelope: JSON.stringify({
+        action_id: botActId,
+        kind: "answer_faq",
+        source: "rules",
+        sup_id: "SUP-01",
+        faq: { card_id: "FAQ-PAYSLIP-LOCATION", locale: "en", version: 1 },
+        validation: { result: "accepted" },
+        text: "You can download synthetic payslips in the worker portal.",
+      }),
+    })
+    .execute();
+  await db
+    .insertInto("persistence_effects")
+    .values({
+      event_id: botEvId,
+      action_id: botActId,
+      kind: "reply",
+      effect_id: botFailReplyId,
+      idempotency_key: `s4-fail:${botFailReplyId}`,
+      envelope: JSON.stringify({
+        reply_id: botFailReplyId,
+        conversation_id: botConvId,
+        source_event_id: botEvId,
+        case_id: null,
+        kind: "faq",
+        faq: { card_id: "FAQ-PAYSLIP-LOCATION", locale: "en", version: 1 },
+        actor: "system",
+        state: "failed",
+        error_code: 400,
+        created_at: "2026-12-26T15:26:49.700Z",
+        history: [{ state: "failed", source: "provider_response", at: "2026-12-26T15:26:49.700Z" }],
+      }),
+    })
+    .execute();
+
+  // Pending FAQ reply on the same bot-only conversation (must be suppressed on staff escalate per I4!)
+  await db
+    .insertInto("persistence_events")
+    .values({
+      event_id: botPendEvId,
+      dedupe_key: `s4:${botPendEvId}`,
+      environment: "staging",
+      inbox_id: inboxId,
+      worker_ref: "worker:synth_s4_botonly",
+      conversation_id: botConvId,
+      envelope: JSON.stringify({
+        message_type: "text",
+        attachment_present: false,
+        provider_timestamp: "2026-12-26T15:27:00.000Z",
+        received_at: "2026-12-26T15:27:00.000Z",
+      }),
+    })
+    .execute();
+  await db
+    .insertInto("persistence_decisions")
+    .values({
+      action_id: botPendActId,
+      event_id: botPendEvId,
+      envelope: JSON.stringify({
+        action_id: botPendActId,
+        kind: "answer_faq",
+        source: "model",
+        sup_id: "SUP-01",
+        faq: { card_id: "FAQ-PAY-DAY", locale: "en", version: 1 },
+        validation: { result: "accepted" },
+        text: "Synthetic pending FAQ reply.",
+      }),
+    })
+    .execute();
+  await db
+    .insertInto("persistence_effects")
+    .values({
+      event_id: botPendEvId,
+      action_id: botPendActId,
+      kind: "reply",
+      effect_id: botPendReplyId,
+      idempotency_key: `s4-pend:${botPendReplyId}`,
+      envelope: JSON.stringify({
+        reply_id: botPendReplyId,
+        conversation_id: botConvId,
+        source_event_id: botPendEvId,
+        case_id: null,
+        kind: "faq",
+        faq: { card_id: "FAQ-PAY-DAY", locale: "en", version: 1 },
+        actor: "system",
+        state: "pending",
+        created_at: "2026-12-26T15:27:01.000Z",
+        history: [{ state: "pending", source: "rules", at: "2026-12-26T15:27:01.000Z" }],
+      }),
+    })
+    .execute();
+
+  // Seed restricted_welfare and payroll conversations with restricted cases + transcripts
+  for (const [convId, workerRef, queue, supId, secretText] of [
+    [welfareConvId, "worker:synth_s4_welfare", "restricted_welfare", "SUP-08", "SYNTH_RESTRICTED_WELFARE_SECRET_TEXT"],
+    [payrollConvId, "worker:synth_s4_payroll", "payroll", "SUP-02", "SYNTH_RESTRICTED_PAYROLL_SECRET_TEXT"],
+  ] as const) {
+    const cid = randomUUID();
+    const eid = randomUUID();
+    const aid = randomUUID();
+    const tref = `text_ref:s4:${eid}`;
+    await sql`
+      INSERT INTO desk_transcripts (text_ref, conversation_id, environment, body, created_at)
+      VALUES (${tref}, ${convId}, 'staging', ${secretText}, '2026-12-26T15:35:00.000Z')
+      ON CONFLICT (text_ref) DO NOTHING
+    `.execute(db);
+    await db
+      .insertInto("persistence_events")
+      .values({
+        event_id: eid,
+        dedupe_key: `s4:${eid}`,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        envelope: JSON.stringify({ text_ref: tref, message_type: "text", attachment_present: false, received_at: "2026-12-26T15:35:00.000Z" }),
+      })
+      .execute();
+    await db
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: aid,
+        event_id: eid,
+        envelope: JSON.stringify({ action_id: aid, kind: "create_case", source: "rules", queue, sup_id: supId, validation: { result: "accepted" } }),
+      })
+      .execute();
+    await db
+      .insertInto("persistence_cases")
+      .values({
+        case_id: cid,
+        conversation_id: convId,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+        sup_id: supId,
+        queue,
+        visibility: "restricted",
+        severity: "routine",
+        state: "open",
+        assignee: null,
+        version: 1,
+        next_update_due: null,
+        reopen_count: 0,
+        envelope: JSON.stringify({ case_id: cid, history: [] }),
+        created_at: "2026-12-26T15:35:00.000Z",
+        updated_at: "2026-12-26T15:35:00.000Z",
+      })
+      .execute();
+    await db
+      .insertInto("persistence_case_events")
+      .values({
+        event_id: eid,
+        case_id: cid,
+        action_id: aid,
+        conversation_id: convId,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+        created_at: "2026-12-26T15:35:00.000Z",
+      })
+      .execute();
+  }
+
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId,
+    staticDir: join(REPO_ROOT, "desk"),
+    appRoot: REPO_ROOT,
+    env: {
+      DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
+      DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
+      TELEGRAM_ENABLED: "true",
+      TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN_SENTINEL,
+      WHATSAPP_TRANSPORT: "waha",
+    },
+    adminHealthProbes: {
+      probeLocalHealth: async () => ({ ok: true, http_status: 200, adapter: "ok" }),
+      probeTelegramWebhook: async () => ({
+        status: "ok",
+        url_configured: true,
+        url_host: "desk.2-24-145-11.sslip.io",
+        url_path: "/webhooks/telegram",
+        pending_update_count: 0,
+        has_last_error: false,
+        last_error_date: null,
+        last_error_message: null,
+      }),
+    },
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const admin = await loginCookie(baseUrl, TEST_ADMIN_USER, TEST_ADMIN_PASS);
+    const joost = await loginCookie(baseUrl, "joost", "joost");
+    const elvijs = await loginCookie(baseUrl, "elvijs", "elvijs");
+    const dorine = await loginCookie(baseUrl, "dorine", "dorine");
+    assert.equal(admin.status, 200);
+    assert.equal(joost.status, 200);
+    assert.equal(elvijs.status, 200);
+    assert.equal(dorine.status, 200);
+
+    // 1. Admin health aggregate counts (zero PII / zero worker text)
+    const healthRes = await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } });
+    assert.equal(healthRes.status, 200);
+    const healthText = await healthRes.text();
+    assert.equal(healthText.includes("SYNTH_RESTRICTED_WELFARE_SECRET_TEXT"), false);
+    assert.equal(healthText.includes("SYNTH_RESTRICTED_PAYROLL_SECRET_TEXT"), false);
+    assert.equal(healthText.includes(TEST_BOT_TOKEN_SENTINEL), false);
+    const healthJson = JSON.parse(healthText) as {
+      conversations_overview: {
+        status: string;
+        total_conversations: number;
+        bot_only_conversations: number;
+        failed_reply_conversations: number;
+        cases_total: number;
+        cases_by_state: { open: number; claimed: number; waiting: number; resolved: number };
+      };
+    };
+    assert.equal(healthJson.conversations_overview.status, "ok");
+    assert.ok(healthJson.conversations_overview.total_conversations >= 3);
+    assert.ok(healthJson.conversations_overview.bot_only_conversations >= 1);
+    assert.ok(healthJson.conversations_overview.failed_reply_conversations >= 1);
+    assert.ok(healthJson.conversations_overview.cases_total >= 2);
+    assert.ok(healthJson.conversations_overview.cases_by_state.open >= 2);
+
+    // 2. Admin read-only Chat Mirror endpoints: auth & method guards
+    assert.equal((await fetch(`${baseUrl}/api/admin/conversations`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/admin/conversations`, { headers: { cookie: joost.cookie } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/admin/conversations`, { method: "POST", headers: { cookie: admin.cookie } })).status, 405);
+
+    const admListRes = await fetch(`${baseUrl}/api/admin/conversations`, { headers: { cookie: admin.cookie } });
+    assert.equal(admListRes.status, 200);
+    const admListText = await admListRes.text();
+    assert.equal(admListText.includes(TEST_BOT_TOKEN_SENTINEL), false);
+    assert.equal(admListText.includes("SYNTH_RESTRICTED_WELFARE_SECRET_TEXT"), false, "I7: restricted preview must be scrubbed from admin shared list");
+    assert.equal(admListText.includes("SYNTH_RESTRICTED_PAYROLL_SECRET_TEXT"), false, "I7: restricted preview must be scrubbed from admin shared list");
+    const admList = JSON.parse(admListText) as {
+      read_only: boolean;
+      conversations: Array<{
+        conversation_id: string;
+        bot_only: boolean;
+        has_failed_reply: boolean;
+        restricted: boolean;
+        preview: string | null;
+        latest_faq_card_id: string | null;
+      }>;
+    };
+    assert.equal(admList.read_only, true);
+    const admBotItem = admList.conversations.find((c) => c.conversation_id === botConvId);
+    assert.ok(admBotItem, "Bot-only failed FAQ conversation must appear in Admin Chat Mirror");
+    assert.equal(admBotItem.bot_only, true);
+    assert.equal(admBotItem.has_failed_reply, true);
+    const admWelfareItem = admList.conversations.find((c) => c.conversation_id === welfareConvId);
+    assert.ok(admWelfareItem);
+    assert.equal(admWelfareItem.restricted, true);
+    assert.equal(admWelfareItem.preview, null);
+
+    // Admin detail includes exact timeline + Bot/LLM decision_trace
+    const admDetRes = await fetch(`${baseUrl}/api/admin/conversations/${botConvId}`, { headers: { cookie: admin.cookie } });
+    assert.equal(admDetRes.status, 200);
+    const admDet = (await admDetRes.json()) as {
+      read_only: boolean;
+      timeline: Array<{ kind: string; faq_card_id?: string | null; error_code?: string | null }>;
+      decision_trace: Array<{ kind: string; source: string; faq_card_id: string | null; error_code: string | null }>;
+    };
+    assert.equal(admDet.read_only, true);
+    assert.equal(admDet.timeline.some((m) => m.kind === "faq" && m.faq_card_id === "FAQ-PAYSLIP-LOCATION" && m.error_code === "400"), true);
+    assert.equal(admDet.decision_trace.some((t) => t.kind === "answer_faq" && t.source === "rules" && t.faq_card_id === "FAQ-PAYSLIP-LOCATION"), true);
+    assert.equal(admDet.decision_trace.some((t) => t.kind === "answer_faq" && t.source === "model" && t.faq_card_id === "FAQ-PAY-DAY"), true);
+
+    // 3. Strict I7/I8 RBAC on Staff /api/conversations
+    const elvijsList = (await (await fetch(`${baseUrl}/api/conversations`, { headers: { cookie: elvijs.cookie } })).json()) as {
+      conversations: Array<{ conversation_id: string }>;
+    };
+    assert.equal(elvijsList.conversations.some((c) => c.conversation_id === botConvId), true, "elvijs sees bot-only conversation");
+    assert.equal(elvijsList.conversations.some((c) => c.conversation_id === welfareConvId), false, "I7: elvijs must NOT see restricted_welfare");
+    assert.equal(elvijsList.conversations.some((c) => c.conversation_id === payrollConvId), false, "I7: elvijs must NOT see payroll");
+    assert.equal((await fetch(`${baseUrl}/api/conversations/${welfareConvId}`, { headers: { cookie: elvijs.cookie } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/conversations/${payrollConvId}`, { headers: { cookie: elvijs.cookie } })).status, 403);
+
+    const joostList = (await (await fetch(`${baseUrl}/api/conversations`, { headers: { cookie: joost.cookie } })).json()) as {
+      conversations: Array<{ conversation_id: string }>;
+    };
+    assert.equal(joostList.conversations.some((c) => c.conversation_id === payrollConvId), true, "joost sees payroll");
+    assert.equal(joostList.conversations.some((c) => c.conversation_id === welfareConvId), false, "I7: joost must NOT see restricted_welfare");
+    assert.equal((await fetch(`${baseUrl}/api/conversations/${welfareConvId}`, { headers: { cookie: joost.cookie } })).status, 403);
+
+    const dorineList = (await (await fetch(`${baseUrl}/api/conversations`, { headers: { cookie: dorine.cookie } })).json()) as {
+      conversations: Array<{ conversation_id: string }>;
+    };
+    assert.equal(dorineList.conversations.some((c) => c.conversation_id === welfareConvId), true, "dorine sees restricted_welfare");
+    assert.equal(dorineList.conversations.some((c) => c.conversation_id === payrollConvId), false, "I7: dorine must NOT see payroll");
+    assert.equal((await fetch(`${baseUrl}/api/conversations/${payrollConvId}`, { headers: { cookie: dorine.cookie } })).status, 403);
+
+    // 4. Staff Escalate path + I4 Takeover wins (suppresses pending FAQ reply & moves auto -> human)
+    const badEsc = await fetch(`${baseUrl}/api/conversations/${botConvId}/escalate`, {
+      method: "POST",
+      headers: { cookie: elvijs.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ queue: "payroll" }),
+    });
+    assert.equal(badEsc.status, 403, "I7: elvijs cannot escalate into unauthorized payroll queue");
+
+    const escRes = await fetch(`${baseUrl}/api/conversations/${botConvId}/escalate`, {
+      method: "POST",
+      headers: { cookie: joost.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ queue: "intake", reason: "Failed FAQ delivery — manual follow-up" }),
+    });
+    assert.equal(escRes.status, 200);
+    const escJson = (await escRes.json()) as {
+      ok: boolean;
+      case_id: string;
+      queue: string;
+      state: string;
+      automation_state: string;
+      suppressed_replies: number;
+    };
+    assert.equal(escJson.ok, true);
+    assert.equal(escJson.queue, "intake");
+    assert.equal(escJson.state, "claimed");
+    assert.equal(escJson.automation_state, "human");
+    assert.equal(escJson.suppressed_replies, 1, "I4: pending FAQ reply must be suppressed atomically on escalate");
+
+    // Duplicate escalate refused cleanly with 409 open_case_exists
+    const dupEsc = await fetch(`${baseUrl}/api/conversations/${botConvId}/escalate`, {
+      method: "POST",
+      headers: { cookie: joost.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ queue: "intake" }),
+    });
+    assert.equal(dupEsc.status, 409);
+    assert.equal(((await dupEsc.json()) as { error: string }).error, "open_case_exists");
+
+    // Resulting case is open/claimed in Staff Desk GET /api/cases/:id
+    const caseDetRes = await fetch(`${baseUrl}/api/cases/${encodeURIComponent(escJson.case_id)}`, {
+      headers: { cookie: joost.cookie },
+    });
+    assert.equal(caseDetRes.status, 200);
+    const caseDet = (await caseDetRes.json()) as { case: { state: string; assignee: string }; conversation: { automation_state: string } };
+    assert.equal(caseDet.case.state, "claimed");
+    assert.equal(caseDet.case.assignee, "staff-joost");
+    assert.equal(caseDet.conversation.automation_state, "human");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

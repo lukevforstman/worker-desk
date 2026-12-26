@@ -148,6 +148,16 @@ export interface AdminHealthSnapshot {
     last_failed_at: string | null;
     telegram_last_error: string | null;
   };
+  conversations_overview: {
+    status: "ok" | "unavailable";
+    total_conversations: number | null;
+    bot_only_conversations: number | null;
+    auto_conversations: number | null;
+    human_conversations: number | null;
+    failed_reply_conversations: number | null;
+    cases_total: number | null;
+    cases_by_state: { open: number; claimed: number; waiting: number; resolved: number } | null;
+  };
   references: {
     repo_url: string;
     actions_url: string;
@@ -807,6 +817,96 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           preempted_total: 0,
         };
 
+  // Aggregate read-only conversation & case counts (strictly zero PII / zero message text).
+  let conversationsOverview: AdminHealthSnapshot["conversations_overview"] = {
+    status: "unavailable",
+    total_conversations: null,
+    bot_only_conversations: null,
+    auto_conversations: null,
+    human_conversations: null,
+    failed_reply_conversations: null,
+    cases_total: null,
+    cases_by_state: null,
+  };
+  if (pgStatus === "ok") {
+    try {
+      const [convAgg, caseAgg] = await Promise.all([
+        sql<{
+          total_conversations: string;
+          bot_only_conversations: string;
+          auto_conversations: string;
+          human_conversations: string;
+          failed_reply_conversations: string;
+        }>`
+          SELECT
+            COUNT(*)::text AS total_conversations,
+            COUNT(*) FILTER (
+              WHERE NOT EXISTS (
+                SELECT 1 FROM persistence_cases pc
+                WHERE pc.conversation_id = c.conversation_id
+                  AND pc.environment = c.environment
+                  AND pc.inbox_id = c.inbox_id
+              )
+            )::text AS bot_only_conversations,
+            COUNT(*) FILTER (WHERE c.automation_state = 'auto')::text AS auto_conversations,
+            COUNT(*) FILTER (WHERE c.automation_state = 'human')::text AS human_conversations,
+            COUNT(*) FILTER (
+              WHERE EXISTS (
+                SELECT 1
+                FROM persistence_effects pe
+                JOIN persistence_events ev ON ev.event_id = pe.event_id
+                WHERE ev.conversation_id = c.conversation_id
+                  AND ev.environment = c.environment
+                  AND ev.inbox_id = c.inbox_id
+                  AND pe.kind = 'reply'
+                  AND pe.envelope->>'state' = 'failed'
+              )
+            )::text AS failed_reply_conversations
+          FROM persistence_conversations c
+          WHERE c.environment = ${cfg.environment}
+        `.execute(cfg.db),
+        sql<{ state: string; cnt: string }>`
+          SELECT state, COUNT(*)::text AS cnt
+          FROM persistence_cases
+          WHERE environment = ${cfg.environment}
+          GROUP BY state
+        `.execute(cfg.db),
+      ]);
+      const cRow = convAgg.rows[0];
+      const byState = { open: 0, claimed: 0, waiting: 0, resolved: 0 };
+      let casesTotal = 0;
+      for (const r of caseAgg.rows) {
+        const n = Number(r.cnt);
+        casesTotal += n;
+        if (r.state === "open") byState.open = n;
+        else if (r.state === "claimed") byState.claimed = n;
+        else if (r.state === "waiting") byState.waiting = n;
+        else if (r.state === "resolved") byState.resolved = n;
+      }
+      conversationsOverview = {
+        status: "ok",
+        total_conversations: Number(cRow?.total_conversations ?? 0),
+        bot_only_conversations: Number(cRow?.bot_only_conversations ?? 0),
+        auto_conversations: Number(cRow?.auto_conversations ?? 0),
+        human_conversations: Number(cRow?.human_conversations ?? 0),
+        failed_reply_conversations: Number(cRow?.failed_reply_conversations ?? 0),
+        cases_total: casesTotal,
+        cases_by_state: byState,
+      };
+    } catch {
+      conversationsOverview = {
+        status: "unavailable",
+        total_conversations: null,
+        bot_only_conversations: null,
+        auto_conversations: null,
+        human_conversations: null,
+        failed_reply_conversations: null,
+        cases_total: null,
+        cases_by_state: null,
+      };
+    }
+  }
+
   return {
     checked_at: nowDate.toISOString(),
     read_only: true,
@@ -877,6 +977,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       last_failed_at: lastFailedAt,
       telegram_last_error: tgWebhookInfo.last_error_message,
     },
+    conversations_overview: conversationsOverview,
     references: {
       repo_url: "https://github.com/lukevforstman/worker-desk",
       actions_url: "https://github.com/lukevforstman/worker-desk/actions",

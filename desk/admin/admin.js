@@ -7,12 +7,68 @@
       heading: "System Health",
       subtitle: "Read-only overview of what this server can inspect directly",
       readOnly: "Read-only",
+      tabHealth: "System Health",
+      tabMirror: "Chat Mirror (Read-only)",
       refresh: "Refresh",
       deskLink: "Worker Desk",
       logout: "Log out",
       loading: "Loading health status…",
       checkedPrefix: "Checked",
       loadError: "Could not load health status. Refresh to try again.",
+      mirrorLoadError: "Could not load conversations. Refresh to try again.",
+      cardConversations: "Conversations & Cases",
+      convTotal: "Total conversations",
+      convBotOnly: "Bot-only (no case)",
+      convAutoHuman: "Auto / Human",
+      convFailed: "With failed replies",
+      convCasesTotal: "Total cases",
+      convCasesStates: "Cases by state",
+      mirrorTitle: "Read-only Chat Mirror",
+      mirrorBanner: "Read-only admin audit view — exact worker timeline and Bot/LLM trace. No replies or edits can be made here.",
+      mirrorFilterAll: "All",
+      mirrorFilterBotOnly: "Bot-only",
+      mirrorFilterFailed: "Failed reply",
+      mirrorFilterCases: "With case",
+      mirrorBack: "Back to list",
+      mirrorEmpty: "No conversations match this filter.",
+      mirrorSelectPrompt: "Select a conversation on the left to inspect its exact chat timeline and Bot/LLM trace.",
+      mirrorTraceTitle: "Bot / LLM decision trace",
+      mirrorTraceEmpty: "No automated decisions recorded for this conversation.",
+      mirrorCasesTitle: "Linked cases",
+      mirrorNoCases: "No cases (bot-only conversation).",
+      mirrorRestrictedPreview: "Restricted queue — open conversation to inspect",
+      mirrorSourceRules: "Rules",
+      mirrorSourceModel: "Model",
+      mirrorSourceUnknown: "System",
+      mirrorBotOnly: "Bot-only",
+      mirrorFailed: "Failed reply",
+      mirrorModeAuto: "Bot handling",
+      mirrorModeHuman: "Staff answering",
+      mirrorErrPrefix: "Error",
+      mirrorAttachment: "Attachment sent",
+      mirrorKinds: {
+        start_command: "Start",
+        worker_command: "Command",
+        worker: "Worker",
+        disclosure: "Intro",
+        faq: "FAQ",
+        acknowledgment: "Ack",
+        safety: "Safety 112",
+        follow_up: "Intake",
+        optout: "Opt-out",
+        staff_reply: "Staff",
+      },
+      mirrorStates: {
+        pending: "Queued",
+        sending: "Sending",
+        accepted: "Sent",
+        sent: "Sent",
+        delivered: "Delivered",
+        read: "Read",
+        failed: "Failed",
+        unknown: "Unconfirmed",
+        suppressed: "Stopped",
+      },
       statusOk: "Healthy",
       statusWarn: "Attention",
       statusErr: "Issue",
@@ -106,12 +162,68 @@
       heading: "Systeemstatus",
       subtitle: "Alleen-lezen overzicht van wat deze server direct kan controleren",
       readOnly: "Alleen-lezen",
+      tabHealth: "Systeemstatus",
+      tabMirror: "Gespreksspiegel (alleen-lezen)",
       refresh: "Vernieuwen",
       deskLink: "Worker Desk",
       logout: "Uitloggen",
       loading: "Systeemstatus laden…",
       checkedPrefix: "Gecontroleerd",
       loadError: "Kon de systeemstatus niet laden. Vernieuw om opnieuw te proberen.",
+      mirrorLoadError: "Kon gesprekken niet laden. Vernieuw om opnieuw te proberen.",
+      cardConversations: "Gesprekken & Zaken",
+      convTotal: "Totaal gesprekken",
+      convBotOnly: "Alleen bot (geen zaak)",
+      convAutoHuman: "Bot / Medewerker",
+      convFailed: "Met mislukte antwoorden",
+      convCasesTotal: "Totaal zaken",
+      convCasesStates: "Zaken per status",
+      mirrorTitle: "Alleen-lezen gespreksspiegel",
+      mirrorBanner: "Alleen-lezen beheerweergave — exacte chat-tijdlijn en Bot/LLM-besluitspoor. Hier kunnen geen berichten of wijzigingen worden verstuurd.",
+      mirrorFilterAll: "Alles",
+      mirrorFilterBotOnly: "Alleen bot",
+      mirrorFilterFailed: "Mislukt antwoord",
+      mirrorFilterCases: "Met zaak",
+      mirrorBack: "Terug naar lijst",
+      mirrorEmpty: "Geen gesprekken voor dit filter.",
+      mirrorSelectPrompt: "Kies links een gesprek om de exacte tijdlijn en het Bot/LLM-besluitspoor te bekijken.",
+      mirrorTraceTitle: "Bot / LLM-besluitspoor",
+      mirrorTraceEmpty: "Geen geautomatiseerde besluiten vastgelegd voor dit gesprek.",
+      mirrorCasesTitle: "Gekoppelde zaken",
+      mirrorNoCases: "Geen zaken (alleen-bot gesprek).",
+      mirrorRestrictedPreview: "Beperkt team — open gesprek om te bekijken",
+      mirrorSourceRules: "Regels",
+      mirrorSourceModel: "Model",
+      mirrorSourceUnknown: "Systeem",
+      mirrorBotOnly: "Alleen bot",
+      mirrorFailed: "Mislukt antwoord",
+      mirrorModeAuto: "Bot actief",
+      mirrorModeHuman: "Medewerker actief",
+      mirrorErrPrefix: "Fout",
+      mirrorAttachment: "Bijlage verstuurd",
+      mirrorKinds: {
+        start_command: "Start",
+        worker_command: "Commando",
+        worker: "Medewerker",
+        disclosure: "Intro",
+        faq: "FAQ",
+        acknowledgment: "Bevestiging",
+        safety: "Veiligheid 112",
+        follow_up: "Intake",
+        optout: "Afgemeld",
+        staff_reply: "Medewerker",
+      },
+      mirrorStates: {
+        pending: "In wachtrij",
+        sending: "Versturen",
+        accepted: "Verstuurd",
+        sent: "Verstuurd",
+        delivered: "Afgeleverd",
+        read: "Gelezen",
+        failed: "Mislukt",
+        unknown: "Onbevestigd",
+        suppressed: "Gestopt",
+      },
       statusOk: "Gezond",
       statusWarn: "Let op",
       statusErr: "Storing",
@@ -204,7 +316,13 @@
   };
 
   let lang = "en";
+  let activeView = "health";
   let lastData = null;
+  let mirrorListData = null;
+  let mirrorDetailData = null;
+  let selectedConvId = null;
+  let mirrorFilter = "all";
+  let mirrorMobileOpen = false;
 
   const $ = (s) => document.querySelector(s);
   const L = () => COPY[lang] || COPY.en;
@@ -245,6 +363,16 @@
     $("#admHeading").textContent = t.heading;
     $("#admSubtitle").textContent = t.subtitle;
     $("#admRoBadge").textContent = t.readOnly;
+    const tabHealth = $("#admTabHealth");
+    if (tabHealth) {
+      tabHealth.textContent = t.tabHealth;
+      tabHealth.setAttribute("aria-pressed", String(activeView === "health"));
+    }
+    const tabMirror = $("#admTabMirror");
+    if (tabMirror) {
+      tabMirror.textContent = t.tabMirror;
+      tabMirror.setAttribute("aria-pressed", String(activeView === "mirror"));
+    }
     $("#admRefreshBtn").textContent = t.refresh;
     const deskLink = $("#admDeskLink");
     if (deskLink) deskLink.textContent = t.deskLink;
@@ -537,6 +665,34 @@
         </dl>
       </section>
 
+      ${(() => {
+        const cov = data.conversations_overview || { status: "unavailable" };
+        const covOk = cov.status === "ok";
+        const covBadge = !covOk
+          ? badge("err", t.statusUnavailable)
+          : (cov.failed_reply_conversations || 0) > 0
+            ? badge("warn", `${cov.total_conversations ?? 0}`)
+            : badge("ok", `${cov.total_conversations ?? 0}`);
+        const st = cov.cases_by_state || { open: 0, claimed: 0, waiting: 0, resolved: 0 };
+        const stText = covOk
+          ? `Open: ${st.open} · Claimed: ${st.claimed} · Waiting: ${st.waiting} · Resolved: ${st.resolved}`
+          : t.statusUnavailable;
+        return `<section class="adm-card" data-card="conversations">
+          <div class="adm-card-hdr">
+            <h2>${esc(t.cardConversations)}</h2>
+            ${covBadge}
+          </div>
+          <dl class="adm-kv">
+            <dt>${esc(t.convTotal)}</dt><dd>${esc(covOk ? cov.total_conversations : t.statusUnavailable)}</dd>
+            <dt>${esc(t.convBotOnly)}</dt><dd>${esc(covOk ? cov.bot_only_conversations : t.statusUnavailable)}</dd>
+            <dt>${esc(t.convAutoHuman)}</dt><dd>${esc(covOk ? `${cov.auto_conversations} / ${cov.human_conversations}` : t.statusUnavailable)}</dd>
+            <dt>${esc(t.convFailed)}</dt><dd>${esc(covOk ? cov.failed_reply_conversations : t.statusUnavailable)}</dd>
+            <dt>${esc(t.convCasesTotal)}</dt><dd>${esc(covOk ? cov.cases_total : t.statusUnavailable)}</dd>
+            <dt>${esc(t.convCasesStates)}</dt><dd>${esc(stText)}</dd>
+          </dl>
+        </section>`;
+      })()}
+
       <section class="adm-card" data-card="references">
         <div class="adm-card-hdr">
           <h2>${esc(t.cardRefs)}</h2>
@@ -550,6 +706,211 @@
         </div>
         <p class="adm-note">${esc(t.logsNote)}</p>
       </section>`;
+  }
+
+  function renderMirror() {
+    const host = $("#admMirror");
+    if (!host) return;
+    const t = L();
+    const all = mirrorListData?.conversations || [];
+    const counts = mirrorListData?.counts || { total: all.length, bot_only: 0, with_cases: 0, failed_replies: 0 };
+    const filtered = all.filter((c) => {
+      if (mirrorFilter === "bot_only" && !c.bot_only) return false;
+      if (mirrorFilter === "failed" && !c.has_failed_reply) return false;
+      if (mirrorFilter === "with_cases" && c.bot_only) return false;
+      return true;
+    });
+
+    const filters = [
+      ["all", t.mirrorFilterAll, counts.total],
+      ["bot_only", t.mirrorFilterBotOnly, counts.bot_only],
+      ["failed", t.mirrorFilterFailed, counts.failed_replies],
+      ["with_cases", t.mirrorFilterCases, counts.with_cases],
+    ];
+
+    const listHtml = filtered.length
+      ? filtered.map((c) => {
+          const modeLbl = c.automation_state === "human" ? t.mirrorModeHuman : t.mirrorModeAuto;
+          const prevText = c.restricted && !c.preview ? t.mirrorRestrictedPreview : (c.preview || "");
+          return `<button type="button" class="adm-m-item${c.conversation_id === selectedConvId ? " is-active" : ""}" data-mirror-conv="${esc(c.conversation_id)}">
+            <div class="adm-m-top">
+              <span class="adm-m-badges">
+                ${badge("ro", c.channel)}
+                ${badge(c.automation_state === "human" ? "warn" : "ok", modeLbl)}
+                ${c.bot_only ? badge("muted", t.mirrorBotOnly) : ""}
+                ${c.has_failed_reply ? badge("err", t.mirrorFailed) : ""}
+              </span>
+              <span class="adm-note">${esc(formatTime(c.last_inbound_at))}</span>
+            </div>
+            <div class="adm-m-name">${esc(c.worker_display_name || "Worker")}</div>
+            ${c.latest_faq_card_id ? `<div class="adm-m-sub">${badge("ro", c.latest_faq_card_id)}</div>` : ""}
+            ${prevText ? `<div class="adm-m-prev">${esc(prevText)}</div>` : ""}
+          </button>`;
+        }).join("")
+      : `<p class="adm-note">${esc(t.mirrorEmpty)}</p>`;
+
+    const d = mirrorDetailData;
+    let detailHtml = `<div class="adm-m-empty"><p class="adm-note">${esc(t.mirrorSelectPrompt)}</p></div>`;
+    if (d) {
+      const conv = d.conversation;
+      const wp = d.worker_profile || {};
+      const timeline = d.timeline || [];
+      const trace = d.decision_trace || [];
+      const cases = d.cases || [];
+      const bubbles = timeline.map((m) => {
+        const isWorker = m.kind === "worker" || m.kind === "start_command" || m.kind === "worker_command";
+        const isStaff = m.kind === "staff_reply";
+        const kindLbl = (t.mirrorKinds && t.mirrorKinds[m.kind]) || m.kind;
+        const stLbl = m.state ? ((t.mirrorStates && t.mirrorStates[m.state]) || m.state) : "";
+        const srcLbl = m.decision_source === "model" ? t.mirrorSourceModel : m.decision_source === "rules" ? t.mirrorSourceRules : "";
+        const errLbl = m.state === "failed" && m.error_code ? `${t.mirrorErrPrefix} ${m.error_code}` : "";
+        const bodyTxt = m.attachment_present
+          ? `<div class="adm-m-att">${esc(t.mirrorAttachment)}</div>${m.body && m.body !== "[Protected transcript unavailable]" ? `<div>${esc(m.body)}</div>` : ""}`
+          : `<div>${esc(m.body)}</div>`;
+        return `<div class="adm-b ${isWorker ? "is-worker" : isStaff ? "is-staff" : "is-bot"}">
+          <div class="adm-b-meta">
+            ${badge(isStaff ? "ok" : isWorker ? "muted" : "ro", kindLbl)}
+            ${m.faq_card_id ? badge("ro", m.faq_card_id) : ""}
+            ${srcLbl ? badge("muted", srcLbl) : ""}
+            ${errLbl ? badge("err", errLbl) : ""}
+          </div>
+          ${bodyTxt}
+          <div class="adm-b-foot">
+            <span>${esc(m.actor || "")} · ${esc(formatTime(m.at))}</span>
+            ${stLbl ? badge(m.state === "failed" ? "err" : "muted", stLbl) : ""}
+          </div>
+        </div>`;
+      }).join("");
+
+      const traceHtml = trace.length
+        ? trace.map((tr) => {
+            const srcLbl = tr.source === "model" ? t.mirrorSourceModel : tr.source === "rules" ? t.mirrorSourceRules : t.mirrorSourceUnknown;
+            return `<div class="adm-trace-row">
+              <div class="adm-m-badges">
+                ${badge("ro", srcLbl)}
+                ${badge("muted", tr.kind)}
+                ${tr.validation_result ? badge(tr.validation_result === "accepted" ? "ok" : "err", tr.validation_result) : ""}
+                ${tr.faq_card_id ? badge("ro", tr.faq_card_id) : ""}
+                ${tr.queue ? badge("muted", tr.queue) : ""}
+                ${tr.sup_id ? badge("muted", tr.sup_id) : ""}
+                ${tr.reply_state ? badge(tr.reply_state === "failed" ? "err" : "muted", tr.reply_state) : ""}
+                ${tr.error_code ? badge("err", `${t.mirrorErrPrefix} ${tr.error_code}`) : ""}
+              </div>
+              <span class="adm-note">${esc(formatTime(tr.at))}</span>
+            </div>`;
+          }).join("")
+        : `<p class="adm-note">${esc(t.mirrorTraceEmpty)}</p>`;
+
+      const casesHtml = cases.length
+        ? cases.map((c, idx) => `<span class="adm-chip">#${idx + 1} · ${esc(c.queue)} · ${esc(c.state)} (${esc(c.sup_id)})</span>`).join("")
+        : `<span class="adm-note">${esc(t.mirrorNoCases)}</span>`;
+
+      detailHtml = `
+        <div class="adm-m-detail-hdr">
+          <div class="adm-m-detail-title">
+            <button type="button" class="adm-btn adm-m-back" data-mirror-back="1">← ${esc(t.mirrorBack)}</button>
+            <h2>${esc(wp.display_name || "Worker")}</h2>
+            ${badge("ro", conv.channel)}
+            ${badge(conv.automation_state === "human" ? "warn" : "ok", conv.automation_state === "human" ? t.mirrorModeHuman : t.mirrorModeAuto)}
+            ${conv.bot_only ? badge("muted", t.mirrorBotOnly) : ""}
+            ${conv.has_failed_reply ? badge("err", t.mirrorFailed) : ""}
+          </div>
+          <div class="adm-m-cases"><b>${esc(t.mirrorCasesTitle)}:</b> ${casesHtml}</div>
+        </div>
+        <div class="adm-m-split">
+          <div class="adm-m-thread">${bubbles || `<p class="adm-note">${esc(t.mirrorEmpty)}</p>`}</div>
+          <aside class="adm-m-trace">
+            <h3>${esc(t.mirrorTraceTitle)}</h3>
+            <div class="adm-trace-list">${traceHtml}</div>
+          </aside>
+        </div>`;
+    }
+
+    host.innerHTML = `
+      <div class="adm-m-banner">
+        <strong>${esc(t.mirrorTitle)}</strong> — ${esc(t.mirrorBanner)}
+      </div>
+      <div class="adm-m-layout${mirrorMobileOpen ? " is-detail-open" : ""}">
+        <div class="adm-m-sidebar">
+          <div class="adm-m-filters">
+            ${filters.map(([id, lbl, n]) => `<button type="button" class="adm-m-fbtn" data-mirror-filter="${id}" aria-pressed="${mirrorFilter === id}">${esc(lbl)} (${n})</button>`).join("")}
+          </div>
+          <div class="adm-m-list">${listHtml}</div>
+        </div>
+        <div class="adm-m-main">${detailHtml}</div>
+      </div>`;
+  }
+
+  async function loadAdminConversationDetail(convId) {
+    const errBanner = $("#admErrBanner");
+    errBanner.hidden = true;
+    selectedConvId = convId;
+    try {
+      const res = await fetch(`/api/admin/conversations/${encodeURIComponent(convId)}`, { method: "GET" });
+      if (res.status === 401) {
+        if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
+          window.location.reload();
+        }
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      mirrorDetailData = await res.json();
+      renderMirror();
+    } catch {
+      errBanner.textContent = L().mirrorLoadError;
+      errBanner.hidden = false;
+    }
+  }
+
+  async function loadAdminConversations(preferId) {
+    const errBanner = $("#admErrBanner");
+    errBanner.hidden = true;
+    try {
+      const res = await fetch("/api/admin/conversations", { method: "GET" });
+      if (res.status === 401) {
+        if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
+          window.location.reload();
+        }
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      mirrorListData = await res.json();
+      const list = mirrorListData?.conversations || [];
+      const nextId =
+        preferId && list.some((c) => c.conversation_id === preferId)
+          ? preferId
+          : selectedConvId && list.some((c) => c.conversation_id === selectedConvId)
+            ? selectedConvId
+            : (list[0]?.conversation_id || null);
+      selectedConvId = nextId;
+      if (nextId) {
+        await loadAdminConversationDetail(nextId);
+      } else {
+        mirrorDetailData = null;
+        renderMirror();
+      }
+    } catch {
+      errBanner.textContent = L().mirrorLoadError;
+      errBanner.hidden = false;
+    }
+  }
+
+  function setAdminView(view) {
+    activeView = view === "mirror" ? "mirror" : "health";
+    const grid = $("#admGrid");
+    const mirror = $("#admMirror");
+    if (grid) grid.hidden = activeView !== "health";
+    if (mirror) mirror.hidden = activeView !== "mirror";
+    renderStaticChrome();
+    if (activeView === "mirror") {
+      if (!mirrorListData) {
+        void loadAdminConversations();
+      } else {
+        renderMirror();
+      }
+    } else if (lastData) {
+      renderCards(lastData);
+    }
   }
 
   async function loadHealth() {
@@ -576,10 +937,34 @@
     b.onclick = () => {
       lang = b.dataset.lang === "nl" ? "nl" : "en";
       renderStaticChrome();
-      if (lastData) renderCards(lastData);
+      if (activeView === "mirror") renderMirror();
+      else if (lastData) renderCards(lastData);
     };
   });
-  $("#admRefreshBtn").onclick = () => { void loadHealth(); };
+  const tabHealthBtn = $("#admTabHealth");
+  if (tabHealthBtn) tabHealthBtn.onclick = () => setAdminView("health");
+  const tabMirrorBtn = $("#admTabMirror");
+  if (tabMirrorBtn) tabMirrorBtn.onclick = () => setAdminView("mirror");
+  const mirrorHost = $("#admMirror");
+  if (mirrorHost) {
+    mirrorHost.onclick = (e) => {
+      const t = e.target;
+      if (!t || typeof t.closest !== "function") return;
+      const backBtn = t.closest("[data-mirror-back]");
+      if (backBtn) { mirrorMobileOpen = false; renderMirror(); return; }
+      const fBtn = t.closest("[data-mirror-filter]");
+      if (fBtn) { mirrorFilter = fBtn.dataset.mirrorFilter || "all"; renderMirror(); return; }
+      const cBtn = t.closest("[data-mirror-conv]");
+      if (cBtn) {
+        mirrorMobileOpen = true;
+        void loadAdminConversationDetail(cBtn.dataset.mirrorConv);
+      }
+    };
+  }
+  $("#admRefreshBtn").onclick = () => {
+    if (activeView === "mirror") void loadAdminConversations(selectedConvId);
+    else void loadHealth();
+  };
 
   renderStaticChrome();
   $("#admGrid").innerHTML = `<p class="adm-note">${esc(L().loading)}</p>`;

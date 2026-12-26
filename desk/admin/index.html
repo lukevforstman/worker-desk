@@ -31,9 +31,15 @@
       </div>
     </header>
 
+    <nav class="adm-tabs" aria-label="Admin views">
+      <button type="button" class="adm-tab" id="admTabHealth" data-view="health" aria-pressed="true">System Health</button>
+      <button type="button" class="adm-tab" id="admTabMirror" data-view="mirror" aria-pressed="false">Chat Mirror (Read-only)</button>
+    </nav>
+
     <div class="adm-banner" id="admErrBanner" role="alert" hidden></div>
 
     <main class="adm-grid" id="admGrid" aria-live="polite"></main>
+    <section class="adm-mirror" id="admMirror" aria-live="polite" hidden></section>
 
     <footer class="adm-foot" id="admFooter"></footer>
   </div>

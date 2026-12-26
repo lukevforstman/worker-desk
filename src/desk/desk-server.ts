@@ -40,11 +40,16 @@ import {
   claimCaseWithTakeover,
   createCaseTask,
   createStaffReply,
+  escalateConversationToCase,
   getAutomationControl,
   handbackConversationToAuto,
   heartbeatCasePresence,
+  loadAdminReadOnlyConversationDetail,
+  loadAdminReadOnlyConversations,
   loadDeskAdminCredentials,
   loadScopedCaseDetail,
+  loadScopedConversationDetail,
+  loadScopedConversations,
   loadScopedDeskState,
   reconcileUnknownReply,
   sendTemplateReplyGuarded,
@@ -267,6 +272,23 @@ export function createDeskServer(config: DeskServerConfig): Server {
           sendJson(res, 200, snapshot);
           return;
         }
+        if (path === "/api/admin/conversations") {
+          const result = await loadAdminReadOnlyConversations(db, environment, inboxId);
+          sendJson(res, 200, result);
+          return;
+        }
+        const adminConvMatch = path.match(/^\/api\/admin\/conversations\/([^/]+)$/);
+        if (adminConvMatch) {
+          const detail = await loadAdminReadOnlyConversationDetail(
+            db,
+            decodeURIComponent(adminConvMatch[1]!),
+            environment,
+            inboxId,
+            now(),
+          );
+          sendJson(res, 200, detail);
+          return;
+        }
         sendJson(res, 404, { error: "not_found" });
         return;
       }
@@ -299,6 +321,46 @@ export function createDeskServer(config: DeskServerConfig): Server {
             }),
           ]);
           sendJson(res, 200, { staff, runtime_status, ...state });
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/conversations") {
+          const result = await loadScopedConversations(db, staff, environment, inboxId);
+          sendJson(res, 200, result);
+          return;
+        }
+
+        const convDetailMatch = path.match(/^\/api\/conversations\/([^/]+)$/);
+        if (req.method === "GET" && convDetailMatch) {
+          const detail = await loadScopedConversationDetail(
+            db,
+            decodeURIComponent(convDetailMatch[1]!),
+            staff,
+            environment,
+            inboxId,
+            currentNow,
+          );
+          sendJson(res, 200, detail);
+          return;
+        }
+
+        const convEscalateMatch = path.match(/^\/api\/conversations\/([^/]+)\/escalate$/);
+        if (req.method === "POST" && convEscalateMatch) {
+          const body = await readJson(req);
+          const rawQueue = typeof body.queue === "string" && body.queue.trim() ? body.queue.trim() : undefined;
+          const validQueues: readonly CaseQueue[] = ["intake", "operations", "payroll", "safety", "restricted_welfare"];
+          if (rawQueue && !validQueues.includes(rawQueue as CaseQueue)) {
+            sendJson(res, 400, { error: "invalid_input" });
+            return;
+          }
+          const result = await escalateConversationToCase(db, {
+            conversation_id: decodeURIComponent(convEscalateMatch[1]!),
+            queue: rawQueue as CaseQueue | undefined,
+            reason: typeof body.reason === "string" ? body.reason : undefined,
+            scope,
+            at: nowIso,
+          });
+          sendJson(res, 200, result);
           return;
         }
 
@@ -880,9 +942,13 @@ export function createDeskServer(config: DeskServerConfig): Server {
         sendJson(res, status, { error: err.code });
         return;
       }
-      const code = (err as Error & { code?: string })?.code;
-      if (code === "window_expired") {
+      const errWithCode = err as Error & { code?: string; existing_case_id?: string };
+      if (errWithCode?.code === "window_expired") {
         sendJson(res, 409, { error: "window_expired" });
+        return;
+      }
+      if (errWithCode?.code === "open_case_exists") {
+        sendJson(res, 409, { error: "open_case_exists", existing_case_id: errWithCode.existing_case_id ?? null });
         return;
       }
       sendJson(res, 500, { error: "internal_error" });
