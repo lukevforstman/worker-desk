@@ -1053,3 +1053,87 @@ test("Spec 002 Slice 1 (T007/T021/T025): Desk SPA routes vs 404 assets & /admin 
     await new Promise<void>((r) => server2.close(() => r()));
   }
 });
+
+test("Audit blockers A01 & A18: staging staff auth fails closed without env secrets, accepts env passwords only, and rate-limits repeated failed logins (429)", async () => {
+  assert.ok(db);
+  await resetDb();
+  let clockMs = Date.parse("2026-12-26T22:00:00.000Z");
+
+  // 1. Staging with missing staff env passwords -> ALL staff logins fail closed (401)
+  const srvNoSecrets: Server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: inbox.inbox_id,
+    env: { WORKER_DESK_ENV: "staging" },
+    now: () => new Date(clockMs),
+  });
+  await new Promise<void>((r) => srvNoSecrets.listen(0, "127.0.0.1", r));
+  const baseNoSecrets = `http://127.0.0.1:${(srvNoSecrets.address() as AddressInfo).port}`;
+  try {
+    for (const u of ["joost", "elvijs", "dorine"]) {
+      const res = await apiReq(baseNoSecrets, "/api/auth/login", {
+        method: "POST",
+        body: { username: u, password: u },
+      });
+      assert.equal(res.status, 401, `Staging must fail closed for ${u}/${u} when env password is missing`);
+    }
+  } finally {
+    await new Promise<void>((r) => srvNoSecrets.close(() => r()));
+  }
+
+  // 2. Staging with configured staff env passwords -> rejects username===password, accepts exact env password, and applies 429 backoff
+  const srvStaging: Server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: inbox.inbox_id,
+    env: {
+      WORKER_DESK_ENV: "staging",
+      DESK_STAFF_PASSWORD_JOOST: "Synth-Joost-Staging-Pass-01!",
+      DESK_STAFF_PASSWORD_ELVIJS: "Synth-Elvijs-Staging-Pass-02!",
+      DESK_STAFF_PASSWORD_DORINE: "Synth-Dorine-Staging-Pass-03!",
+    },
+    now: () => new Date(clockMs),
+  });
+  await new Promise<void>((r) => srvStaging.listen(0, "127.0.0.1", r));
+  const baseStaging = `http://127.0.0.1:${(srvStaging.address() as AddressInfo).port}`;
+  try {
+    // username === password MUST be rejected for every staff member
+    for (const u of ["joost", "elvijs", "dorine"]) {
+      const bad = await apiReq(baseStaging, "/api/auth/login", {
+        method: "POST",
+        body: { username: u, password: u },
+      });
+      assert.equal(bad.status, 401, `Staging must reject ${u}/${u}`);
+    }
+    // 2 more failures (total 5 from 127.0.0.1) trigger 429 rate_limited on the 6th attempt
+    assert.equal((await apiReq(baseStaging, "/api/auth/login", { method: "POST", body: { username: "joost", password: "wrong-4" } })).status, 401);
+    assert.equal((await apiReq(baseStaging, "/api/auth/login", { method: "POST", body: { username: "joost", password: "wrong-5" } })).status, 401);
+
+    const rateRes = await fetch(`${baseStaging}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "joost", password: "Synth-Joost-Staging-Pass-01!" }),
+    });
+    assert.equal(rateRes.status, 429, "Must return 429 while IP is in login backoff");
+    assert.ok(Number(rateRes.headers.get("retry-after")) >= 30, "429 must include Retry-After header");
+    const rateJson = (await rateRes.json()) as Record<string, unknown>;
+    assert.equal(rateJson.error, "rate_limited");
+
+    // Advance injected clock past 30s backoff -> exact env passwords succeed for all 3 staff accounts
+    clockMs += 31_000;
+    for (const [u, p] of [
+      ["joost", "Synth-Joost-Staging-Pass-01!"],
+      ["elvijs", "Synth-Elvijs-Staging-Pass-02!"],
+      ["dorine", "Synth-Dorine-Staging-Pass-03!"],
+    ] as const) {
+      const ok = await apiReq(baseStaging, "/api/auth/login", {
+        method: "POST",
+        body: { username: u, password: p },
+      });
+      assert.equal(ok.status, 200, `Staging must accept exact env password for ${u}`);
+      assert.ok(ok.cookie, `Login for ${u} must issue session cookie`);
+    }
+  } finally {
+    await new Promise<void>((r) => srvStaging.close(() => r()));
+  }
+});

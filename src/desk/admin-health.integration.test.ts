@@ -181,7 +181,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
       probeTelegramWebhook: async () => ({
         status: "ok",
         url_configured: true,
-        url_host: "desk.2-24-145-11.sslip.io",
+        url_host: "staging.example.invalid",
         url_path: "/webhooks/telegram",
         pending_update_count: 0,
         has_last_error: false,
@@ -379,7 +379,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
       assert.equal(gridEn.includes(`data-card="${cardId}"`), true, `Expected health card '${cardId}' in EN`);
     }
     assert.equal(gridEn.includes("89f8fbb"), true, "Expected deployed short SHA on deploy card");
-    assert.equal(gridEn.includes("desk.2-24-145-11.sslip.io/webhooks/telegram"), true);
+    assert.equal(gridEn.includes("staging.example.invalid/webhooks/telegram"), true);
     assert.equal(gridEn.includes("6 / 10"), true);
     assert.equal(gridEn.includes("local: 4 · staging: 0"), true);
     assert.equal(gridEn.includes(TEST_BOT_TOKEN_SENTINEL), false);
@@ -804,7 +804,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
     probeTelegramWebhook: async () => ({
       status: "ok",
       url_configured: true,
-      url_host: "desk.2-24-145-11.sslip.io",
+      url_host: "staging.example.invalid",
       url_path: "/webhooks/telegram",
       pending_update_count: 0,
       has_last_error: false,
@@ -848,7 +848,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
         return {
           status: "ok",
           url_configured: true,
-          url_host: "desk.2-24-145-11.sslip.io",
+          url_host: "staging.example.invalid",
           url_path: "/webhooks/telegram",
           pending_update_count: 0,
           has_last_error: false,
@@ -1140,7 +1140,7 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
       probeTelegramWebhook: async () => ({
         status: "ok",
         url_configured: true,
-        url_host: "desk.2-24-145-11.sslip.io",
+        url_host: "staging.example.invalid",
         url_path: "/webhooks/telegram",
         pending_update_count: 0,
         has_last_error: false,

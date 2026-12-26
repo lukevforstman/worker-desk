@@ -123,6 +123,24 @@ test("WO-3 (3): complaint, pay dispute, and housing problem get human case + not
   });
   assert.equal(payNotice.kind, "acknowledgment");
   assert.equal(payNotice.text, SYNTHETIC_PAYROLL_ACK_TEXT);
+  assert.equal(/\[SYNTHETIC\]/i.test(payNotice.text), false, "SUP-02 worker notice must never contain [SYNTHETIC]");
+  assert.equal(/\b\d+\s*(?:min|minute|minutes|hour|hours|hr|hrs|day|days)\b/i.test(payNotice.text), false, "SUP-02 worker notice must not invent SLA promises");
+
+  // A02: No worker-facing notice from selectCaseWorkerNotice may ever leak [SYNTHETIC]
+  for (const probe of [
+    { supId: "SUP-02", rawText: "My pay is wrong" },
+    { supId: "SUP-04", rawText: "Missed bus" },
+    { supId: "SUP-05", rawText: "No heating" },
+    { supId: "SUP-08", rawText: "I am sick" },
+    { supId: "SUP-11", rawText: "Question" },
+    { supId: "SUP-11", attachmentPresent: true, localeHint: "en", rawText: "" },
+    { supId: "SUP-11", attachmentPresent: true, localeHint: "nl", rawText: "" },
+    { supId: "SUP-11", localeHint: "nl", rawText: "Wanneer krijg ik salaris?" },
+    { supId: "SUP-12", rawText: "Accident at work" },
+  ]) {
+    const sel = selectCaseWorkerNotice(probe);
+    assert.equal(/\[SYNTHETIC\]/i.test(sel.text), false, `Worker notice for ${probe.supId} must not contain [SYNTHETIC]`);
+  }
 
   const housingNotice = selectCaseWorkerNotice({
     supId: "SUP-05",

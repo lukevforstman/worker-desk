@@ -59,7 +59,7 @@ Every agent leaves these alone unless its work order explicitly authorizes the c
 - `.env`: never read or edit. `.env.example` (names only) stays editable.
 - `package-lock.json`: changes only through `npm ci` / `npm install`, never by hand.
 - `contracts/**`: frozen v1.0. Any contract change requires its own ENG-00 PR.
-- Applied migrations `migrations/0001` through `migrations/0008` (`.up.sql` and `.down.sql`). New migrations use the next free number (`0009+`). Update this range when new migrations deploy.
+- Applied migrations `migrations/0001` through `migrations/0010` (`.up.sql` and `.down.sql`). New migrations use the next free number (`0011+`). Update this range when new migrations deploy.
 
 ## Commands
 

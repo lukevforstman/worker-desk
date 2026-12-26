@@ -227,6 +227,7 @@
       switchToStaffBtn: "Log out and sign in as staff",
       errSessionExpired: "Your session expired. Please log in again.",
       errInvalidCredentials: "Incorrect username or password. Please try again.",
+      errRateLimited: "Too many login attempts. Please wait a moment and try again.",
       errInvalidInput: "Some fields are invalid or missing. Check the details and try again.",
       errInvalidTransition: "This action cannot be done in this case's current state. Refresh and try again.",
       errInvalidAssignee: "Choose a valid team member to assign this case.",
@@ -537,6 +538,7 @@
       switchToStaffBtn: "Uitloggen en inloggen als teamlid",
       errSessionExpired: "Je sessie is verlopen. Log opnieuw in.",
       errInvalidCredentials: "Onjuiste gebruikersnaam of wachtwoord. Probeer het opnieuw.",
+      errRateLimited: "Te veel inlogpogingen. Wacht even en probeer het opnieuw.",
       errInvalidInput: "Sommige velden zijn ongeldig of ontbreken. Controleer de velden en probeer opnieuw.",
       errInvalidTransition: "Deze actie kan nu niet worden uitgevoerd voor deze melding. Vernieuw en probeer opnieuw.",
       errInvalidAssignee: "Kies een geldige collega om deze melding aan toe te wijzen.",
@@ -1059,6 +1061,7 @@
   function friendlyError(err, fallbackKey = "errGeneric") {
     const code = String(err?.payload?.error || err?.code || "").toLowerCase();
     if (code === "unauthenticated" || err?.status === 401) return L().errSessionExpired;
+    if (code === "rate_limited" || err?.status === 429) return L().errRateLimited;
     if (code === "invalid_credentials") return L().errInvalidCredentials;
     if (code === "invalid_input" || code === "invalid_json") return L().errInvalidInput;
     if (code === "invalid_transition") return L().errInvalidTransition;
@@ -1459,6 +1462,10 @@
       if (typeof v === "string") el.textContent = v;
     });
     document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === state.lang)));
+    const userIn = $("#dkUser");
+    if (userIn) userIn.placeholder = L().username;
+    const passIn = $("#dkPass");
+    if (passIn) passIn.placeholder = L().password;
 
     const app = $("#dkApp");
     const isAdmin = isAdminRole(state.staff);

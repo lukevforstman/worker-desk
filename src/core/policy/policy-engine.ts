@@ -33,7 +33,7 @@ export const ENGLISH_ONLY_NOTICE_TEXT =
   "Automated answers are currently in English only. A coordinator will help you in your language.";
 
 export const SYNTHETIC_PAYROLL_ACK_TEXT =
-  "[SYNTHETIC] Thanks for flagging this payroll issue. Please do not share documents, BSN, or bank details here; a payroll colleague will follow up.";
+  "Thank you for letting us know about your pay question. Please do not share documents, BSN, or bank details here. A payroll colleague will review it and reply to you here.";
 
 export const SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT =
   "[SYNTHETIC] Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";

@@ -11,8 +11,8 @@
 > Telegram bot does not respond on staging. Existing Worker Desk interface and bot, main `07b38af`, PR #59 intake head `0bc9247` not merged, staging `d59e13c`, classifier OFF. Diagnose only: deployed SHA, Bot On/Paused controls row, Telegram webhook pending/errors, dispatch queue, logs redacted. No code/deploy/merge yet. Report root cause evidence, fix plan, Luke decision.
 
 URLs supplied by Luke (not fetched externally; staging diagnosed via authorized read-only container/DB inspection):
-- Staging Desk: `https://desk.2-24-145-11.sslip.io/` (host: `desk.2-24-145-11.sslip.io`, policy branch: `confirmed-by-user` — read-only VPS diagnostics used instead of unauthenticated HTTP probe)
-- Admin Health: `https://desk.2-24-145-11.sslip.io/admin` (host: `desk.2-24-145-11.sslip.io`, policy branch: `confirmed-by-user`)
+- Staging Desk: `https://staging.example.invalid/` (host: `staging.example.invalid`, policy branch: `confirmed-by-user` — read-only VPS diagnostics used instead of unauthenticated HTTP probe)
+- Admin Health: `https://staging.example.invalid/admin` (host: `staging.example.invalid`, policy branch: `confirmed-by-user`)
 - Telegram Bot: `https://t.me/Techtalent4u_bot` (host: `t.me`, policy branch: `auto-refused: not needed / read-only Telegram Bot API getWebhookInfo inspected server-side`)
 
 ## Symptom
@@ -25,7 +25,7 @@ Sending `/start` and regular text messages to the staging Telegram bot produces 
 | --- | --- | --- |
 | **Deployed SHA** | `VERIFIED` | `d59e13cce7bd69579a802218ada49efbe4e295f4` (`d59e13c`, WO-7 30s dispatch timer active; `CLASSIFIER_MODE=unset` → OFF; `TELEGRAM_ENABLED=true`; `WORKER_DESK_ENV=staging`) |
 | **Container & Webhook Health** | `VERIFIED` | `dt4-worker-desk-app` Up 3h; `dt4-worker-desk-db` Up 2w (healthy); local `:8790/health` → `200 {"ok":true,"adapter":"telegram_live_test_period"}`; Traefik routes `:8787` and `/webhooks/telegram -> :8790` active |
-| **Telegram `getWebhookInfo`** | `VERIFIED` | `200 ok: true`, `url_configured: true`, `url_host: desk.2-24-145-11.sslip.io`, `url_path: /webhooks/telegram`, `pending_update_count: 0`, `last_error_date: null`, `last_error_message: null`, `allowed_updates: ["message"]` |
+| **Telegram `getWebhookInfo`** | `VERIFIED` | `200 ok: true`, `url_configured: true`, `url_host: staging.example.invalid`, `url_path: /webhooks/telegram`, `pending_update_count: 0`, `last_error_date: null`, `last_error_message: null`, `allowed_updates: ["message"]` |
 | **Global Bot Kill Switch (`persistence_controls`)** | `VERIFIED` | `environment = 'staging'`, `automation_enabled = true`, `version = 1`, `updated_by = 'staff-joost'`, `updated_at = 2026-12-26T12:04:59.968Z` (**Bot is ON**) |
 | **Dispatch Queue (`persistence_effects`, staging)** | `VERIFIED` | `0` pending Telegram replies, `0` unknown Telegram replies; `1` accepted human staff reply (`2026-12-14`); `1` historical failed (`400`) FAQ reply from a different conversation (`conv_tg_b0e7c6...`, `2026-12-16`) |
 | **Telegram Conversations & Takeover State** | `VERIFIED` | 3 staging Telegram conversations total: **`conv_tg_54c871...` is in `automation_state = 'human'` (`version = 1`, `1` open `claimed:SUP-11` case, `disclosure_state = 'delivered'`, `opted_out = false`, latest inbound `2026-12-26T15:26:49.664Z`)**; `conv_tg_b0e7c6...` is `auto` (`0` cases, `disclosure_state = 'unknown'`, last inbound `2026-12-16`); `conv_tg_e7a75f...` is `auto` (`1` open `SUP-11` case, `disclosure_state = 'delivered'`, last inbound `2026-12-14`) |
@@ -62,7 +62,7 @@ There is **no webhook, transport, kill-switch, or dispatch defect** on staging `
 ## Proposed Remediation
 
 **Preferred (Zero code change / zero deploy — Ops resolution in Staff Desk):**
-1. Sign into Staff Desk (`https://desk.2-24-145-11.sslip.io/`) as an operator in the case's queue (`intake`) / `staff-joost`.
+1. Sign into Staff Desk (`https://staging.example.invalid/`) as an operator in the case's queue (`intake`) / `staff-joost`.
 2. Open the claimed `SUP-11` case for conversation `conv_tg_54c871...` (under **Mine** / **Others have it**).
 3. Resolve the case with a confirmed human outcome.
 4. Click **Hand back to bot** to transition `persistence_conversations.automation_state` from `human` → `auto` (records a `conversation_handback` audit entry).

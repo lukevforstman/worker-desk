@@ -15,11 +15,11 @@
       <p class="dk-lsub" data-i18n="loginSub">Sign in to answer worker messages.</p>
       <label class="dk-field">
         <span data-i18n="username">Username</span>
-        <input type="text" id="dkUser" placeholder="joost / elvijs / dorine" required />
+        <input type="text" id="dkUser" autocomplete="username" placeholder="Username" required />
       </label>
       <label class="dk-field">
         <span data-i18n="password">Password</span>
-        <input type="password" id="dkPass" placeholder="Password" required />
+        <input type="password" id="dkPass" autocomplete="current-password" placeholder="Password" required />
       </label>
       <p class="dk-err" id="dkLoginErr" role="alert" hidden></p>
       <button type="submit" class="btn btn-p dk-full" data-i18n="loginBtn">Log in</button>

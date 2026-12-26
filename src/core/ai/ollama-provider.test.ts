@@ -152,7 +152,7 @@ test("Ollama provider: local-only — non-loopback URLs and credentials are refu
   for (const bad of [
     "http://10.0.0.5:11434",
     "https://ollama.example.com",
-    "http://2.24.145.11:11434",
+    "http://203.0.113.10:11434",
     "http://user:pw@127.0.0.1:11434",
     "file:///etc/passwd",
     "nonsense",
