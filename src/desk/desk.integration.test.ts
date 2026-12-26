@@ -193,11 +193,11 @@ test("ENG-03 D7 simple login + D10/A8d/A8g server-side RBAC + protected text_ref
     // Unauthenticated rejected 401
     assert.equal((await apiReq(baseUrl, "/api/cases")).status, 401);
 
-    // D7: Wrong password rejected 401; username === password succeeds
+    // D7 / A01: Wrong password rejected 401; local-only fallback clearly labelled as non-staging
     assert.equal((await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "wrong" } })).status, 401);
     const loginJoost = await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } });
     assert.equal(loginJoost.status, 200);
-    assert.equal(loginJoost.json.auth_mode, "stage1_simple_login_not_mfa");
+    assert.equal(loginJoost.json.auth_mode, "local_dev_fallback_not_for_staging");
     assert.ok(loginJoost.cookie);
 
     const loginElvijs = await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "elvijs", password: "elvijs" } });
