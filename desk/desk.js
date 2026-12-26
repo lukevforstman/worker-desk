@@ -8,6 +8,9 @@
       loginNotice: "Sign in with your team account.",
       searchCmd: "Search or run a command", logout: "Log out", dutyOn: "On duty", dutyOff: "Off duty",
       autoOn: "Bot: On", autoPaused: "Bot: Paused", autoTitle: "Automatic answers from the bot, for all workers",
+      refresh: "Refresh",
+      rtClassifier: "Classifier", rtIntake: "Intake", rtWebhook: "Webhook", rtDispatch: "Dispatch",
+      rtOff: "Off", rtShadow: "Shadow", rtOn: "On", rtOk: "OK", rtWarn: "Attention", rtIssue: "Issue",
       menu: "Menu",
       modeBoard: "Board", modeFaqs: "FAQ answers",
       colUnassigned: "New", colMine: "Mine", colClaimedByOthers: "Others have it", colWaiting: "Waiting", colResolved: "Done",
@@ -247,6 +250,9 @@
       loginNotice: "Log in met je teamaccount.",
       searchCmd: "Zoek of voer een opdracht uit", logout: "Uitloggen", dutyOn: "Dienst aan", dutyOff: "Dienst uit",
       autoOn: "Bot: aan", autoPaused: "Bot: gepauzeerd", autoTitle: "Automatische antwoorden van de bot, voor alle medewerkers",
+      refresh: "Vernieuwen",
+      rtClassifier: "Classificatie", rtIntake: "Intake", rtWebhook: "Webhook", rtDispatch: "Verzending",
+      rtOff: "Uit", rtShadow: "Schaduw", rtOn: "Aan", rtOk: "OK", rtWarn: "Let op", rtIssue: "Storing",
       menu: "Menu",
       modeBoard: "Bord", modeFaqs: "FAQ-antwoorden",
       colUnassigned: "Nieuw", colMine: "Van mij", colClaimedByOthers: "Bij collega", colWaiting: "Wacht", colResolved: "Klaar",
@@ -555,6 +561,9 @@
     return map[m.message_type] || map.generic || "Attachment sent";
   };
   let presenceTimer = null;
+  let livePollTimer = null;
+  let pollInFlight = false;
+  const LIVE_POLL_MS = 8000;
 
   function applyTheme() {
     document.documentElement.dataset.theme = state.theme;
@@ -737,6 +746,9 @@
 
   function resetToLogin(message) {
     if (presenceTimer) clearInterval(presenceTimer);
+    if (livePollTimer) clearInterval(livePollTimer);
+    presenceTimer = null;
+    livePollTimer = null;
     state.staff = null;
     state.data = null;
     state.detail = null;
@@ -886,7 +898,8 @@
   function startPresenceHeartbeat() {
     if (presenceTimer) clearInterval(presenceTimer);
     presenceTimer = setInterval(async () => {
-      if (!state.staff || !state.selectedId) return;
+      if (!state.staff || isAdminRole(state.staff) || !state.selectedId) return;
+      if (document.visibilityState === "hidden") return;
       try {
         const res = await api(`/api/cases/${encodeURIComponent(state.selectedId)}/presence`, "POST", {});
         if (state.detail && state.detail.case.case_id === state.selectedId) {
@@ -897,7 +910,34 @@
         // Ignore transient presence heartbeat errors
       }
     }, 25000);
+    startLivePolling();
   }
+
+  async function runBackgroundPoll() {
+    if (!state.staff || isAdminRole(state.staff) || pollInFlight) return;
+    if (document.visibilityState === "hidden") return;
+    pollInFlight = true;
+    try {
+      await refreshAll(undefined, { background: true });
+    } catch {
+      // Ignore transient poll errors; 401 is handled inside api()
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  function startLivePolling() {
+    if (livePollTimer) clearInterval(livePollTimer);
+    livePollTimer = setInterval(() => {
+      void runBackgroundPoll();
+    }, LIVE_POLL_MS);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.staff && !isAdminRole(state.staff)) {
+      void runBackgroundPoll();
+    }
+  });
 
   function collisionText(viewers) {
     return fmt(L().alsoViewing, { names: viewers.map((v) => v.display_name).join(", ") });
@@ -957,8 +997,43 @@
   // No case is opened automatically: the board starts full width, and a case opens when a moderator picks one.
   // The new selection is taken before any network wait, and every refresh carries a sequence number:
   // a slower, older response (for example the case you clicked first) is dropped instead of replacing the open case.
+  // Captures live draft text, focus, caret selection, and scroll position before a background poll redraw.
+  let pendingPreservedUi = null;
+  function captureUiPreservation() {
+    const active = document.activeElement;
+    const detail = currentDetail();
+    const convEl = $(".dk-conv");
+    const cmainEl = $(".dk-cmain");
+    let draftFocus = null;
+    if (detail) {
+      const ta = $("#dkDraft");
+      const entry = draftEntry(detail.case.case_id);
+      if (ta && ta.dataset?.case === detail.case.case_id && ta.dataset?.mode === entry.mode && typeof ta.value === "string") {
+        entry[entry.mode] = ta.value;
+      }
+      if (active && active.id === "dkDraft") {
+        draftFocus = {
+          caseId: detail.case.case_id,
+          selectionStart: typeof active.selectionStart === "number" ? active.selectionStart : null,
+          selectionEnd: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+        };
+      }
+    }
+    const convNearBottom = convEl ? (convEl.scrollHeight - (convEl.scrollTop + convEl.clientHeight) <= 48) : true;
+    const cmainNearBottom = cmainEl ? (cmainEl.scrollHeight - (cmainEl.scrollTop + cmainEl.clientHeight) <= 48) : true;
+    return {
+      caseId: detail?.case?.case_id ?? null,
+      draftFocus,
+      convScrollTop: convEl ? convEl.scrollTop : null,
+      convNearBottom,
+      cmainScrollTop: cmainEl ? cmainEl.scrollTop : null,
+      cmainNearBottom,
+    };
+  }
+
   let refreshSeq = 0;
-  async function refreshAll(selectId) {
+  async function refreshAll(selectId, opts = {}) {
+    const isBg = opts.background === true;
     const seq = ++refreshSeq;
     const prevId = state.selectedId;
     if (selectId !== undefined) state.selectedId = selectId;
@@ -976,12 +1051,14 @@
     const detail = wantId ? await api(`/api/cases/${encodeURIComponent(wantId)}`) : null;
     if (seq !== refreshSeq || state.selectedId !== wantId) return;
     if (detail && detail.case?.case_id !== wantId) return;
+    pendingPreservedUi = isBg ? captureUiPreservation() : null;
     state.detail = detail;
-    if (state.mode === "faqs" || !state.faqData) {
+    if (!isBg && (state.mode === "faqs" || !state.faqData)) {
       await refreshFaqs(state.selectedFaqKey ?? undefined);
       return;
     }
     render();
+    pendingPreservedUi = null;
   }
 
   function closeCase() {
@@ -1094,12 +1171,38 @@
       todayBar.hidden = true;
     }
 
-    // Mode bar: ONLY Board / FAQ answers (no Triage views, no queues).
+    const rt = state.data.runtime_status || null;
+    const rtHtml = rt
+      ? (() => {
+          const clsVal = rt.classifier_mode === "on" ? L().rtOn : rt.classifier_mode === "shadow" ? L().rtShadow : L().rtOff;
+          const clsCls = rt.classifier_mode === "on" ? "p-open" : "";
+          const inVal = rt.intake_enabled ? L().rtOn : L().rtOff;
+          const inCls = rt.intake_enabled ? "p-open" : "";
+          const wh = rt.webhook || {};
+          const whVal = wh.status === "ok" ? L().rtOk : wh.status === "disabled" ? L().rtOff : L().rtIssue;
+          const whCls = wh.status === "ok" ? "p-open" : wh.status === "disabled" ? "" : "p-urgent";
+          const whExtra = wh.pending_update_count > 0 ? ` (${wh.pending_update_count})` : "";
+          const dp = rt.dispatch || {};
+          const dpVal = dp.status === "ok" ? L().rtOk : dp.status === "warn" ? L().rtWarn : L().rtIssue;
+          const dpCls = dp.status === "ok" ? "p-open" : dp.status === "warn" ? "p-high" : "p-urgent";
+          const dpTitle = `Telegram: ${dp.dead_letter_telegram ?? "—"} · WhatsApp/WAHA: ${dp.dead_letter_whatsapp ?? "—"}`;
+          return `<div class="dk-rt-bar" data-runtime-bar="1">
+            <span class="dk-pill ${clsCls}">${esc(L().rtClassifier)}: ${esc(clsVal)}</span>
+            <span class="dk-pill ${inCls}">${esc(L().rtIntake)}: ${esc(inVal)}</span>
+            <span class="dk-pill ${whCls}">${esc(L().rtWebhook)}: ${esc(whVal)}${esc(whExtra)}</span>
+            <span class="dk-pill ${dpCls}" title="${esc(dpTitle)}">${esc(L().rtDispatch)}: ${esc(dpVal)}${dp.dead_letter_telegram > 0 ? ` (TG ${dp.dead_letter_telegram})` : ""}</span>
+          </div>`;
+        })()
+      : "";
+
+    // Mode bar: Board / FAQ answers + read-only runtime indicators + manual Refresh button.
     $("#dkSide").innerHTML =
       `<div class="dk-mode-seg" role="group" aria-label="${esc(L().menu)}">
         <button type="button" data-mode="board" aria-pressed="${state.mode === "board"}">${esc(L().modeBoard)}</button>
         <button type="button" data-mode="faqs" aria-pressed="${state.mode === "faqs"}">${esc(L().modeFaqs)}</button>
-      </div>`;
+      </div>
+      ${rtHtml}
+      <button type="button" class="btn btn-sm dk-refresh-btn" id="dkRefreshBtn" data-act="refresh">${esc(L().refresh)}</button>`;
 
     // One mode at a time: FAQs replaces the board completely.
     if (state.mode === "faqs") {
@@ -1150,6 +1253,10 @@
     if (existingWrap && typeof listEl.contains === "function" && listEl.contains(existingWrap)) {
       const titleEl = $("#dkBoardTitle");
       if (titleEl) titleEl.textContent = L().modeBoard;
+      const mobRefresh = $("#dkMobileRefreshBtn");
+      if (mobRefresh) mobRefresh.textContent = L().refresh;
+      const mobRt = $("#dkMobileRt");
+      if (mobRt) mobRt.innerHTML = rtHtml;
       const searchInput = $("#dkSearch");
       if (searchInput) {
         searchInput.placeholder = L().searchPlaceholder;
@@ -1166,7 +1273,9 @@
         `<div class="dk-lhead">
           <div class="dk-lhead-top">
             <h2 id="dkBoardTitle">${esc(L().modeBoard)}</h2>
+            <button type="button" class="btn btn-sm dk-mobile-refresh" id="dkMobileRefreshBtn" data-act="refresh">${esc(L().refresh)}</button>
           </div>
+          <div class="dk-mobile-rt" id="dkMobileRt">${rtHtml}</div>
           <input type="search" id="dkSearch" value="${esc(state.search)}" placeholder="${esc(L().searchPlaceholder)}"/>
         </div>
         <div class="dk-board-wrap" id="dkBoardWrap">${boardBody}</div>`;
@@ -2157,9 +2266,18 @@
     const lastMsgId = timeline.length ? timeline[timeline.length - 1].id : "";
     const scrollKey = `${k.case_id}:${lastMsgId}:${timeline.length}`;
     const convEl = $(".dk-conv");
-    if (convEl && state.lastScrolledKey !== scrollKey) {
+    const cmainEl = $(".dk-cmain");
+    const preserved = pendingPreservedUi && pendingPreservedUi.caseId === k.case_id ? pendingPreservedUi : null;
+    if (preserved) {
+      if (convEl) {
+        convEl.scrollTop = preserved.convNearBottom ? convEl.scrollHeight : (preserved.convScrollTop ?? convEl.scrollTop);
+      }
+      if (cmainEl && convEl && convEl.scrollHeight <= convEl.clientHeight && cmainEl.scrollHeight > cmainEl.clientHeight) {
+        cmainEl.scrollTop = preserved.cmainNearBottom ? cmainEl.scrollHeight : (preserved.cmainScrollTop ?? cmainEl.scrollTop);
+      }
+      state.lastScrolledKey = scrollKey;
+    } else if (convEl && state.lastScrolledKey !== scrollKey) {
       convEl.scrollTop = convEl.scrollHeight;
-      const cmainEl = $(".dk-cmain");
       if (cmainEl && convEl.scrollHeight <= convEl.clientHeight && cmainEl.scrollHeight > cmainEl.clientHeight) {
         cmainEl.scrollTop = cmainEl.scrollHeight;
       }
@@ -2169,6 +2287,15 @@
     const caseId = k.case_id;
     const draftEl = $("#dkDraft");
     if (draftEl) {
+      if (preserved?.draftFocus && preserved.draftFocus.caseId === caseId) {
+        draftEl.focus?.();
+        if (preserved.draftFocus.selectionStart != null && typeof draftEl.setSelectionRange === "function") {
+          draftEl.setSelectionRange(
+            preserved.draftFocus.selectionStart,
+            preserved.draftFocus.selectionEnd ?? preserved.draftFocus.selectionStart,
+          );
+        }
+      }
       draftEl.oninput = (e) => {
         const entry = draftEntry(caseId);
         entry[entry.mode] = e.target.value;
@@ -2346,6 +2473,9 @@
   }
   $("#dkLogout").onclick = async () => {
     if (presenceTimer) clearInterval(presenceTimer);
+    if (livePollTimer) clearInterval(livePollTimer);
+    presenceTimer = null;
+    livePollTimer = null;
     await api("/api/auth/logout", "POST");
     state.staff = null; state.data = null; state.detail = null; state.selectedId = null;
     state.drafts.clear();
@@ -2365,11 +2495,15 @@
   document.querySelectorAll("[data-lang]").forEach((b) => { b.onclick = () => { state.lang = b.dataset.lang; render(); }; });
 
   $("#dkSide").onclick = (e) => {
+    const refBtn = e.target.closest('[data-act="refresh"]');
+    if (refBtn) { void refreshAll(state.selectedId); return; }
     const m = e.target.closest("[data-mode]");
     if (m) setMode(m.dataset.mode);
   };
 
   $("#dkList").onclick = (e) => {
+    const refBtn = e.target.closest('[data-act="refresh"]');
+    if (refBtn) { void refreshAll(state.selectedId); return; }
     const backBoard = e.target.closest('[data-act="back-to-board"]');
     if (backBoard) {
       state.mode = "board";

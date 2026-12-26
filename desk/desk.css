@@ -130,8 +130,13 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 /* Mode bar (Board / FAQ answers) */
 .dk-side {
   flex-shrink: 0; background: var(--surface); border-bottom: 1px solid var(--line);
-  padding: 8px 16px; display: flex; align-items: center; gap: 12px;
+  padding: 8px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
 }
+.dk-rt-bar { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dk-refresh-btn { margin-left: auto; }
+.dk-mobile-refresh { display: none; }
+.dk-mobile-rt { display: none; }
+.dk-mobile-rt .dk-rt-bar { display: flex; flex-wrap: wrap; gap: 6px; }
 .dk-mode-seg { display: inline-flex; gap: 4px; }
 .dk-mode-seg button {
   min-height: 36px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent;
@@ -542,6 +547,8 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   .dk-app.menu-open .dk-me { display: block; }
   .dk-app.menu-open .dk-seg button { flex: 1; }
   .dk-side { display: none; }
+  .dk-mobile-refresh { display: inline-flex; }
+  .dk-mobile-rt { display: block; }
 
   .dk-main, .dk-app[data-mode="faqs"] .dk-main { grid-template-columns: minmax(0, 1fr); }
   .dk-chips { display: flex; gap: 8px; overflow-x: auto; padding: 12px 12px 0; }

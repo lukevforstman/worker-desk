@@ -21,7 +21,11 @@ import vm from "node:vm";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql } from "kysely";
 import {
+  migrateCaseIntakeSessions,
   migrateFaqCards,
+  migrateFaqCardsStagingApprovedSeed,
+  migrateFaqCardsStagingSeed,
+  migrateFaqCardsV2,
   migrateMetaCloudRoutes,
   migrateSlice1,
   migrateStage1Lifecycle,
@@ -282,7 +286,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(health.telegram_webhook_info.pending_update_count, 0);
     assert.equal(health.telegram_webhook_info.has_last_error, false);
     assert.equal(health.migrations.applied_count, 6);
-    assert.equal(health.migrations.pending_count, 0);
+    assert.equal(health.migrations.pending_count, 4);
     assert.equal(health.bot.status, "paused");
     assert.equal(health.faq_sync.table_present, true);
     assert.equal(health.faq_sync.by_environment.local, 4);
@@ -376,7 +380,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     }
     assert.equal(gridEn.includes("89f8fbb"), true, "Expected deployed short SHA on deploy card");
     assert.equal(gridEn.includes("desk.2-24-145-11.sslip.io/webhooks/telegram"), true);
-    assert.equal(gridEn.includes("6 / 6"), true);
+    assert.equal(gridEn.includes("6 / 10"), true);
     assert.equal(gridEn.includes("local: 4 · staging: 0"), true);
     assert.equal(gridEn.includes(TEST_BOT_TOKEN_SENTINEL), false);
     assert.equal(gridEn.includes(TEST_ADMIN_PASS), false);
@@ -706,4 +710,186 @@ test("Codex Blocker 3 probe: seeded 1 failed + 1 unknown reply read as 1/1 from 
   assert.equal(failedSnap.recent_errors.status, "unavailable", "Outbox query failure must surface loudly as unavailable");
   assert.equal(failedSnap.recent_errors.failed_outbox_count, null, "Must never return silent 0 on query failure");
   assert.equal(failedSnap.recent_errors.unknown_outbox_count, null, "Must never return silent 0 on query failure");
+});
+
+test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegram vs WhatsApp/WAHA), and Staff Desk runtime_status on GET /api/cases", async () => {
+  assert.ok(db);
+
+  // 1. Apply migrations 0007-0010 so all 10 migrations are present in PostgreSQL
+  await migrateFaqCardsStagingSeed(db, "up");
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
+  await migrateFaqCardsV2(db, "up");
+  await migrateCaseIntakeSessions(db, "up");
+
+  // 2. Seed 1 failed Telegram reply (conv_tg_*) and 1 failed WhatsApp/WAHA reply (conv_waha_*)
+  const inboxId = "inbox-b3-probe";
+  const tgConvId = "conv_tg_slice3_01";
+  const waConvId = "conv_waha_slice3_01";
+  for (const [convId, workerRef] of [
+    [tgConvId, "worker:synth_tg_s3"],
+    [waConvId, "worker:synth_wa_s3"],
+  ] as const) {
+    await db
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: convId,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+      })
+      .onConflict((oc) => oc.column("conversation_id").doNothing())
+      .execute();
+
+    const eventId = randomUUID();
+    const actionId = randomUUID();
+    const replyId = randomUUID();
+    const atIso = convId === tgConvId ? "2026-12-20T09:10:00.000Z" : "2026-12-20T09:15:00.000Z";
+    await db
+      .insertInto("persistence_events")
+      .values({
+        event_id: eventId,
+        dedupe_key: `slice3:${convId}:${eventId}`,
+        environment: "staging",
+        inbox_id: inboxId,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        envelope: JSON.stringify({ kind: "staff_reply_trigger", received_at: atIso }),
+      })
+      .execute();
+    await db
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: actionId,
+        event_id: eventId,
+        envelope: JSON.stringify({ action_id: actionId, kind: "reply", text: "Synthetic Slice 3 probe" }),
+      })
+      .execute();
+    await db
+      .insertInto("persistence_effects")
+      .values({
+        event_id: eventId,
+        action_id: actionId,
+        kind: "reply",
+        effect_id: replyId,
+        idempotency_key: `slice3-reply:${replyId}`,
+        envelope: JSON.stringify({
+          reply_id: replyId,
+          idempotency_key: `slice3-reply:${replyId}`,
+          conversation_id: convId,
+          source_event_id: eventId,
+          case_id: null,
+          kind: "human",
+          faq: null,
+          actor: "staff-joost",
+          state: "failed",
+          provider_message_id: null,
+          retry_of: null,
+          error_code: 502,
+          history: [{ state: "failed", source: "provider_response", at: atIso }],
+          created_at: atIso,
+          action_id: actionId,
+        }),
+      })
+      .execute();
+  }
+
+  // 3. Admin health snapshot reports 10/10 applied (0001-0010) and exact Telegram vs WhatsApp/WAHA dead-letter split
+  // Note: prior Blocker 3 test seeded 1 failed non-tg reply (conv_b3_probe_01), so WhatsApp total = 2, Telegram = 1.
+  const snap = await collectAdminHealthSnapshot({
+    db,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { TELEGRAM_ENABLED: "true", TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN_SENTINEL, WHATSAPP_TRANSPORT: "waha" },
+    probeLocalHealth: async () => ({ ok: true, http_status: 200, adapter: "ok" }),
+    probeTelegramWebhook: async () => ({
+      status: "ok",
+      url_configured: true,
+      url_host: "desk.2-24-145-11.sslip.io",
+      url_path: "/webhooks/telegram",
+      pending_update_count: 0,
+      has_last_error: false,
+      last_error_date: null,
+      last_error_message: null,
+    }),
+  });
+  assert.equal(snap.migrations.total, 10);
+  assert.equal(snap.migrations.applied_count, 10);
+  assert.equal(snap.migrations.pending_count, 0);
+  assert.equal(snap.migrations.applied.includes("0007_faq_cards_staging_seed"), true);
+  assert.equal(snap.migrations.applied.includes("0008_faq_cards_staging_approved_seed"), true);
+  assert.equal(snap.migrations.applied.includes("0009_faq_cards_v2"), true);
+  assert.equal(snap.migrations.applied.includes("0010_case_intake_sessions"), true);
+  assert.deepEqual(snap.dispatch.dead_letter_by_channel, { telegram: 1, whatsapp: 2 });
+  assert.deepEqual(snap.recent_errors.failed_by_channel, { telegram: 1, whatsapp: 2 });
+  assert.equal(snap.recent_errors.failed_outbox_count, 3);
+  assert.equal(snap.recent_errors.unknown_outbox_count, 1);
+
+  // 4. Staff GET /api/cases returns lightweight zero-PII runtime_status without leaking bot token
+  let tgProbeCount = 0;
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId,
+    staticDir: join(REPO_ROOT, "desk"),
+    appRoot: REPO_ROOT,
+    env: {
+      DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
+      DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
+      CLASSIFIER_MODE: "shadow",
+      INTAKE_CONVERSATION_ENABLED: "false",
+      TELEGRAM_ENABLED: "true",
+      TELEGRAM_BOT_TOKEN: TEST_BOT_TOKEN_SENTINEL,
+      WHATSAPP_TRANSPORT: "waha",
+    },
+    adminHealthProbes: {
+      probeLocalHealth: async () => ({ ok: true, http_status: 200, adapter: "ok" }),
+      probeTelegramWebhook: async () => {
+        tgProbeCount += 1;
+        return {
+          status: "ok",
+          url_configured: true,
+          url_host: "desk.2-24-145-11.sslip.io",
+          url_path: "/webhooks/telegram",
+          pending_update_count: 0,
+          has_last_error: false,
+          last_error_date: null,
+          last_error_message: null,
+        };
+      },
+    },
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const joost = await loginCookie(baseUrl, "joost", "joost");
+    assert.equal(joost.status, 200);
+    const casesRes1 = await fetch(`${baseUrl}/api/cases`, { headers: { cookie: joost.cookie } });
+    assert.equal(casesRes1.status, 200);
+    const raw1 = await casesRes1.text();
+    assert.equal(raw1.includes(TEST_BOT_TOKEN_SENTINEL), false, "Bot token must never leak in /api/cases");
+    assert.equal(raw1.includes(TEST_ADMIN_PASS), false, "Admin password must never leak in /api/cases");
+    const body1 = JSON.parse(raw1) as {
+      runtime_status: {
+        classifier_mode: string;
+        intake_enabled: boolean;
+        webhook: { status: string; pending_update_count: number | null; has_error: boolean };
+        dispatch: { status: string; dead_letter_telegram: number | null; dead_letter_whatsapp: number | null };
+      };
+    };
+    assert.equal(body1.runtime_status.classifier_mode, "shadow");
+    assert.equal(body1.runtime_status.intake_enabled, false);
+    assert.equal(body1.runtime_status.webhook.status, "ok");
+    assert.equal(body1.runtime_status.webhook.pending_update_count, 0);
+    assert.equal(body1.runtime_status.webhook.has_error, false);
+    assert.equal(body1.runtime_status.dispatch.status, "warn");
+    assert.equal(body1.runtime_status.dispatch.dead_letter_telegram, 1);
+    assert.equal(body1.runtime_status.dispatch.dead_letter_whatsapp, 2);
+
+    // Second immediate /api/cases poll reuses the 30s cached Telegram webhook probe
+    const casesRes2 = await fetch(`${baseUrl}/api/cases`, { headers: { cookie: joost.cookie } });
+    assert.equal(casesRes2.status, 200);
+    assert.equal(tgProbeCount, 1, "Telegram webhook probe should be cached across rapid Staff Desk polls");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
 });

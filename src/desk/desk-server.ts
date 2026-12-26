@@ -25,6 +25,7 @@ import type { MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 import type { OutboundSender } from "../integration/outbound-dispatch.ts";
 import {
   collectAdminHealthSnapshot,
+  collectDeskRuntimeStatus,
   type LocalServiceProbeResult,
   type TelegramWebhookProbeResult,
 } from "./admin-health.ts";
@@ -142,6 +143,22 @@ export function createDeskServer(config: DeskServerConfig): Server {
   const startedAt = now();
   const sessions = new Map<string, StaffAccount>();
   const staffDuty = new Map<string, boolean>(Object.values(STAFF_DIRECTORY).map((s) => [s.actor, true]));
+  let cachedWebhookProbe: { at: number; value: TelegramWebhookProbeResult } | null = null;
+  const cachedProbeTelegramWebhook = async (botToken: string): Promise<TelegramWebhookProbeResult> => {
+    const nowMs = now().getTime();
+    if (cachedWebhookProbe && nowMs - cachedWebhookProbe.at < 30_000) {
+      return cachedWebhookProbe.value;
+    }
+    const probeFn = config.adminHealthProbes?.probeTelegramWebhook;
+    const value = probeFn
+      ? await probeFn(botToken)
+      : await (await import("./admin-health.ts")).defaultProbeTelegramWebhook(
+          botToken,
+          (env.TELEGRAM_API_BASE_URL ?? "").trim() || "https://api.telegram.org",
+        );
+    cachedWebhookProbe = { at: nowMs, value };
+    return value;
+  };
 
   function requireStaff(req: IncomingMessage): StaffAccount | null {
     const cookies = parseCookies(req.headers.cookie);
@@ -270,8 +287,18 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const nowIso = currentNow.toISOString();
 
         if (req.method === "GET" && path === "/api/cases") {
-          const state = await loadScopedDeskState(db, staff, environment, inboxId, currentNow, staffDuty);
-          sendJson(res, 200, { staff, ...state });
+          const [state, runtime_status] = await Promise.all([
+            loadScopedDeskState(db, staff, environment, inboxId, currentNow, staffDuty),
+            collectDeskRuntimeStatus({
+              db,
+              environment,
+              env,
+              classifierTelemetry: config.classifierTelemetry,
+              dispatchTimerTelemetry: config.dispatchTimerTelemetry,
+              probeTelegramWebhook: cachedProbeTelegramWebhook,
+            }),
+          ]);
+          sendJson(res, 200, { staff, runtime_status, ...state });
           return;
         }
 

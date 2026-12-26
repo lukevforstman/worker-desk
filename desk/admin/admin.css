@@ -78,6 +78,7 @@ h1, h2 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 
 .adm-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
 .adm-chip { padding: 2px 8px; border-radius: 6px; background: var(--sunk); color: var(--ink); font-size: 12px; }
+.adm-chip-pending { background: var(--warn-bg); color: var(--warn-fg); border: 1px dashed var(--warn-fg); }
 .adm-links { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .adm-links a { color: var(--primary-text); text-decoration: none; font-weight: 500; }
 .adm-links a:hover { text-decoration: underline; }
