@@ -308,3 +308,11 @@ export async function migrateFaqCardsStagingApprovedSeed(
       : "0008_faq_cards_staging_approved_seed.down.sql";
   await runMigrationFile(db, file);
 }
+
+export async function migrateFaqCardsV2(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file = direction === "up" ? "0009_faq_cards_v2.up.sql" : "0009_faq_cards_v2.down.sql";
+  await runMigrationFile(db, file);
+}

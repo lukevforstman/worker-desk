@@ -61,6 +61,33 @@ export function isCardCurrentOnDate(
   );
 }
 
+export type FaqExpiryState = "active" | "expiring_soon" | "expired" | "not_yet_active";
+
+export function getFaqExpiryStatus(
+  card: Pick<ResolvableFaqCard, "effective_from" | "review_by">,
+  now: Date,
+  warnWithinDays = 30,
+): { status: FaqExpiryState; days_until_review: number | null } {
+  if (!isValidIsoDate(card.effective_from) || !isValidIsoDate(card.review_by)) {
+    return { status: "expired", days_until_review: null };
+  }
+  const utcDay = now.toISOString().slice(0, 10);
+  const dayMs = 86_400_000;
+  const todayUtc = Date.parse(`${utcDay}T00:00:00Z`);
+  const reviewUtc = Date.parse(`${card.review_by}T00:00:00Z`);
+  const days = Math.round((reviewUtc - todayUtc) / dayMs);
+  if (utcDay < card.effective_from) {
+    return { status: "not_yet_active", days_until_review: days };
+  }
+  if (days < 0) {
+    return { status: "expired", days_until_review: days };
+  }
+  if (days <= warnWithinDays) {
+    return { status: "expiring_soon", days_until_review: days };
+  }
+  return { status: "active", days_until_review: days };
+}
+
 /**
  * Identifies ANY card touching sick-leave / sick-report scope by card_id, intent, or sup_id.
  * Ordinary FAQ branches MUST NEVER serve a sick-scoped card — only the canonical sick-procedure

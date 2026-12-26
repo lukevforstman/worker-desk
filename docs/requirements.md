@@ -40,9 +40,9 @@ The routes below apply to fixtures. Real queue ownership and content approval re
 | SUP-05 | Operations case for missing or conflicting housing information. | A5c |
 | SUP-06 | Approved first-day or PPE checklist, or operations case. | A1/A5 pattern |
 | SUP-07 | Approved signpost or operations case. Booking and identifier collection remain outside the fixture. | A1/A5 pattern |
-| SUP-08 | Route damage to operations. Immediate danger takes the safety route. | A2/A6 pattern |
+| SUP-08 | Restricted sickness and welfare case (`restricted_welfare`, private, zero medical diagnosis stored). Immediate danger takes the safety route (`SUP-12`). | A2/A6/A8d pattern |
 | SUP-09 | Leave, shift and contract requests go to a person for a decision. | A2/A8d pattern |
-| SUP-10 | Restricted welfare case. Accept a request for a person without requiring an explanation. | A5e, A8d |
+| SUP-10 | Explicit request for a human (`handoff_human` to `intake`). Accept a request for a person without requiring an explanation. | A5e |
 | SUP-11 | Defer dedicated shop and transit answers. Uncertain requests follow intake fallback. | A5 pattern |
 | SUP-12 | Urgent safety case before ordinary routing, with the approved synthetic safety message when sending is permitted. | A6, A7d |
 | SUP-13 | Defer progression and recognition. Stage 1 makes no scoring or promotion decisions. | Out of Stage 1 |

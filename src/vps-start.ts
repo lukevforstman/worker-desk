@@ -68,6 +68,7 @@ import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import {
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
+  migrateFaqCardsV2,
   migrateSlice1,
   migrateStage1Lifecycle,
   openPersistenceDatabase,
@@ -457,6 +458,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await ensureFaqCardsTable(db);
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
+  await migrateFaqCardsV2(db, "up");
 }
 
 async function main(): Promise<void> {
