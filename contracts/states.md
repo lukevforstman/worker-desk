@@ -21,8 +21,8 @@ For every POST from Meta:
 
 | State | Meaning |
 | --- | --- |
-| `auto` | Approved FAQ replies may be created for new events. |
-| `human` | A person has claimed a case in this conversation. New automatic replies are **not** created, and pending ones are moved to `suppressed`. Acknowledgments and safety routing still happen. |
+| `auto` | Approved FAQ and rules-originated intake `follow_up` replies may be created for new events. |
+| `human` | A person has claimed a case in this conversation. New automatic replies (`faq`, `follow_up`) are **not** created, and pending ones are moved to `suppressed`. Acknowledgments and safety routing still happen. |
 
 `auto → human` happens on the first claim. `human → auto` happens only when every case in the conversation is resolved and a staff member explicitly hands back. In v1 a conversation stays `human` until then.
 
@@ -54,7 +54,7 @@ Every transition appends `{from, to, actor, at, reason}` to `history`. Read stat
 | State | Meaning | Next |
 | --- | --- | --- |
 | `pending` | Intent recorded, not handed to the provider yet | `sending`, `suppressed` |
-| `suppressed` | Cancelled before send because a takeover was recorded (FAQ only) | terminal |
+| `suppressed` | Cancelled before send because a takeover was recorded (`faq` and `follow_up` only) | terminal |
 | `sending` | Send call in flight | `accepted`, `failed`, `unknown` |
 | `accepted` | Provider returned a `wamid` | `sent`, `delivered`, `read`, `failed` |
 | `sent` / `delivered` / `read` | Observed from status webhooks only | forward only |
@@ -68,7 +68,7 @@ Automatic replies are never shown as delivered without a status event.
 - **I1 Dedupe:** `dedupe_key = <environment>:<phone_number_id>:<wamid>` is unique. A replay produces no new case, no new reply and the same decision.
 - **I2 Record before ack:** the event, its decision and any reply intent commit in one transaction before HTTP 200.
 - **I3 One owner:** a case belongs to exactly one queue, and after claim to exactly one person.
-- **I4 Takeover wins:** a claim committed before the send boundary moves pending FAQ replies to `suppressed`. A reply that already left is recorded honestly, never "recalled".
+- **I4 Takeover wins:** a claim committed before the send boundary moves pending `faq` and `follow_up` replies to `suppressed`. A reply that already left is recorded honestly, never "recalled".
 - **I5 Approved only:** an automatic answer needs exactly one `approved` FAQ card for the intent, locale and environment. Zero, two, an expired card or an unsupported locale routes to a human.
 - **I6 Safety first:** SUP-12 bypasses FAQ and normal queue ordering and uses the verified urgent route.
 - **I7 Scope isolation:** operators see only their queues' cases. Restricted queues (payroll, welfare) show no detail in alerts or shared lists.
@@ -86,7 +86,7 @@ Order for each inbound event:
 3. Stage 2 (after the fixed flow works, ADR-002): a swappable model may propose `answer_faq`, `ask_follow_up` or `create_case`. A model can never propose `safety_route`.
 4. Code validates the proposal and sets `validation.result`:
    - `answer_faq` needs exactly one approved card for the intent, locale and environment (I5), and `text` must be that card's approved text in v1. The conversation must be `auto` (I4).
-   - `ask_follow_up` is stage 2 only: at most one open follow-up per conversation, max 1000 characters, inside the 24-hour window, conversation `auto`.
+   - `ask_follow_up` is stage 2 only for model proposals: at most one open follow-up per conversation, max 1000 characters, inside the 24-hour window, conversation `auto`. Per Luke decision `ID-6` (2026-12-26), approved static intake cards may emit rules-originated `follow_up` replies on Turn 2+ (Turn 1 uses combined `acknowledgment`), subject to the same limits (at most one open follow-up per conversation, max 1000 characters, conversation `auto`, suppressed on takeover).
    - `create_case` needs a known queue and SUP ID; a second open case for the same conversation and SUP is merged, not duplicated.
    - Any text with a BSN, bank account or ID-number pattern is rejected.
    - A model proposal about pay, shifts, contracts or worker scores is rejected and becomes `create_case` in the right queue for a person.

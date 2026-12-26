@@ -314,7 +314,7 @@ export async function dispatchPendingReplies(
                   ${telegramOptOutClause}
                   ${profileOptOutClause}
                   AND NOT (
-                    e.envelope->>'kind' = 'faq'
+                    e.envelope->>'kind' IN ('faq', 'follow_up')
                     AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
                   )
                   AND NOT (
@@ -344,7 +344,7 @@ export async function dispatchPendingReplies(
                   ${telegramOptOutClause}
                   ${profileOptOutClause}
                   AND NOT (
-                    e.envelope->>'kind' = 'faq'
+                    e.envelope->>'kind' IN ('faq', 'follow_up')
                     AND COALESCE(to_jsonb(c)->>'automation_state', 'auto') = 'human'
                   )
                   AND (
@@ -413,7 +413,10 @@ export async function dispatchPendingReplies(
 
           const row = result.rows[0];
           if (!row) return null;
-          if (row.envelope.kind === "faq" && convLock.rows[0]?.automation_state === "human") {
+          if (
+            (row.envelope.kind === "faq" || row.envelope.kind === "follow_up") &&
+            convLock.rows[0]?.automation_state === "human"
+          ) {
             return null;
           }
           if (

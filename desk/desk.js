@@ -109,6 +109,14 @@
       details: "Details",
       history: "History", outcome: "Outcome", notResolved: "Not closed yet", back: "Back",
       workerCard: "Worker", triageCard: "Case", intakeCard: "About this topic", tasksCard: "To do",
+      intakeSummaryCard: "Intake summary",
+      intakeBadge: "Intake {a}/{m}",
+      intakeMissing: "{n} question(s) not answered yet",
+      intakeNoAnswers: "Waiting for the worker's first intake answer.",
+      intakeStatusLabels: {
+        active: "In progress", completed: "Complete", timed_out: "Timed out",
+        stopped_by_takeover: "Stopped (claimed)", stopped_by_worker: "Skipped", preempted_by_policy: "Escalated",
+      },
       workerFallback: "Worker", autoActor: "Bot",
       duePrefix: "Due",
       stateLabels: { open: "New", claimed: "Taken", waiting: "Waiting", resolved: "Closed" },
@@ -299,6 +307,14 @@
       details: "Gegevens",
       history: "Geschiedenis", outcome: "Uitkomst", notResolved: "Nog niet afgesloten", back: "Terug",
       workerCard: "Medewerker", triageCard: "Melding", intakeCard: "Over dit onderwerp", tasksCard: "Te doen",
+      intakeSummaryCard: "Intake-overzicht",
+      intakeBadge: "Intake {a}/{m}",
+      intakeMissing: "{n} vraag/vragen nog niet beantwoord",
+      intakeNoAnswers: "Wacht op het eerste intake-antwoord van de medewerker.",
+      intakeStatusLabels: {
+        active: "Bezig", completed: "Compleet", timed_out: "Verlopen",
+        stopped_by_takeover: "Gestopt (opgepakt)", stopped_by_worker: "Overgeslagen", preempted_by_policy: "Doorgezet",
+      },
       workerFallback: "Medewerker", autoActor: "Bot",
       duePrefix: "Deadline",
       stateLabels: { open: "Nieuw", claimed: "Opgepakt", waiting: "Wacht", resolved: "Afgesloten" },
@@ -869,6 +885,7 @@
         <div class="dk-card-foot">
           <span class="dk-meta">
             ${owner ? `<span>${esc(owner)}</span>` : ""}
+            ${c.intake_badge ? `<span class="dk-pill p-intake p-intake-${esc(c.intake_badge.status)}">${esc(fmt(L().intakeBadge, { a: c.intake_badge.answered_count, m: c.intake_badge.max_steps }))}</span>` : ""}
             ${waitReason ? `<span class="dk-pill p-human">${esc(waitReason)}</span>` : ""}
             ${dueText ? `<span class="dk-due ${isLate ? "late" : ""}">${esc(L().duePrefix)} ${esc(dueText)}</span>` : ""}
           </span>
@@ -1650,7 +1667,7 @@
   }
 
   function renderDetailsPane(ctx) {
-    const { k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff } = ctx;
+    const { k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary } = ctx;
     const kv = L().kv;
     const fl = L().fields;
     const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
@@ -1659,6 +1676,17 @@
     const cleanPhone = genuineMaskedPhone(wp.masked_phone, { ...k, worker_profile: wp });
     const contactLabel = cleanPhone ? kv.phone : kv.channel;
     const contactValue = cleanPhone || opaqueContactLabel(channelOf(k));
+    const intakeSummaryHtml = intakeSummary
+      ? `<section class="dk-card dk-intake-summary" data-card="intake-summary">
+          <h3><span>${esc(L().intakeSummaryCard)}</span><span class="dk-pill p-intake p-intake-${esc(intakeSummary.status)}">${esc(L().intakeStatusLabels[intakeSummary.status] || intakeSummary.status)}</span></h3>
+          ${(intakeSummary.answers || []).length
+            ? `<dl class="dk-kv">
+                ${intakeSummary.answers.map((a) => `<dt>${esc(state.lang === "nl" ? a.label_nl : a.label_en)}</dt><dd>${esc(a.answer)}</dd>`).join("")}
+              </dl>`
+            : `<p class="dk-note">${esc(L().intakeNoAnswers)}</p>`}
+          ${intakeSummary.missing_count > 0 ? `<small class="dk-note">${esc(fmt(L().intakeMissing, { n: intakeSummary.missing_count }))}</small>` : ""}
+        </section>`
+      : "";
 
     return `
       <aside class="dk-dpane" id="dkDetails" aria-label="${esc(L().details)}">
@@ -1684,6 +1712,8 @@
             ${suggested && k.state !== "resolved" && k.assignee !== suggested.actor ? `<span class="dk-suggest">${esc(L().suggestedLabel)}: <b>${esc(suggested.display_name)}</b> <button type="button" class="btn btn-sm" data-suggest="${esc(suggested.actor)}">${esc(L().applyBtn)}</button></span>` : ""}
           </div>
         </section>
+
+        ${intakeSummaryHtml}
 
         <section class="dk-card">
           <h3><span>${esc(L().triageCard)}</span><span class="dk-autosave" id="dkAutosaveLbl">${esc(state.autosaveMsg)}</span></h3>
@@ -1801,6 +1831,7 @@
       controlled_tags: allTags,
       templates,
       active_viewers: activeViewers,
+      intake_summary: intakeSummary,
       timeline,
     } = state.detail;
 
@@ -1886,7 +1917,7 @@
           ${renderComposer(k, composerChannel, isMine, isWindowClosed, canFreeReply, approvedTemplates)}
         </div>
       </div>
-      ${renderDetailsPane({ k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff })}`;
+      ${renderDetailsPane({ k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary })}`;
 
     const caseId = k.case_id;
     const draftEl = $("#dkDraft");

@@ -15,6 +15,11 @@ import {
   type ClassifierTelemetry,
 } from "../core/ai/classifier-runtime.ts";
 import { evaluateFaqCardEligibility, getFaqExpiryStatus } from "../core/faq/faq-resolver.ts";
+import { parseIntakeConversationEnabled } from "../core/intake/intake-cards.ts";
+import {
+  getAdminIntakeHealthStats,
+  type AdminIntakeHealthStats,
+} from "../core/intake/intake-store.ts";
 import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
 import {
   DEFAULT_DISPATCH_INTERVAL_MS,
@@ -83,6 +88,7 @@ export interface AdminHealthSnapshot {
     updated_at: string | null;
   };
   classifier: ClassifierHealthState;
+  intake: AdminIntakeHealthStats;
   dispatch: {
     status: "ok" | "unavailable";
     timer_running: boolean;
@@ -405,6 +411,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
   const telegramPort = Number(env.TELEGRAM_WEBHOOK_PORT || "8790") || 8790;
   const whatsappTransport: "waha" | "meta" = (env.WHATSAPP_TRANSPORT ?? "").trim().toLowerCase() === "meta" ? "meta" : "waha";
   const telegramEnabled = parseBoolFlag(env.TELEGRAM_ENABLED);
+  const intakeEnabled = parseIntakeConversationEnabled(env.INTAKE_CONVERSATION_ENABLED);
   const telegramBotToken = typeof env.TELEGRAM_BOT_TOKEN === "string" ? env.TELEGRAM_BOT_TOKEN.trim() : "";
   const metaConfigured = Boolean(
     env.META_WABA_ID?.trim() && env.META_PHONE_NUMBER_ID?.trim() && env.META_ACCESS_TOKEN?.trim(),
@@ -722,6 +729,20 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     last_error_message: scrubSecretTokens(tgWebhookInfoRaw.last_error_message, secretTokens),
   };
 
+  const intakeStats: AdminIntakeHealthStats =
+    pgStatus === "ok"
+      ? await getAdminIntakeHealthStats(cfg.db, cfg.environment, intakeEnabled)
+      : {
+          enabled: intakeEnabled,
+          table_present: false,
+          active_sessions: 0,
+          completed_total: 0,
+          timed_out_total: 0,
+          stopped_by_takeover_total: 0,
+          stopped_by_worker_total: 0,
+          preempted_total: 0,
+        };
+
   return {
     checked_at: nowDate.toISOString(),
     read_only: true,
@@ -767,6 +788,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     },
     bot,
     classifier: cfg.classifierTelemetry ? cfg.classifierTelemetry.snapshot() : resolveClassifierHealthFromEnv(env),
+    intake: intakeStats,
     dispatch: {
       status: outboxErrorsStatus,
       timer_running: timerSnap?.timer_running ?? false,

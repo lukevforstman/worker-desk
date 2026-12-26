@@ -229,6 +229,9 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-pill.p-draft { background: var(--time-tint); color: var(--time); }
 .dk-pill.p-retired { background: var(--sunk); color: var(--muted); }
 .dk-pill.p-conflict { background: var(--urgent-tint); color: var(--urgent); }
+.dk-pill.p-intake { background: var(--teal-tint); color: var(--teal-text); }
+.dk-pill.p-intake-timed_out, .dk-pill.p-intake-stopped_by_takeover, .dk-pill.p-intake-stopped_by_worker { background: var(--sunk); color: var(--muted); }
+.dk-pill.p-intake-preempted_by_policy { background: var(--time-tint); color: var(--time); }
 
 /* Filter chips (board chips on phone, FAQ language chips everywhere) */
 .dk-chip {

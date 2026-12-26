@@ -9,6 +9,7 @@
 //   4. Writes redacted audit log entries for both case_claim and conversation_takeover.
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
+import { stopActiveIntakeForConversationInTx } from "../intake/intake-store.ts";
 import type { AutomationState, PersistenceDatabase } from "../persistence/database.ts";
 import {
   CaseLifecycleError,
@@ -187,7 +188,8 @@ export async function claimCaseWithTakeover(
     }
 
     // 3. Lock all reply effects for this conversation (ORDER BY event_id FOR UPDATE).
-    // Suppress ONLY pending FAQ replies; protect in-flight 'sending', 'accepted', and non-FAQ replies.
+    // Suppress pending automatic FAQ and intake follow_up replies (I4 / ID-6);
+    // protect in-flight 'sending', 'accepted', and non-automatic replies.
     const replyRows = await sql<{ event_id: string; effect_id: string; envelope: ReplyEnvelope }>`
       SELECT e.event_id, e.effect_id, e.envelope
       FROM persistence_effects e
@@ -203,7 +205,7 @@ export async function claimCaseWithTakeover(
 
     for (const row of replyRows.rows) {
       const replyEnv = row.envelope;
-      if (replyEnv.kind === "faq" && replyEnv.state === "pending") {
+      if ((replyEnv.kind === "faq" || replyEnv.kind === "follow_up") && replyEnv.state === "pending") {
         const suppressed: ReplyEnvelope = {
           ...replyEnv,
           state: "suppressed",
@@ -223,6 +225,13 @@ export async function claimCaseWithTakeover(
         preservedReplyIds.push(row.effect_id);
       }
     }
+
+    // Stop any active worker intake session on this conversation atomically under the same lock.
+    await stopActiveIntakeForConversationInTx(trx, {
+      conversationId: conv.conversation_id,
+      status: "stopped_by_takeover",
+      at: cmd.at,
+    });
 
     return {
       case_id: existing.case_id,

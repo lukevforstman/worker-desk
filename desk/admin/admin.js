@@ -60,6 +60,14 @@
       clsLatency: "Last latency",
       clsLastError: "Last error",
       clsCalls: "Calls",
+      cardIntake: "Worker Intake",
+      intakeFlag: "Intake feature",
+      intakeActive: "Active sessions",
+      intakeCompleted: "Completed",
+      intakeTimedOut: "Timed out",
+      intakeTakeover: "Stopped by claim",
+      intakeSkipped: "Skipped by worker",
+      intakePreempted: "Escalated by safety/policy",
       cardDispatch: "Outbound Dispatch",
       dispTimer: "Timer",
       dispQueueDepth: "Pending queue depth",
@@ -147,6 +155,14 @@
       clsLatency: "Laatste reactietijd",
       clsLastError: "Laatste fout",
       clsCalls: "Aanroepen",
+      cardIntake: "Intake-gesprekken",
+      intakeFlag: "Intake-functie",
+      intakeActive: "Actieve sessies",
+      intakeCompleted: "Afgerond",
+      intakeTimedOut: "Verlopen (15 min)",
+      intakeTakeover: "Gestopt bij oppakken",
+      intakeSkipped: "Overgeslagen door medewerker",
+      intakePreempted: "Doorgezet door beleid",
       cardDispatch: "Uitgaande Verzending",
       dispTimer: "Timer",
       dispQueueDepth: "Wachtrij (in afwachting)",
@@ -280,6 +296,22 @@
       : cls.mode === "on"
         ? badge("ok", clsModeText)
         : badge("muted", clsModeText);
+
+    const intake = data.intake || {
+      enabled: false,
+      table_present: false,
+      active_sessions: 0,
+      completed_total: 0,
+      timed_out_total: 0,
+      stopped_by_takeover_total: 0,
+      stopped_by_worker_total: 0,
+      preempted_total: 0,
+    };
+    const intakeBadge = !intake.enabled
+      ? badge("muted", t.statusOff)
+      : intake.table_present
+        ? badge("ok", t.statusOn)
+        : badge("warn", t.statusUnavailable);
 
     const disp = data.dispatch || {
       status: "unavailable",
@@ -419,6 +451,22 @@
           <dt>${esc(t.clsLatency)}</dt><dd>${esc(cls.last_latency_ms != null ? `${cls.last_latency_ms} ms` : t.none)}</dd>
           <dt>${esc(t.clsLastError)}</dt><dd>${esc(cls.last_error || t.none)}</dd>
           <dt>${esc(t.clsCalls)}</dt><dd>${esc(cls.calls_total)}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="intake">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardIntake)}</h2>
+          ${intakeBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.intakeFlag)}</dt><dd>${esc(intake.enabled ? t.statusOn : t.statusOff)}</dd>
+          <dt>${esc(t.intakeActive)}</dt><dd>${esc(intake.table_present ? intake.active_sessions : t.statusUnavailable)}</dd>
+          <dt>${esc(t.intakeCompleted)}</dt><dd>${esc(intake.table_present ? intake.completed_total : t.statusUnavailable)}</dd>
+          <dt>${esc(t.intakeTimedOut)}</dt><dd>${esc(intake.table_present ? intake.timed_out_total : t.statusUnavailable)}</dd>
+          <dt>${esc(t.intakeTakeover)}</dt><dd>${esc(intake.table_present ? intake.stopped_by_takeover_total : t.statusUnavailable)}</dd>
+          <dt>${esc(t.intakeSkipped)}</dt><dd>${esc(intake.table_present ? intake.stopped_by_worker_total : t.statusUnavailable)}</dd>
+          <dt>${esc(t.intakePreempted)}</dt><dd>${esc(intake.table_present ? intake.preempted_total : t.statusUnavailable)}</dd>
         </dl>
       </section>
 

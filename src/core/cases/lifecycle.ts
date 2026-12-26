@@ -65,7 +65,7 @@ export interface AcknowledgmentReplyRecord extends Record<string, unknown> {
   source_event_id: string;
   action_id: string;
   idempotency_key: string;
-  kind: "acknowledgment" | "safety";
+  kind: "acknowledgment" | "safety" | "follow_up";
   faq: null;
   actor: "system";
   state: "pending";
@@ -89,6 +89,8 @@ export interface Stage1CaseIntakeInput {
   };
   caseRecord: CaseEnvelopeRecord;
   acknowledgment?: AcknowledgmentReplyRecord;
+  /** Optional target open case_id for intake follow-up convergence (never opens a duplicate case). */
+  convergeCaseId?: string;
 }
 
 export interface MultiEffectReceipt {
@@ -223,6 +225,7 @@ function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
   if (acknowledgment) {
     const allowedReplyKind =
       acknowledgment.kind === "acknowledgment" ||
+      acknowledgment.kind === "follow_up" ||
       (acknowledgment.kind === "safety" && caseRecord.sup_id === "SUP-12");
     if (
       !allowedReplyKind ||
@@ -394,14 +397,23 @@ export async function persistStage1CaseIntake(
         .execute();
 
       // Check for an existing unresolved case for (conversation_id, sup_id) -> A2a convergence.
-      const openCase = await trx
-        .selectFrom("persistence_cases")
-        .selectAll()
-        .where("conversation_id", "=", event.conversation_id)
-        .where("sup_id", "=", caseRecord.sup_id)
-        .where("state", "<>", "resolved")
-        .forUpdate()
-        .executeTakeFirst();
+      const openCase = input.convergeCaseId
+        ? await trx
+            .selectFrom("persistence_cases")
+            .selectAll()
+            .where("case_id", "=", input.convergeCaseId)
+            .where("conversation_id", "=", event.conversation_id)
+            .where("state", "<>", "resolved")
+            .forUpdate()
+            .executeTakeFirst()
+        : await trx
+            .selectFrom("persistence_cases")
+            .selectAll()
+            .where("conversation_id", "=", event.conversation_id)
+            .where("sup_id", "=", caseRecord.sup_id)
+            .where("state", "<>", "resolved")
+            .forUpdate()
+            .executeTakeFirst();
 
       if (openCase) {
         await trx
@@ -444,13 +456,50 @@ export async function persistStage1CaseIntake(
 
         if (checkpoint) await checkpoint("after_case");
 
+        const convergedEffects: Array<{ kind: EffectKind; id: string }> = [
+          { kind: "case", id: openCase.case_id },
+        ];
+        // Spec Kit 001 (ID-6): rules-originated intake follow_up replies attach atomically on
+        // converged open cases ONLY while conversation automation_state !== 'human' (I4) and
+        // global automation is enabled. Regular acknowledgments are never duplicated on convergence.
+        if (acknowledgment && acknowledgment.kind === "follow_up" && conv.automation_state !== "human") {
+          let globalAutoOk = true;
+          const ctrlProbe = await sql<{ exists: boolean }>`
+            SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
+          `.execute(trx);
+          if (ctrlProbe.rows[0]?.exists) {
+            const ctrlRow = await sql<{ automation_enabled: boolean }>`
+              SELECT automation_enabled
+              FROM persistence_controls
+              WHERE environment = ${event.environment}
+              FOR SHARE
+            `.execute(trx);
+            globalAutoOk = ctrlRow.rows[0]?.automation_enabled === true;
+          }
+          if (globalAutoOk) {
+            await trx
+              .insertInto("persistence_effects")
+              .values({
+                event_id: event.event_id,
+                action_id: decision.action_id,
+                kind: "reply",
+                effect_id: acknowledgment.reply_id,
+                idempotency_key: acknowledgment.idempotency_key,
+                envelope: JSON.stringify(acknowledgment),
+              })
+              .execute();
+            convergedEffects.push({ kind: "reply", id: acknowledgment.reply_id });
+            if (checkpoint) await checkpoint("after_ack");
+          }
+        }
+
         const convergedReceipt: MultiEffectReceipt = {
           status: "committed",
           converged: true,
           event_id: event.event_id,
           action_id: decision.action_id,
           effect: { kind: "case", id: openCase.case_id },
-          effects: [{ kind: "case", id: openCase.case_id }],
+          effects: convergedEffects,
         };
         if (onBeforeCommit) await onBeforeCommit(trx, convergedReceipt);
         return convergedReceipt;
