@@ -744,6 +744,26 @@ export function createDeskServer(config: DeskServerConfig): Server {
           return;
         }
 
+        if (normalizedAdminPath === "/admin/logout") {
+          if (req.method !== "POST") {
+            sendJson(res, 405, { error: "method_not_allowed" });
+            return;
+          }
+          if (account && account.role !== "admin") {
+            sendJson(res, 403, { error: "forbidden" });
+            return;
+          }
+          const cookies = parseCookies(req.headers.cookie);
+          if (cookies[SESSION_COOKIE]) sessions.delete(cookies[SESSION_COOKIE]);
+          res.writeHead(303, {
+            location: "/admin",
+            "cache-control": "no-store",
+            "set-cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+          });
+          res.end();
+          return;
+        }
+
         if (!account) {
           sendJson(res, 401, { error: "unauthenticated" });
           return;

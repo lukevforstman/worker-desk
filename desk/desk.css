@@ -92,6 +92,11 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   background: var(--bg); color: var(--ink); font-size: 15px;
 }
 .dk-err { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--urgent-tint); color: var(--urgent); font-size: 14px; }
+.dk-admin-guard h2 { font-size: 20px; }
+.dk-admin-guard-acts { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.dk-admin-guard-acts a.btn { text-decoration: none; }
+.dk-recon-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+.dk-recon-pmid { height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; }
 
 /* App shell */
 .dk-app { display: flex; flex-direction: column; height: 100%; overflow: hidden; }

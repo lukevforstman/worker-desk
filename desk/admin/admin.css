@@ -40,6 +40,8 @@ h1, h2 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   background: #273036; color: #eef4f5; font-size: 12px; font-weight: 600; cursor: pointer;
 }
 .adm-btn:hover { background: #334048; }
+.adm-link { text-decoration: none; display: inline-flex; align-items: center; }
+.adm-logout-form { margin: 0; display: inline-flex; }
 .adm-seg { display: inline-flex; border: 1px solid #354148; border-radius: 8px; overflow: hidden; height: 34px; }
 .adm-seg button { border: 0; background: #273036; color: #b6c4ca; padding: 0 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
 .adm-seg button[aria-pressed="true"] { background: var(--primary); color: #fff; }
