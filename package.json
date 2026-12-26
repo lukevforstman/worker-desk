@@ -9,7 +9,6 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.ts\"",
     "check": "tsc --noEmit",
-    "test:baseline": "node --test baseline/v0.3/pilot.test.mjs baseline/v0.3/channel.test.mjs",
     "test:integration": "node --test src/core/persistence/slice-1.integration.test.ts"
   },
   "dependencies": {
