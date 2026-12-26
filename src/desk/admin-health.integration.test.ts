@@ -238,6 +238,9 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     const adminPageHtml = await adminPageRes.text();
     assert.equal(adminPageHtml.includes('id="admGrid"'), true);
     assert.equal(adminPageHtml.includes("/admin/admin.js"), true);
+    assert.equal(adminPageHtml.includes('id="admDeskLink"'), true);
+    assert.equal(adminPageHtml.includes('action="/admin/logout"'), true);
+    assert.equal(adminPageHtml.includes('id="admLogoutBtn"'), true);
 
     const adminJsRes = await fetch(`${baseUrl}/admin/admin.js`, { headers: { cookie: admin.cookie } });
     assert.equal(adminJsRes.status, 200);
@@ -396,6 +399,22 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     // Confirm zero DB writes occurred to persistence_controls
     const ctrlRows = await sql<{ cnt: string }>`SELECT COUNT(*)::text AS cnt FROM persistence_controls`.execute(db);
     assert.equal(Number(ctrlRows.rows[0]?.cnt ?? 0), 0, "Read-only health check must not insert rows into persistence_controls");
+
+    // 7. POST /admin/logout clears admin session and redirects 303 -> /admin; GET is 405; staff is 403
+    assert.equal((await fetch(`${baseUrl}/admin/logout`, { headers: { cookie: admin.cookie }, redirect: "manual" })).status, 405);
+    assert.equal(
+      (await fetch(`${baseUrl}/admin/logout`, { method: "POST", headers: { cookie: joost.cookie }, redirect: "manual" })).status,
+      403,
+    );
+    const logoutRes = await fetch(`${baseUrl}/admin/logout`, {
+      method: "POST",
+      headers: { cookie: admin.cookie },
+      redirect: "manual",
+    });
+    assert.equal(logoutRes.status, 303);
+    assert.equal(logoutRes.headers.get("location"), "/admin");
+    assert.match(logoutRes.headers.get("set-cookie") ?? "", /Max-Age=0/);
+    assert.equal((await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } })).status, 401);
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
     rmSync(fakeAppRoot, { recursive: true, force: true });

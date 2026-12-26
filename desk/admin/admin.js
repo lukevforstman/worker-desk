@@ -8,6 +8,8 @@
       subtitle: "Read-only overview of what this server can inspect directly",
       readOnly: "Read-only",
       refresh: "Refresh",
+      deskLink: "Worker Desk",
+      logout: "Log out",
       loading: "Loading health status…",
       checkedPrefix: "Checked",
       loadError: "Could not load health status. Refresh to try again.",
@@ -103,6 +105,8 @@
       subtitle: "Alleen-lezen overzicht van wat deze server direct kan controleren",
       readOnly: "Alleen-lezen",
       refresh: "Vernieuwen",
+      deskLink: "Worker Desk",
+      logout: "Uitloggen",
       loading: "Systeemstatus laden…",
       checkedPrefix: "Gecontroleerd",
       loadError: "Kon de systeemstatus niet laden. Vernieuw om opnieuw te proberen.",
@@ -238,6 +242,10 @@
     $("#admSubtitle").textContent = t.subtitle;
     $("#admRoBadge").textContent = t.readOnly;
     $("#admRefreshBtn").textContent = t.refresh;
+    const deskLink = $("#admDeskLink");
+    if (deskLink) deskLink.textContent = t.deskLink;
+    const logoutBtn = $("#admLogoutBtn");
+    if (logoutBtn) logoutBtn.textContent = t.logout;
     $("#admFooter").textContent = t.footerNote;
     document.querySelectorAll("[data-lang]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
@@ -536,6 +544,12 @@
     errBanner.hidden = true;
     try {
       const res = await fetch("/api/admin/health", { method: "GET" });
+      if (res.status === 401) {
+        if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
+          window.location.reload();
+        }
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       lastData = await res.json();
       renderCards(lastData);

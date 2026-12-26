@@ -181,8 +181,23 @@
       palLang: "Switch language (EN / NL)", palTheme: "Switch light / dark",
       reconcileTitle: "Unconfirmed messages",
       reconcileSub: "Check whether each message arrived before sending again.",
+      reconcilePmidLabel: "Provider message ID (required to mark as sent)",
+      reconcilePmidPh: "Paste Telegram/WhatsApp message ID…",
+      reconcilePmidRequired: "Enter the provider message ID from Telegram or WhatsApp before marking as sent.",
       markSent: "Mark as sent", markFailed: "Mark as not sent (allow retry)",
       unconfirmedAlert: "Unconfirmed messages to check",
+      adminOnDeskTitle: "Signed in as Admin",
+      adminOnDeskBody: "Admin accounts have read-only access to System Health. Worker Desk requires a staff account.",
+      openAdminHealth: "Open System Health",
+      switchToStaffBtn: "Log out and sign in as staff",
+      errSessionExpired: "Your session expired. Please log in again.",
+      errInvalidCredentials: "Incorrect username or password. Please try again.",
+      errInvalidInput: "Some fields are invalid or missing. Check the details and try again.",
+      errInvalidTransition: "This action cannot be done in this case's current state. Refresh and try again.",
+      errInvalidAssignee: "Choose a valid team member to assign this case.",
+      errInvalidOutcome: "Choose a valid outcome before closing this case.",
+      errTemplateUnapproved: "This WhatsApp template is not approved yet and cannot be sent.",
+      errChannelNotSupported: "This action is not supported on this channel.",
       errConflict: "This case was just updated by someone else. Refresh the board and try again.",
       errWindowClosed: "Reply window closed. Send an approved template or add an internal note.",
       errResolveGate: "Fill in the required fields under Details, then try closing again.",
@@ -383,8 +398,23 @@
       palLang: "Taal wisselen (EN / NL)", palTheme: "Licht / donker wisselen",
       reconcileTitle: "Onbevestigde berichten",
       reconcileSub: "Controleer eerst of elk bericht is aangekomen voordat je opnieuw verstuurt.",
+      reconcilePmidLabel: "Bericht-ID van provider (verplicht om als verstuurd te markeren)",
+      reconcilePmidPh: "Plak het Telegram/WhatsApp bericht-ID…",
+      reconcilePmidRequired: "Vul eerst het bericht-ID van Telegram of WhatsApp in voordat je als verstuurd markeert.",
       markSent: "Markeer als verstuurd", markFailed: "Markeer als niet verstuurd (opnieuw proberen)",
       unconfirmedAlert: "Onbevestigde berichten controleren",
+      adminOnDeskTitle: "Ingelogd als Beheerder",
+      adminOnDeskBody: "Beheerdersaccounts hebben alleen-lezen toegang tot Systeemstatus. Voor Worker Desk is een teamaccount nodig.",
+      openAdminHealth: "Systeemstatus openen",
+      switchToStaffBtn: "Uitloggen en inloggen als teamlid",
+      errSessionExpired: "Je sessie is verlopen. Log opnieuw in.",
+      errInvalidCredentials: "Onjuiste gebruikersnaam of wachtwoord. Probeer het opnieuw.",
+      errInvalidInput: "Sommige velden zijn ongeldig of ontbreken. Controleer de velden en probeer opnieuw.",
+      errInvalidTransition: "Deze actie kan nu niet worden uitgevoerd voor deze melding. Vernieuw en probeer opnieuw.",
+      errInvalidAssignee: "Kies een geldige collega om deze melding aan toe te wijzen.",
+      errInvalidOutcome: "Kies een geldige uitkomst voordat je deze melding afsluit.",
+      errTemplateUnapproved: "Dit WhatsApp-sjabloon is nog niet goedgekeurd en kan niet worden verstuurd.",
+      errChannelNotSupported: "Deze actie wordt niet ondersteund op dit kanaal.",
       errConflict: "Deze melding is net door iemand anders bijgewerkt. Vernieuw het bord en probeer opnieuw.",
       errWindowClosed: "Antwoordtijd voorbij. Stuur een goedgekeurd sjabloon of plaats een interne notitie.",
       errResolveGate: "Vul eerst de verplichte velden bij Gegevens in en sluit daarna af.",
@@ -641,8 +671,37 @@
     return raw;
   }
 
+  function isAdminRole(staff) {
+    return Boolean(staff && staff.role === "admin");
+  }
+
+  function resetToLogin(message) {
+    if (presenceTimer) clearInterval(presenceTimer);
+    state.staff = null;
+    state.data = null;
+    state.detail = null;
+    state.selectedId = null;
+    state.showResolve = false;
+    state.showReconcile = false;
+    state.menuOpen = false;
+    render();
+    const loginErr = $("#dkLoginErr");
+    if (loginErr && message) {
+      loginErr.textContent = message;
+      loginErr.hidden = false;
+    }
+  }
+
   function friendlyError(err, fallbackKey = "errGeneric") {
     const code = String(err?.payload?.error || err?.code || "").toLowerCase();
+    if (code === "unauthenticated" || err?.status === 401) return L().errSessionExpired;
+    if (code === "invalid_credentials") return L().errInvalidCredentials;
+    if (code === "invalid_input" || code === "invalid_json") return L().errInvalidInput;
+    if (code === "invalid_transition") return L().errInvalidTransition;
+    if (code === "invalid_assignee") return L().errInvalidAssignee;
+    if (code === "invalid_outcome_code") return L().errInvalidOutcome;
+    if (code === "template_unapproved") return L().errTemplateUnapproved;
+    if (code === "channel_not_supported") return L().errChannelNotSupported;
     if (code === "conflict" || code === "version_conflict" || code === "already_claimed") return L().errConflict;
     if (code === "window_expired") return L().errWindowClosed;
     if (code === "resolve_gate_failed") return L().errResolveGate;
@@ -671,7 +730,11 @@
     if (!res.ok) {
       const extra = Array.isArray(json.missing) ? ` (${json.missing.join(", ")})` : "";
       const err = new Error((json.message || json.error || `HTTP ${res.status}`) + extra);
+      err.status = res.status;
       err.payload = json;
+      if (res.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/me") {
+        resetToLogin(L().errSessionExpired);
+      }
       throw err;
     }
     return json;
@@ -913,8 +976,29 @@
     document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === state.lang)));
 
     const app = $("#dkApp");
-    $("#dkLogin").hidden = Boolean(state.staff);
-    app.hidden = !state.staff;
+    const isAdmin = isAdminRole(state.staff);
+    const hasStaffSession = Boolean(state.staff) && !isAdmin;
+    $("#dkLogin").hidden = hasStaffSession;
+    app.hidden = !hasStaffSession;
+    const loginForm = $("#dkLoginForm");
+    const adminGuard = $("#dkAdminGuard");
+    if (loginForm) loginForm.hidden = isAdmin;
+    if (adminGuard) {
+      adminGuard.hidden = !isAdmin;
+      if (isAdmin) {
+        adminGuard.innerHTML = `
+          <div class="dk-brand-mark">fj</div>
+          <p class="eyebrow">${esc(L().eyebrow)}</p>
+          <h2>${esc(L().adminOnDeskTitle)}</h2>
+          <p class="dk-lsub">${esc(L().adminOnDeskBody)}</p>
+          <div class="dk-admin-guard-acts">
+            <a class="btn btn-p dk-full" href="/admin">${esc(L().openAdminHealth)}</a>
+            <button type="button" class="btn dk-full" data-admin-logout="1">${esc(L().switchToStaffBtn)}</button>
+          </div>`;
+      } else {
+        adminGuard.innerHTML = "";
+      }
+    }
     app.dataset.mode = state.mode;
     app.classList.toggle("has-case", state.mode === "board" && Boolean(currentDetail()));
     app.classList.toggle("menu-open", state.menuOpen);
@@ -923,7 +1007,7 @@
       menuBtn.setAttribute("aria-expanded", String(state.menuOpen));
       menuBtn.setAttribute("aria-label", L().menu);
     }
-    if (!state.staff || !state.data) return;
+    if (!hasStaffSession || !state.data) return;
 
     const ctrl = state.data.automation_control;
     const ksBtn = $("#dkKillSwitch");
@@ -1823,6 +1907,10 @@
         state.data.unknown_replies.map((r) => `
           <div class="dk-b">
             <div>${esc(r.body)}</div>
+            <label class="dk-recon-field">
+              <span>${esc(L().reconcilePmidLabel)}</span>
+              <input type="text" class="dk-recon-pmid" data-recon-pmid="${esc(r.reply_id)}" placeholder="${esc(L().reconcilePmidPh)}" autocomplete="off" />
+            </label>
             <div class="dk-cacts">
               <button type="button" class="btn btn-p" data-recon="${esc(r.reply_id)}" data-res="accepted">${esc(L().markSent)}</button>
               <button type="button" class="btn btn-danger" data-recon="${esc(r.reply_id)}" data-res="failed">${esc(L().markFailed)}</button>
@@ -2096,6 +2184,12 @@
     try {
       const res = await api("/api/auth/login", "POST", { username: $("#dkUser").value, password: $("#dkPass").value });
       state.staff = res.staff;
+      if (isAdminRole(state.staff)) {
+        state.data = null;
+        render();
+        window.location?.assign?.("/admin");
+        return;
+      }
       startPresenceHeartbeat();
       await refreshAll();
     } catch (err) {
@@ -2103,6 +2197,15 @@
       $("#dkLoginErr").hidden = false;
     }
   };
+  const adminGuardEl = $("#dkAdminGuard");
+  if (adminGuardEl) {
+    adminGuardEl.onclick = async (e) => {
+      const btn = e.target?.closest?.('[data-admin-logout="1"]');
+      if (!btn) return;
+      try { await api("/api/auth/logout", "POST"); } catch { /* clear local state regardless */ }
+      resetToLogin("");
+    };
+  }
   $("#dkLogout").onclick = async () => {
     if (presenceTimer) clearInterval(presenceTimer);
     await api("/api/auth/logout", "POST");
@@ -2271,7 +2374,23 @@
       return;
     }
     const rec = e.target.closest("[data-recon]");
-    if (rec) { void runAction(() => api(`/api/replies/${rec.dataset.recon}/reconcile`, "POST", { resolution: rec.dataset.res })); return; }
+    if (rec) {
+      const replyId = rec.dataset.recon;
+      const resolution = rec.dataset.res;
+      if (resolution === "accepted") {
+        const pmidInput = $(`[data-recon-pmid="${replyId}"]`);
+        const pmid = typeof pmidInput?.value === "string" ? pmidInput.value.trim() : "";
+        if (!pmid) {
+          showBanner(L().reconcilePmidRequired, true);
+          pmidInput?.focus?.();
+          return;
+        }
+        void runAction(() => api(`/api/replies/${encodeURIComponent(replyId)}/reconcile`, "POST", { resolution, provider_message_id: pmid }));
+        return;
+      }
+      void runAction(() => api(`/api/replies/${encodeURIComponent(replyId)}/reconcile`, "POST", { resolution }));
+      return;
+    }
     const ret = e.target.closest("[data-retry]");
     if (ret) {
       // Retry only on the open case it was shown in, and through the same personal-data check as a new reply.
@@ -2415,5 +2534,13 @@
 
   // Boot: restore existing session if cookie is valid
   applyTheme();
-  api("/api/auth/me").then((r) => { state.staff = r.staff; startPresenceHeartbeat(); return refreshAll(); }).catch(() => render());
+  api("/api/auth/me").then((r) => {
+    state.staff = r.staff;
+    if (isAdminRole(state.staff)) {
+      render();
+      return;
+    }
+    startPresenceHeartbeat();
+    return refreshAll();
+  }).catch(() => render());
 })();
