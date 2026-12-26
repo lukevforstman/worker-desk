@@ -988,3 +988,123 @@ test("T024 [US5]: Browser tab unread badge (zero PII), urgent chime on new urgen
   errCases = [normalFix.caseItem, urgentFix.caseItem];
   await assert.doesNotReject(() => uiBlocked.runLivePoll(), "Blocked AudioContext must fail silently");
 });
+
+// =============================================================================
+// Phase 9 Convergence: T034 (F2), T035 (F3), T036 (F4)
+// =============================================================================
+test("T034 [F2]: 390px phone syncs open-case class on direct /faqs/:cardId/:locale load and browser Back to /faqs", async () => {
+  const fix = makeCaseFixture();
+  // 1. Direct deep-link to /faqs/FAQ-PAY-DAY/en on 390px phone must set open-case so editor pane is visible
+  const uiDirect = loadSlice1Harness({
+    initialPath: "/faqs/FAQ-PAY-DAY/en",
+    innerWidth: 390,
+    cases: [fix.caseItem],
+  });
+  await flush();
+  assert.equal(uiDirect.elements.get("#dkApp")!.dataset.mode, "faqs");
+  assert.equal(
+    uiDirect.elements.get("#dkApp")!.classList.contains("open-case"),
+    true,
+    "Direct /faqs/:cardId/:locale on 390px phone must set open-case class",
+  );
+
+  // 2. Starting at /faqs, opening a FAQ card, then pressing browser Back returns to /faqs list with open-case removed
+  const uiBack = loadSlice1Harness({
+    initialPath: "/faqs",
+    innerWidth: 390,
+    cases: [fix.caseItem],
+  });
+  await flush();
+  assert.equal(uiBack.elements.get("#dkApp")!.classList.contains("open-case"), false, "/faqs list starts with open-case=false");
+
+  (uiBack.elements.get("#dkList")!.onclick as (e: unknown) => void)({
+    target: { closest: (sel: string) => (sel === "[data-faq-open]" ? { dataset: { faqOpen: "FAQ-PAY-DAY::en" } } : null) },
+  });
+  await flush();
+  assert.equal(uiBack.locationObj.pathname, "/faqs/FAQ-PAY-DAY/en");
+  assert.equal(uiBack.elements.get("#dkApp")!.classList.contains("open-case"), true);
+
+  uiBack.historyObj.back();
+  await flush();
+  assert.equal(uiBack.locationObj.pathname, "/faqs");
+  assert.equal(
+    uiBack.elements.get("#dkApp")!.classList.contains("open-case"),
+    false,
+    "Browser Back from /faqs/:cardId/:locale to /faqs must remove open-case on phone",
+  );
+});
+
+test("T035 [F3]: Localized zero-PII urgent count pill appears on /conversations, /faqs, and case view and links to Board (EN & NL)", async () => {
+  const normalFix = makeCaseFixture({ state: "claimed", priority: "normal" });
+  const urgentFix = makeCaseFixture({
+    caseId: "44444444-4444-4444-8444-444444444444",
+    state: "open",
+    assignee: null,
+    priority: "urgent",
+    summary: "SECRET_SAFETY_TEXT_99",
+  });
+
+  for (const startPath of ["/conversations", "/faqs", `/cases/${normalFix.caseId}`]) {
+    const ui = loadSlice1Harness({
+      initialPath: startPath,
+      cases: [normalFix.caseItem, urgentFix.caseItem],
+      detailsById: { [normalFix.caseId]: normalFix.caseDetail },
+      conversations: [{ conversation_id: normalFix.convId, channel: "Telegram", automation_state: "human", bot_only: false, case_count: 1, has_failed_reply: false, worker_display_name: "Marek Nowak" }],
+    });
+    await flush();
+
+    // EN urgent pill visible in nav/alert bar with zero worker text/PII
+    const navHtmlEn = `${String(ui.elements.get("#dkSide")!.innerHTML)} ${String(ui.elements.get("#dkToday")!.innerHTML)}`;
+    assert.match(navHtmlEn, /data-urgent-alert="1"/, `[${startPath}] Must render urgent count pill`);
+    assert.match(navHtmlEn, /1\s+urgent/i, `[${startPath}] EN pill must show urgent count`);
+    assert.equal(navHtmlEn.includes("SECRET_SAFETY_TEXT_99"), false, "Urgent pill must never expose worker text");
+    assert.equal(navHtmlEn.includes("Marek"), false, "Urgent pill must never expose worker name");
+
+    // NL localization
+    ui.langButtons[1]!.onclick?.();
+    await flush();
+    const navHtmlNl = `${String(ui.elements.get("#dkSide")!.innerHTML)} ${String(ui.elements.get("#dkToday")!.innerHTML)}`;
+    assert.match(navHtmlNl, /data-urgent-alert="1"/);
+    assert.match(navHtmlNl, /1\s+spoed/i, `[${startPath}] NL pill must localize urgent count`);
+
+    // Clicking the urgent pill navigates to full Board (/)
+    ui.clickDoc((sel) => (sel === "[data-urgent-alert]" ? { dataset: { urgentAlert: "1" } } : null));
+    await flush();
+    assert.equal(ui.elements.get("#dkApp")!.dataset.mode, "board", `[${startPath}] Clicking urgent pill must navigate to Board`);
+    assert.equal(ui.locationObj.pathname, "/", `[${startPath}] Clicking urgent pill must navigate to /`);
+    assert.equal(ui.elements.get("#dkApp")!.classList.contains("has-case"), false, `[${startPath}] Board must open cleanly with no stale case`);
+  }
+
+  // Zero urgent cases -> pill hidden
+  const uiNone = loadSlice1Harness({ initialPath: "/faqs", cases: [normalFix.caseItem] });
+  await flush();
+  const noneHtml = `${String(uiNone.elements.get("#dkSide")!.innerHTML)} ${String(uiNone.elements.get("#dkToday")!.innerHTML)}`;
+  assert.doesNotMatch(noneHtml, /data-urgent-alert="1"/, "Urgent pill must not appear when 0 urgent open cases exist");
+});
+
+test("T036 [F4]: Opening Controls drawer closes phone hamburger menu state on < 768px", async () => {
+  const fix = makeCaseFixture();
+  const ui = loadSlice1Harness({
+    initialPath: "/",
+    innerWidth: 390,
+    cases: [fix.caseItem],
+  });
+  await flush();
+
+  // Open phone hamburger menu
+  ui.elements.get("#dkMenuBtn")!.onclick?.();
+  await flush();
+  assert.equal(ui.elements.get("#dkApp")!.classList.contains("menu-open"), true, "Phone menu opens when #dkMenuBtn clicked");
+  assert.equal(ui.elements.get("#dkMenuBtn")!.attrs["aria-expanded"], "true");
+
+  // Open Controls drawer -> phone menu MUST close cleanly behind drawer
+  ui.elements.get("#dkControlsBtn")!.onclick?.();
+  await flush();
+  assert.equal(ui.elements.get("#dkControlsDrawer")!.hidden, false, "Controls drawer opens");
+  assert.equal(
+    ui.elements.get("#dkApp")!.classList.contains("menu-open"),
+    false,
+    "Opening Controls drawer must close phone menu-open state",
+  );
+  assert.equal(ui.elements.get("#dkMenuBtn")!.attrs["aria-expanded"], "false");
+});
