@@ -439,6 +439,13 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
       })).status,
       400,
     );
+    // Before saving triage category: detail payload MUST report open_case_count=1 and category_saved=false
+    const detailBeforeCat = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}`, { cookie: joost });
+    assert.equal(detailBeforeCat.status, 200);
+    assert.equal((detailBeforeCat.json.conversation as { open_case_count: number }).open_case_count, 1);
+    assert.equal((detailBeforeCat.json.triage as { category_saved: boolean; saved_category: string | null }).category_saved, false);
+    assert.equal((detailBeforeCat.json.triage as { category_saved: boolean; saved_category: string | null }).saved_category, null);
+
     // Resolve gate: no saved category must fail before any inference
     const noCatBlocked = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/resolve`, {
       method: "POST",
@@ -458,6 +465,11 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
       })).status,
       200,
     );
+    const detailAfterCat = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}`, { cookie: joost });
+    assert.equal(detailAfterCat.status, 200);
+    assert.equal((detailAfterCat.json.conversation as { open_case_count: number }).open_case_count, 1);
+    assert.equal((detailAfterCat.json.triage as { category_saved: boolean; saved_category: string | null }).category_saved, true);
+    assert.equal((detailAfterCat.json.triage as { category_saved: boolean; saved_category: string | null }).saved_category, "pay");
     const gateBlocked = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}/resolve`, {
       method: "POST",
       cookie: joost,
@@ -487,9 +499,12 @@ test("ENG-03 D1–D6, D8–D9 full PostgreSQL lifecycle: claim/takeover, conflic
       200,
     );
 
-    // D1 Resolved count === 1; D3 Explicit handback succeeds now that 0 unresolved cases remain
+    // D1 Resolved count === 1; detail reports open_case_count === 0; D3 Explicit handback succeeds now that 0 unresolved cases remain
     const afterResolve = await apiReq(baseUrl, "/api/cases", { cookie: joost });
     assert.equal((afterResolve.json.counts as { resolved: number }).resolved, 1);
+    const detailAfterResolve = await apiReq(baseUrl, `/api/cases/${payrollCase.case_id}`, { cookie: joost });
+    assert.equal(detailAfterResolve.status, 200);
+    assert.equal((detailAfterResolve.json.conversation as { open_case_count: number }).open_case_count, 0);
 
     const hbRes = await apiReq(baseUrl, `/api/conversations/${encodeURIComponent(payrollCase.conversation_id)}/handback`, {
       method: "POST",

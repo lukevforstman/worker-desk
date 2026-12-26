@@ -1287,11 +1287,12 @@ export async function loadScopedCaseDetail(
 
   const convCases = await db
     .selectFrom("persistence_cases")
-    .select(["case_id", "queue", "visibility"])
+    .select(["case_id", "queue", "visibility", "state"])
     .where("conversation_id", "=", kase.conversation_id)
     .where("environment", "=", environment)
     .where("inbox_id", "=", inboxId)
     .execute();
+  const openCaseCount = convCases.filter((c) => c.state !== "resolved").length;
   const unauthorizedCaseIds = new Set(
     convCases.filter((c) => !staff.allowedQueues.includes(c.queue)).map((c) => c.case_id),
   );
@@ -1435,9 +1436,12 @@ export async function loadScopedCaseDetail(
   const createdAtIso = kase.created_at instanceof Date ? kase.created_at.toISOString() : kase.created_at;
   const dueIso = kase.next_update_due instanceof Date ? kase.next_update_due.toISOString() : kase.next_update_due;
 
+  const savedCategory = metaRow?.category ?? null;
   const triage: CaseTriageMeta = {
     case_id: kase.case_id,
-    category: metaRow?.category ?? inferDefaultCategory(kase.sup_id, kase.queue),
+    category: savedCategory ?? inferDefaultCategory(kase.sup_id, kase.queue),
+    category_saved: savedCategory !== null,
+    saved_category: savedCategory,
     priority: metaRow?.priority ?? inferDefaultPriority(kase.severity),
     due_at: metaRow?.due_at instanceof Date ? metaRow.due_at.toISOString() : (metaRow?.due_at ?? dueIso),
     next_action_text: metaRow?.next_action_text ?? "",
@@ -1545,6 +1549,7 @@ export async function loadScopedCaseDetail(
       channel: deriveCaseChannel(conv.conversation_id),
       automation_state: conv.automation_state,
       automation_version: conv.automation_version,
+      open_case_count: openCaseCount,
       first_contact_disclosed_at: conv.first_contact_disclosed_at,
       last_inbound_at: lastInboundIso,
       within_24h_window: conv.conversation_id.startsWith("conv_tg_") ? true : isWithin24hReplyWindow(lastInboundIso, now),
