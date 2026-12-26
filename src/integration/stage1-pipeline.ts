@@ -40,6 +40,11 @@ import {
   evaluateWithModelGuardrails,
   type ModelProvider,
 } from "../core/ai/model-provider.ts";
+import {
+  buildLlmUnderstandingTraceRecord,
+  insertLlmUnderstandingTraceInTx,
+  type LlmUnderstandingTraceRecord,
+} from "../core/ai/understanding-trace-store.ts";
 import { isAutomationEnabled } from "../core/cases/controls.ts";
 import {
   persistStage1CaseIntake,
@@ -698,6 +703,7 @@ export function createStage1InboundSink(
     let activeRoutedInput = routed.input;
     let freshGlobalAutomationEnabled = globalAutomationEnabled;
     let freshConversationAutomationState = existingConv?.automation_state ?? null;
+    let pendingUnderstandingTrace: LlmUnderstandingTraceRecord | null = null;
 
     const cls = deps.classifier;
     if (
@@ -726,6 +732,10 @@ export function createStage1InboundSink(
       const latencyMs = Math.max(0, Date.now() - startedAtMs);
       const providerErr = cls.telemetry?.consumeLastProviderError() ?? null;
       const modelId = parseModelIdentity(cls.provider.name);
+      const guardedClassification =
+        guarded.outcome === "accepted_faq" || guarded.outcome === "classified_case"
+          ? guarded.classification
+          : null;
 
       let errorCode: ClassifierErrorCode | null = null;
       if (guarded.outcome === "fallback_intake") {
@@ -765,6 +775,23 @@ export function createStage1InboundSink(
             const faqRef = { card_id: guarded.card_id, version: guarded.card_version, locale: "en" };
             const createdAt = currentNow.toISOString();
             const actionId = nextId();
+            const faqUnderstandingTrace = buildLlmUnderstandingTraceRecord({
+              traceId: nextId(),
+              eventId: event.event_id,
+              conversationId: event.conversation_id,
+              caseId: null,
+              environment: event.environment,
+              mode: "on",
+              stage: "initial",
+              provider: modelId.provider,
+              model: modelId.name,
+              classification: guardedClassification,
+              applied: true,
+              finalOutcome: outcomeLabel,
+              errorCode: null,
+              latencyMs,
+              createdAt,
+            });
             const modelFaqInput: PersistInput = {
               event: routed.input.event,
               decision: {
@@ -803,22 +830,23 @@ export function createStage1InboundSink(
               const persisted = await persistStage1FaqAtomic(deps.db, modelFaqInput, {
                 checkpoint: deps.faqCheckpoint,
                 firstContactDisclosureText: deps.firstContactDisclosureText,
-                onBeforeCommit: deps.onBeforeCommit
-                  ? async (trx, committed) => {
-                      const txReceipt: DurableReceipt = {
-                        status: committed.status,
-                        dedupe_key: event.dedupe_key,
-                        environment: event.environment,
-                        inbox_id: event.inbox_id,
-                        worker_ref: event.worker_ref,
-                        conversation_id: event.conversation_id,
-                        event_id: committed.event_id,
-                        action_id: committed.action_id,
-                        effect: committed.effect,
-                      };
-                      await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
-                    }
-                  : undefined,
+                onBeforeCommit: async (trx, committed) => {
+                  await insertLlmUnderstandingTraceInTx(trx, faqUnderstandingTrace);
+                  if (deps.onBeforeCommit) {
+                    const txReceipt: DurableReceipt = {
+                      status: committed.status,
+                      dedupe_key: event.dedupe_key,
+                      environment: event.environment,
+                      inbox_id: event.inbox_id,
+                      worker_ref: event.worker_ref,
+                      conversation_id: event.conversation_id,
+                      event_id: committed.event_id,
+                      action_id: committed.action_id,
+                      effect: committed.effect,
+                    };
+                    await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+                  }
+                },
               });
               appliedFaq = true;
               applied = true;
@@ -902,9 +930,29 @@ export function createStage1InboundSink(
         }
       }
 
+      const finalTraceOutcome =
+        errorCode === "takeover_or_killswitch" ? `${cls.mode}:takeover_or_killswitch` : outcomeLabel;
+      pendingUnderstandingTrace = buildLlmUnderstandingTraceRecord({
+        traceId: nextId(),
+        eventId: event.event_id,
+        conversationId: event.conversation_id,
+        caseId: null,
+        environment: event.environment,
+        mode: cls.mode,
+        stage: "initial",
+        provider: modelId.provider,
+        model: modelId.name,
+        classification: guardedClassification,
+        applied,
+        finalOutcome: finalTraceOutcome,
+        errorCode,
+        latencyMs,
+        createdAt: currentNow.toISOString(),
+      });
+
       cls.telemetry?.record({
         mode: cls.mode,
-        outcome: errorCode === "takeover_or_killswitch" ? `${cls.mode}:takeover_or_killswitch` : outcomeLabel,
+        outcome: finalTraceOutcome,
         latencyMs,
         errorCode,
         at: currentNow,
@@ -915,7 +963,7 @@ export function createStage1InboundSink(
         mode: cls.mode,
         provider: modelId.provider,
         model: modelId.name,
-        outcome: errorCode === "takeover_or_killswitch" ? `${cls.mode}:takeover_or_killswitch` : outcomeLabel,
+        outcome: finalTraceOutcome,
         latency_ms: latencyMs,
         error_code: errorCode,
         card_id: guarded.outcome === "accepted_faq" ? guarded.card_id : null,
@@ -1017,13 +1065,21 @@ export function createStage1InboundSink(
         acknowledgment,
       };
 
-      const needsBeforeCommit = Boolean(deps.onBeforeCommit || priorSessionClose || turn1IntakePlan);
+      const needsBeforeCommit = Boolean(
+        deps.onBeforeCommit || priorSessionClose || turn1IntakePlan || pendingUnderstandingTrace,
+      );
       const multi = await persistStage1CaseIntake(
         deps.db,
         intakeInput,
         deps.caseCheckpoint,
         needsBeforeCommit
           ? async (trx, committed) => {
+              if (pendingUnderstandingTrace) {
+                await insertLlmUnderstandingTraceInTx(trx, {
+                  ...pendingUnderstandingTrace,
+                  case_id: committed.effect.id,
+                });
+              }
               if (priorSessionClose) {
                 await stopIntakeSessionByIdInTx(trx, {
                   sessionId: priorSessionClose.sessionId,
@@ -1082,8 +1138,11 @@ export function createStage1InboundSink(
       checkpoint: deps.faqCheckpoint,
       firstContactDisclosureText: deps.firstContactDisclosureText,
       onBeforeCommit:
-        deps.onBeforeCommit || priorSessionClose
+        deps.onBeforeCommit || priorSessionClose || pendingUnderstandingTrace
           ? async (trx, committed) => {
+              if (pendingUnderstandingTrace) {
+                await insertLlmUnderstandingTraceInTx(trx, pendingUnderstandingTrace);
+              }
               if (priorSessionClose) {
                 await stopIntakeSessionByIdInTx(trx, {
                   sessionId: priorSessionClose.sessionId,

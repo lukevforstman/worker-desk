@@ -170,6 +170,11 @@ h1, h2 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
   display: flex; flex-direction: column; gap: 4px;
 }
+.adm-llm-trace {
+  margin-top: 4px; padding: 6px 8px; border-radius: 6px; border: 1px dashed var(--line);
+  background: var(--bg); display: flex; flex-direction: column; gap: 4px;
+}
+.adm-llm-reason { font-size: 12px; font-weight: 500; color: var(--ink); }
 
 @media (max-width: 1100px) {
   .adm-m-split { grid-template-columns: minmax(0, 1fr); }

@@ -175,6 +175,9 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
 .dk-conv-card { width: 100%; }
 .dk-trace-list { display: flex; flex-direction: column; gap: 8px; }
 .dk-trace-item { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); display: flex; flex-direction: column; gap: 4px; }
+.dk-llm-trace { margin-top: 4px; padding: 6px 8px; border-radius: 6px; border: 1px dashed var(--line); background: var(--bg); display: flex; flex-direction: column; gap: 4px; }
+.dk-llm-reason { font-size: 12px; font-weight: 500; color: var(--ink); }
+.dk-pill.p-shadow { background: #ede9fe; color: #5b21b6; border-color: #c4b5fd; }
 .dk-escalate-bar { display: inline-flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 .dk-escalate-q { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .dk-escalate-q select { height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }

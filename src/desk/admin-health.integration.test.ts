@@ -26,6 +26,7 @@ import {
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateFaqCardsV2,
+  migrateLlmUnderstandingTraces,
   migrateMetaCloudRoutes,
   migrateSlice1,
   migrateStage1Lifecycle,
@@ -297,7 +298,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(health.telegram_webhook_info.pending_update_count, 0);
     assert.equal(health.telegram_webhook_info.has_last_error, false);
     assert.equal(health.migrations.applied_count, 6);
-    assert.equal(health.migrations.pending_count, 4);
+    assert.equal(health.migrations.pending_count, 5);
     assert.equal(health.bot.status, "paused");
     assert.equal(health.faq_sync.table_present, true);
     assert.equal(health.faq_sync.by_environment.local, 4);
@@ -391,7 +392,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     }
     assert.equal(gridEn.includes("89f8fbb"), true, "Expected deployed short SHA on deploy card");
     assert.equal(gridEn.includes("staging.example.invalid/webhooks/telegram"), true);
-    assert.equal(gridEn.includes("6 / 10"), true);
+    assert.equal(gridEn.includes("6 / 11"), true);
     assert.equal(gridEn.includes("local: 4 · staging: 0"), true);
     assert.equal(gridEn.includes(TEST_BOT_TOKEN_SENTINEL), false);
     assert.equal(gridEn.includes(TEST_ADMIN_PASS), false);
@@ -726,11 +727,12 @@ test("Codex Blocker 3 probe: seeded 1 failed + 1 unknown reply read as 1/1 from 
 test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegram vs WhatsApp/WAHA), and Staff Desk runtime_status on GET /api/cases", async () => {
   assert.ok(db);
 
-  // 1. Apply migrations 0007-0010 so all 10 migrations are present in PostgreSQL
+  // 1. Apply migrations 0007-0011 so all 11 migrations are present in PostgreSQL
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
   await migrateFaqCardsV2(db, "up");
   await migrateCaseIntakeSessions(db, "up");
+  await migrateLlmUnderstandingTraces(db, "up");
 
   // 2. Seed 1 failed Telegram reply (conv_tg_*) and 1 failed WhatsApp/WAHA reply (conv_waha_*)
   const inboxId = "inbox-b3-probe";
@@ -823,13 +825,14 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
       last_error_message: null,
     }),
   });
-  assert.equal(snap.migrations.total, 10);
-  assert.equal(snap.migrations.applied_count, 10);
+  assert.equal(snap.migrations.total, 11);
+  assert.equal(snap.migrations.applied_count, 11);
   assert.equal(snap.migrations.pending_count, 0);
   assert.equal(snap.migrations.applied.includes("0007_faq_cards_staging_seed"), true);
   assert.equal(snap.migrations.applied.includes("0008_faq_cards_staging_approved_seed"), true);
   assert.equal(snap.migrations.applied.includes("0009_faq_cards_v2"), true);
   assert.equal(snap.migrations.applied.includes("0010_case_intake_sessions"), true);
+  assert.equal(snap.migrations.applied.includes("0011_llm_understanding_traces"), true);
   assert.deepEqual(snap.dispatch.dead_letter_by_channel, { telegram: 1, whatsapp: 2 });
   assert.deepEqual(snap.recent_errors.failed_by_channel, { telegram: 1, whatsapp: 2 });
   assert.equal(snap.recent_errors.failed_outbox_count, 3);
@@ -1062,6 +1065,33 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
       }),
     })
     .execute();
+  await db
+    .insertInto("llm_understanding_traces")
+    .values({
+      trace_id: randomUUID(),
+      event_id: botPendEvId,
+      conversation_id: botConvId,
+      case_id: null,
+      environment: "staging",
+      mode: "shadow",
+      stage: "initial",
+      provider: "ollama",
+      model: "qwen3:8b",
+      msg_type: "faq_question",
+      topic: "pay",
+      card_id: "FAQ-PAY-DAY",
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "matched_approved_card",
+      applied: false,
+      final_outcome: "shadow:accepted_faq",
+      error_code: null,
+      latency_ms: 488,
+      created_at: "2026-12-26T15:27:00.800Z",
+    })
+    .execute();
 
   // Seed restricted_welfare and payroll conversations with restricted cases + transcripts
   for (const [convId, workerRef, queue, supId, secretText] of [
@@ -1231,18 +1261,56 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
     assert.equal(admWelfareItem.restricted, true);
     assert.equal(admWelfareItem.preview, null);
 
-    // Admin detail includes exact timeline + Bot/LLM decision_trace
+    // Admin detail includes exact timeline + Bot/LLM decision_trace + T3B-02 redacted understanding trace
     const admDetRes = await fetch(`${baseUrl}/api/admin/conversations/${botConvId}`, { headers: { cookie: admin.cookie } });
     assert.equal(admDetRes.status, 200);
     const admDet = (await admDetRes.json()) as {
       read_only: boolean;
       timeline: Array<{ kind: string; faq_card_id?: string | null; error_code?: string | null }>;
-      decision_trace: Array<{ kind: string; source: string; faq_card_id: string | null; error_code: string | null }>;
+      decision_trace: Array<{
+        kind: string;
+        source: string;
+        faq_card_id: string | null;
+        error_code: string | null;
+        understanding?: {
+          mode: string;
+          model: string;
+          msg_type: string | null;
+          topic: string | null;
+          card_id: string | null;
+          reason_code: string | null;
+          latency_ms: number;
+        } | null;
+      }>;
     };
     assert.equal(admDet.read_only, true);
     assert.equal(admDet.timeline.some((m) => m.kind === "faq" && m.faq_card_id === "FAQ-PAYSLIP-LOCATION" && m.error_code === "400"), true);
     assert.equal(admDet.decision_trace.some((t) => t.kind === "answer_faq" && t.source === "rules" && t.faq_card_id === "FAQ-PAYSLIP-LOCATION"), true);
-    assert.equal(admDet.decision_trace.some((t) => t.kind === "answer_faq" && t.source === "model" && t.faq_card_id === "FAQ-PAY-DAY"), true);
+    const modelTrace = admDet.decision_trace.find((t) => t.kind === "answer_faq" && t.source === "model" && t.faq_card_id === "FAQ-PAY-DAY");
+    assert.ok(modelTrace, "Model decision trace must be returned");
+    assert.equal(modelTrace.understanding?.mode, "shadow");
+    assert.equal(modelTrace.understanding?.model, "qwen3:8b");
+    assert.equal(modelTrace.understanding?.reason_code, "matched_approved_card");
+    assert.equal(modelTrace.understanding?.latency_ms, 488);
+
+    // Staff detail (/api/conversations/:id) also exposes structured understanding trace for authorized staff
+    const staffDetRes = await fetch(`${baseUrl}/api/conversations/${botConvId}`, { headers: { cookie: joost.cookie } });
+    assert.equal(staffDetRes.status, 200);
+    const staffDet = (await staffDetRes.json()) as {
+      decision_trace: Array<{ faq_card_id: string | null; understanding?: { mode: string; reason_code: string | null } | null }>;
+    };
+    assert.equal(
+      staffDet.decision_trace.some(
+        (t) => t.faq_card_id === "FAQ-PAY-DAY" && t.understanding?.mode === "shadow" && t.understanding?.reason_code === "matched_approved_card",
+      ),
+      true,
+      "Staff Desk /api/conversations/:id must return structured understanding trace",
+    );
+    // Admin read-only enforcement on conversation detail (POST -> 405)
+    assert.equal(
+      (await fetch(`${baseUrl}/api/admin/conversations/${botConvId}`, { method: "POST", headers: { cookie: admin.cookie } })).status,
+      405,
+    );
 
     // 3. Strict I7/I8 RBAC on Staff /api/conversations
     const elvijsList = (await (await fetch(`${baseUrl}/api/conversations`, { headers: { cookie: elvijs.cookie } })).json()) as {

@@ -40,6 +40,25 @@
       mirrorSourceRules: "Rules",
       mirrorSourceModel: "Model",
       mirrorSourceUnknown: "System",
+      llmModeShadow: "Shadow",
+      llmModeOn: "Model",
+      llmApplied: "Applied",
+      llmNeedsIntake: "Needs intake",
+      llmReasonLabels: {
+        matched_approved_card: "Matched approved card",
+        no_matching_card: "No matching card",
+        ambiguous_intent_needs_intake: "Needs clarification",
+        personal_dispute_or_request: "Personal case / dispute",
+        safety_escalation: "Safety escalation (112)",
+        sick_privacy_escalation: "Sick / welfare privacy",
+        human_requested: "Worker asked for human",
+        non_english_escalation: "Non-English escalation",
+        attachment_escalation: "Attachment escalation",
+        pii_escalation: "Sensitive data (PII)",
+        greeting_only: "Greeting only",
+        prompt_injection_blocked: "Prompt injection blocked",
+        out_of_scope_topic: "Out-of-scope topic",
+      },
       mirrorBotOnly: "Bot-only",
       mirrorFailed: "Failed reply",
       mirrorModeAuto: "Bot handling",
@@ -195,6 +214,25 @@
       mirrorSourceRules: "Regels",
       mirrorSourceModel: "Model",
       mirrorSourceUnknown: "Systeem",
+      llmModeShadow: "Schaduw",
+      llmModeOn: "Model",
+      llmApplied: "Toegepast",
+      llmNeedsIntake: "Intake nodig",
+      llmReasonLabels: {
+        matched_approved_card: "Goedgekeurde kaart gevonden",
+        no_matching_card: "Geen passende kaart",
+        ambiguous_intent_needs_intake: "Verduidelijking nodig",
+        personal_dispute_or_request: "Persoonlijke zaak / geschil",
+        safety_escalation: "Veiligheidsmelding (112)",
+        sick_privacy_escalation: "Ziekte / privacy-escalatie",
+        human_requested: "Medewerker vraagt om medewerker",
+        non_english_escalation: "Niet-Engels doorgestuurd",
+        attachment_escalation: "Bijlage doorgestuurd",
+        pii_escalation: "Gevoelige gegevens (PII)",
+        greeting_only: "Alleen begroeting",
+        prompt_injection_blocked: "Prompt-injectie geblokkeerd",
+        out_of_scope_topic: "Onderwerp buiten bereik",
+      },
       mirrorBotOnly: "Alleen bot",
       mirrorFailed: "Mislukt antwoord",
       mirrorModeAuto: "Bot actief",
@@ -785,6 +823,31 @@
       const traceHtml = trace.length
         ? trace.map((tr) => {
             const srcLbl = tr.source === "model" ? t.mirrorSourceModel : tr.source === "rules" ? t.mirrorSourceRules : t.mirrorSourceUnknown;
+            const u = tr.understanding || null;
+            let uHtml = "";
+            if (u) {
+              const modeLbl = u.mode === "shadow" ? t.llmModeShadow : t.llmModeOn;
+              const reasonLbl = u.reason_code ? (t.llmReasonLabels?.[u.reason_code] || u.reason_code) : "";
+              const riskBadges = Array.isArray(u.risk_flags) && u.risk_flags.length
+                ? u.risk_flags.map((rf) => badge("err", rf)).join("")
+                : "";
+              const modelInfo = [u.model, u.latency_ms != null ? `${u.latency_ms} ms` : ""].filter(Boolean).join(" · ");
+              uHtml = `<div class="adm-llm-trace" data-llm-mode="${esc(u.mode)}">
+                <div class="adm-m-badges">
+                  ${badge(u.mode === "shadow" ? "warn" : "ro", modeLbl)}
+                  ${u.msg_type ? badge("muted", u.msg_type) : ""}
+                  ${u.topic ? badge("muted", u.topic) : ""}
+                  ${u.language ? badge("muted", u.language) : ""}
+                  ${u.card_id ? badge("ro", u.card_id) : ""}
+                  ${u.needs_intake ? badge("muted", t.llmNeedsIntake) : ""}
+                  ${u.mode === "on" && u.applied ? badge("ok", t.llmApplied) : ""}
+                  ${u.error_code ? badge("err", `${t.mirrorErrPrefix} ${u.error_code}`) : ""}
+                  ${riskBadges}
+                </div>
+                ${reasonLbl ? `<div class="adm-llm-reason">${esc(reasonLbl)}</div>` : ""}
+                ${modelInfo ? `<span class="adm-note">${esc(modelInfo)}</span>` : ""}
+              </div>`;
+            }
             return `<div class="adm-trace-row">
               <div class="adm-m-badges">
                 ${badge("ro", srcLbl)}
@@ -796,6 +859,7 @@
                 ${tr.reply_state ? badge(tr.reply_state === "failed" ? "err" : "muted", tr.reply_state) : ""}
                 ${tr.error_code ? badge("err", `${t.mirrorErrPrefix} ${tr.error_code}`) : ""}
               </div>
+              ${uHtml}
               <span class="adm-note">${esc(formatTime(tr.at))}</span>
             </div>`;
           }).join("")

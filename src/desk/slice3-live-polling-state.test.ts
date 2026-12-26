@@ -396,15 +396,16 @@ test("P1-3: Staff Desk renders localized Classifier, Intake, Webhook, and Dispat
   }
 });
 
-test("P1-3: admin-health exports 0001-0010 migration checks and admin.js renders per-channel dead-letter split while staying GET-only", async () => {
+test("P1-3: admin-health exports 0001-0011 migration checks and admin.js renders per-channel dead-letter split while staying GET-only", async () => {
   const mod = await import("./admin-health.ts") as Record<string, unknown>;
   assert.ok(Array.isArray(mod.KNOWN_MIGRATION_IDS), "admin-health.ts must export KNOWN_MIGRATION_IDS");
   const ids = mod.KNOWN_MIGRATION_IDS as string[];
-  assert.equal(ids.length, 10, `Expected 10 migrations (0001-0010), got ${ids.length}`);
+  assert.equal(ids.length, 11, `Expected 11 migrations (0001-0011), got ${ids.length}`);
   assert.ok(ids.some((x) => x.startsWith("0007_")));
   assert.ok(ids.some((x) => x.startsWith("0008_")));
   assert.ok(ids.some((x) => x.startsWith("0009_")));
   assert.ok(ids.some((x) => x.startsWith("0010_")));
+  assert.ok(ids.some((x) => x.startsWith("0011_")));
 
   const adminJs = readFileSync(new URL("../../desk/admin/admin.js", import.meta.url), "utf8");
   assert.equal(/\b(?:POST|PUT|PATCH|DELETE)\b/.test(adminJs), false, "admin.js must remain strictly GET-only");
@@ -429,7 +430,7 @@ test("P1-3: admin-health exports 0001-0010 migration checks and admin.js renders
     },
     telegram_webhook_info: { status: "ok", url_configured: true, url_host: "desk.example", url_path: "/webhooks/telegram", pending_update_count: 0, has_last_error: false, last_error_date: null, last_error_message: null },
     transports: { whatsapp_transport: "waha", telegram_enabled: true, telegram_bot_username: "@TestBot", meta_configured: false },
-    migrations: { total: 10, applied_count: 10, pending_count: 0, applied: ids, pending: [] },
+    migrations: { total: 11, applied_count: 11, pending_count: 0, applied: ids, pending: [] },
     bot: { status: "on", automation_enabled: true, updated_at: "2026-12-26T12:00:00.000Z" },
     classifier: { mode: "off", provider: "none", model: null, timeout_ms: 8000, calls_total: 0, shadow_calls_total: 0, applied_faq_total: 0, fallback_total: 0, last_outcome: null, last_latency_ms: null, last_error: null, last_called_at: null },
     intake: { enabled: false, table_present: true, active_sessions: 0, completed_total: 0, timed_out_total: 0, stopped_by_takeover_total: 0, stopped_by_worker_total: 0, preempted_total: 0 },
@@ -452,8 +453,8 @@ test("P1-3: admin-health exports 0001-0010 migration checks and admin.js renders
   await flush();
 
   const gridEn = getEl("#admGrid").innerHTML;
-  assert.match(gridEn, /10 \/ 10/, "Admin migrations card must display 10 / 10");
-  assert.match(gridEn, /0010/, "Admin migrations card must list 0010 chip");
+  assert.match(gridEn, /11 \/ 11/, "Admin migrations card must display 11 / 11");
+  assert.match(gridEn, /0011/, "Admin migrations card must list 0011 chip");
   assert.match(gridEn, /Telegram:\s*1.*WhatsApp\/WAHA:\s*6/i, "Admin must show per-channel dead-letter split (Telegram: 1 · WhatsApp/WAHA: 6)");
 
   langNl.onclick?.();

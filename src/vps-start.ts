@@ -75,6 +75,7 @@ import {
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateFaqCardsV2,
+  migrateLlmUnderstandingTraces,
   migrateSlice1,
   migrateStage1Lifecycle,
   openPersistenceDatabase,
@@ -491,6 +492,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await migrateFaqCardsStagingApprovedSeed(db, "up");
   await migrateFaqCardsV2(db, "up");
   await migrateCaseIntakeSessions(db, "up");
+  await migrateLlmUnderstandingTraces(db, "up");
 }
 
 async function main(): Promise<void> {

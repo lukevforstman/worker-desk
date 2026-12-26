@@ -28,6 +28,7 @@ import {
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateFaqCardsV2,
+  migrateLlmUnderstandingTraces,
   migrateSlice1,
   migrateStage1Lifecycle,
   openPersistenceDatabase,
@@ -172,6 +173,7 @@ before(async () => {
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
   await migrateFaqCardsV2(db, "up");
+  await migrateLlmUnderstandingTraces(db, "up");
 });
 
 after(async () => {
@@ -182,6 +184,7 @@ after(async () => {
 async function resetRunState(automationEnabled = true) {
   await sql`
     TRUNCATE TABLE
+      llm_understanding_traces,
       persistence_effects,
       persistence_decisions,
       persistence_case_events,
@@ -324,6 +327,23 @@ test("WO-6 PG (1 & 2): default OFF makes 0 calls; shadow mode records redacted t
   assert.ok(shadowReply);
   assert.equal(shadowReply.kind, "acknowledgment");
   assert.equal(shadowReply.text, NEW_CASE_NOTICE_TEXT);
+
+  // T3B-01: Durable redacted shadow trace persisted in llm_understanding_traces with ZERO raw worker text
+  const shadowTraces = await db.selectFrom("llm_understanding_traces").selectAll().execute();
+  assert.equal(shadowTraces.length, 1, "Shadow mode must persist exactly 1 durable trace row");
+  assert.equal(shadowTraces[0]!.mode, "shadow");
+  assert.equal(shadowTraces[0]!.applied, false);
+  assert.equal(shadowTraces[0]!.msg_type, "faq_question");
+  assert.equal(shadowTraces[0]!.topic, "pay");
+  assert.equal(shadowTraces[0]!.card_id, "FAQ-PAY-DAY");
+  assert.equal(shadowTraces[0]!.reason_code, "matched_approved_card");
+  assert.equal(shadowTraces[0]!.error_code, null);
+  assert.ok(shadowTraces[0]!.case_id, "Shadow trace links to the created rules case");
+  assert.equal(
+    JSON.stringify(shadowTraces[0]).includes("secret-shadow-phrase"),
+    false,
+    "llm_understanding_traces must NEVER store raw worker text",
+  );
 });
 
 test("WO-6 PG (3, 4, 5): enabled mode serves verbatim DB card on unknown EN question, blocks fixed-rule/dangerous paths, handles timeout/bad-JSON/wrong-card with 0 retries, and respects kill switch + takeover (I4) + dedupe (I1)", async () => {
@@ -446,6 +466,29 @@ test("WO-6 PG (3, 4, 5): enabled mode serves verbatim DB card on unknown EN ques
       assert.equal(tTel.snapshot().calls_total, 1);
       assert.equal(tTel.snapshot().last_error, "timeout");
     },
+  );
+
+  // T3B-01: Verify durable ON traces (accepted FAQ, classified cases, and timeout fail-closed)
+  const onTraces = await db.selectFrom("llm_understanding_traces").selectAll().execute();
+  assert.equal(
+    onTraces.some((t) => t.mode === "on" && t.applied === true && t.card_id === "FAQ-PAY-DAY" && t.case_id === null),
+    true,
+    "Applied ON FAQ must persist a trace linked to event with case_id=null",
+  );
+  assert.equal(
+    onTraces.some((t) => t.mode === "on" && t.msg_type === "complaint" && t.case_id !== null),
+    true,
+    "Classified complaint case must persist trace linked to case_id",
+  );
+  assert.equal(
+    onTraces.some((t) => t.mode === "on" && t.error_code === "timeout" && t.applied === false && t.msg_type === null),
+    true,
+    "Timeout fallback must persist redacted error_code='timeout' trace",
+  );
+  assert.equal(
+    JSON.stringify(onTraces).includes("where is the locker room"),
+    false,
+    "Timeout trace must NEVER store raw worker text",
   );
 
   // 3d. Staff takeover DURING model call wins (Invariant I4): NO FAQ sent, case opened instead!
@@ -637,4 +680,18 @@ test("WO-6 PG (6): GET /api/admin/health exposes classifier mode/model/latency/l
   } finally {
     await new Promise<void>((r) => deskServer.close(() => r()));
   }
+});
+
+test("T3B-01: migration 0011_llm_understanding_traces is cleanly reversible (up -> down -> up)", async () => {
+  await migrateLlmUnderstandingTraces(db, "down");
+  const afterDown = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.llm_understanding_traces') IS NOT NULL AS exists
+  `.execute(db);
+  assert.equal(afterDown.rows[0]?.exists, false, "0011 down must drop public.llm_understanding_traces");
+
+  await migrateLlmUnderstandingTraces(db, "up");
+  const afterUp = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.llm_understanding_traces') IS NOT NULL AS exists
+  `.execute(db);
+  assert.equal(afterUp.rows[0]?.exists, true, "0011 up must recreate public.llm_understanding_traces");
 });
