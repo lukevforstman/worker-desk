@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { evaluateWithModelGuardrails, type ModelProposal, type ModelProvider } from "../ai/model-provider.ts";
+import { evaluateWithModelGuardrails, type ModelClassification, type ModelProvider } from "../ai/model-provider.ts";
 import { validateFaqGdpr } from "../cases/faq-store.ts";
 import {
   CANONICAL_SICK_PROCEDURE_CARD_ID,
@@ -57,8 +57,8 @@ const sickProcedureCard: RoutingCard = {
   synthetic: true,
 };
 
-function stubProvider(proposal: ModelProposal): ModelProvider {
-  return { name: "wo1a-stub", async propose() { return proposal; } };
+function stubProvider(classification: ModelClassification): ModelProvider {
+  return { name: "wo1a-stub", async classify() { return classification; } };
 }
 
 test("WO-1a sickness false positives: cold, doctor, gp, huisarts, absent, absence are NOT sickness and transcripts stay unchanged", () => {
@@ -143,7 +143,7 @@ test("WO-1a single policy engine: SUP-10 human handoff, SUP-12 safety, and Engli
 
   const mgHandoff = await evaluateWithModelGuardrails(
     { raw_worker_text: "I want to talk to a person", automation: "auto", kill_switch_enabled: true, approved_english_cards: fixtureCards, now: FIXED_NOW },
-    stubProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.99, cited_card_id: payslipCard.card_id, worker_reply_localized: "" }),
+    stubProvider({ type: "question", card_id: payslipCard.card_id, topic: "pay" }),
   );
   assert.deepEqual(mgHandoff, { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false });
 
@@ -175,9 +175,12 @@ test("WO-1a single FAQ resolver: expired cards blocked, conflicts blocked, sick-
   // Model guard uses the same resolver and rejects expired card
   const mgExpired = await evaluateWithModelGuardrails(
     { raw_worker_text: "where is my payslip?", automation: "auto", kill_switch_enabled: true, approved_english_cards: [expiredCard], now: FIXED_NOW },
-    stubProvider({ detected_language: "en", canonical_english_intent: "payslip_location", proposed_tool: "answer_faq", confidence: 0.95, cited_card_id: expiredCard.card_id, worker_reply_localized: "" }),
+    stubProvider({ type: "question", card_id: expiredCard.card_id, topic: "pay" }),
   );
-  assert.deepEqual(mgExpired, { outcome: "fallback_intake", sup_id: "SUP-11", model_invoked: true, reason: "expired_faq_card" });
+  assert.equal(mgExpired.outcome, "fallback_intake");
+  assert.equal(mgExpired.sup_id, "SUP-11");
+  assert.equal(mgExpired.model_invoked, true);
+  assert.equal(mgExpired.outcome === "fallback_intake" && mgExpired.reason, "expired_faq_card");
 
   // Sick card cannot be resolved without canonical gate
   const resSickBlocked = resolveApprovedFaqByCardId([sickProcedureCard], {
