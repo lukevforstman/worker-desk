@@ -466,7 +466,7 @@ test("WO-4 PG 4, 5, 6, 7: FAQ-WELCOME serves EN greeting, non-EN opens human + E
       policy_owner: "SYNTH-OWNER-PAYROLL",
       approved_by: "SYNTH-OWNER-PAYROLL",
     }),
-    (err: unknown) => err instanceof FaqStoreError && err.code === "conflict",
+    (err: unknown) => err instanceof FaqStoreError && err.code === "faq_conflict" && err.httpStatus === 409,
   );
 
   // Trying to approve a draft card WITHOUT policy_owner/approved_by is blocked by policy sign-off gate
@@ -480,7 +480,7 @@ test("WO-4 PG 4, 5, 6, 7: FAQ-WELCOME serves EN greeting, non-EN opens human + E
       policy_owner: "",
       approved_by: "",
     }),
-    (err: unknown) => err instanceof FaqStoreError && err.code === "approval_requires_owners",
+    (err: unknown) => err instanceof FaqStoreError && err.code === "approval_metadata_required" && err.httpStatus === 400,
   );
 
   // Force a direct DB conflict pair -> live routing MUST fail closed to human case (never auto-pick)
