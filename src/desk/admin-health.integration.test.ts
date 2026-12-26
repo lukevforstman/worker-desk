@@ -861,7 +861,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
-    const joost = await loginCookie(baseUrl, "joost", "demo");
+    const joost = await loginCookie(baseUrl, "joost", "joost");
     assert.equal(joost.status, 200);
     const casesRes1 = await fetch(`${baseUrl}/api/cases`, { headers: { cookie: joost.cookie } });
     assert.equal(casesRes1.status, 200);
