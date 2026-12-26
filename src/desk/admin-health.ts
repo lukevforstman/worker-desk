@@ -16,6 +16,11 @@ import {
 } from "../core/ai/classifier-runtime.ts";
 import { evaluateFaqCardEligibility, getFaqExpiryStatus } from "../core/faq/faq-resolver.ts";
 import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
+import {
+  DEFAULT_DISPATCH_INTERVAL_MS,
+  parseDispatchIntervalMs,
+  type DispatchTimerTelemetry,
+} from "../integration/dispatch-timer.ts";
 
 export interface LocalServiceProbeResult {
   ok: boolean;
@@ -78,6 +83,20 @@ export interface AdminHealthSnapshot {
     updated_at: string | null;
   };
   classifier: ClassifierHealthState;
+  dispatch: {
+    status: "ok" | "unavailable";
+    timer_running: boolean;
+    interval_ms: number;
+    pending_queue_depth: number | null;
+    oldest_pending_lag_seconds: number | null;
+    dead_letter_failed_count: number | null;
+    unknown_count: number | null;
+    ticks_total: number;
+    skipped_overlaps_total: number;
+    last_tick_at: string | null;
+    last_tick_duration_ms: number | null;
+    last_error: string | null;
+  };
   faq_sync: {
     table_present: boolean;
     environment: Environment;
@@ -118,6 +137,7 @@ export interface AdminHealthConfig {
   probeLocalHealth?: (url: string) => Promise<LocalServiceProbeResult>;
   probeTelegramWebhook?: (botToken: string) => Promise<TelegramWebhookProbeResult>;
   classifierTelemetry?: ClassifierTelemetry;
+  dispatchTimerTelemetry?: DispatchTimerTelemetry;
 }
 
 const MIGRATION_TABLE_CHECKS: ReadonlyArray<{ id: string; tables: readonly string[] }> = [
@@ -582,11 +602,13 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     }
   }
 
-  // 5. Recent errors against real frozen schema (persistence_effects JOIN persistence_events).
+  // 5. Recent errors & dispatch queue depth / lag against real frozen schema (persistence_effects JOIN persistence_events).
   // Fail loud: any DB or query failure surfaces status = "unavailable" with null counts — never silent 0/0.
   let outboxErrorsStatus: "ok" | "unavailable" = "unavailable";
   let failedOutboxCount: number | null = null;
   let unknownOutboxCount: number | null = null;
+  let pendingQueueDepth: number | null = null;
+  let oldestPendingLagSeconds: number | null = null;
   let lastFailedAt: string | null = null;
   if (pgStatus === "ok") {
     try {
@@ -596,20 +618,23 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           to_regclass('public.persistence_events') IS NOT NULL AS ev_exists
       `.execute(cfg.db);
       if (hasTables.rows[0]?.eff_exists && hasTables.rows[0]?.ev_exists) {
-        const effRes = await sql<{ state: string; cnt: string; last_at: string | null }>`
+        const effRes = await sql<{ state: string; cnt: string; last_at: string | null; oldest_created_at: string | null }>`
           SELECT
             e.envelope->>'state' AS state,
             COUNT(*)::text AS cnt,
-            MAX(COALESCE(e.envelope->'history'->-1->>'at', e.envelope->>'created_at')) AS last_at
+            MAX(COALESCE(e.envelope->'history'->-1->>'at', e.envelope->>'created_at')) AS last_at,
+            MIN(e.envelope->>'created_at') AS oldest_created_at
           FROM persistence_effects e
           JOIN persistence_events ev ON ev.event_id = e.event_id
           WHERE ev.environment = ${cfg.environment}
             AND e.kind = 'reply'
-            AND e.envelope->>'state' IN ('failed', 'unknown')
+            AND e.envelope->>'state' IN ('pending', 'failed', 'unknown')
           GROUP BY e.envelope->>'state'
         `.execute(cfg.db);
         let failed = 0;
         let unknown = 0;
+        let pending = 0;
+        let oldestPendingIso: string | null = null;
         for (const r of effRes.rows) {
           if (r.state === "failed") {
             failed = Number(r.cnt);
@@ -617,19 +642,41 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           } else if (r.state === "unknown") {
             unknown = Number(r.cnt);
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
+          } else if (r.state === "pending") {
+            pending = Number(r.cnt);
+            oldestPendingIso = r.oldest_created_at;
           }
         }
         outboxErrorsStatus = "ok";
         failedOutboxCount = failed;
         unknownOutboxCount = unknown;
+        pendingQueueDepth = pending;
+        if (pending > 0 && oldestPendingIso) {
+          const parsedOldest = Date.parse(oldestPendingIso);
+          oldestPendingLagSeconds = Number.isFinite(parsedOldest)
+            ? Math.max(0, Math.floor((nowDate.getTime() - parsedOldest) / 1000))
+            : 0;
+        } else {
+          oldestPendingLagSeconds = 0;
+        }
       }
     } catch {
       outboxErrorsStatus = "unavailable";
       failedOutboxCount = null;
       unknownOutboxCount = null;
+      pendingQueueDepth = null;
+      oldestPendingLagSeconds = null;
       lastFailedAt = null;
     }
   }
+
+  let envDispatchIntervalMs = DEFAULT_DISPATCH_INTERVAL_MS;
+  try {
+    envDispatchIntervalMs = parseDispatchIntervalMs(env.DISPATCH_INTERVAL_MS);
+  } catch {
+    envDispatchIntervalMs = DEFAULT_DISPATCH_INTERVAL_MS;
+  }
+  const timerSnap = cfg.dispatchTimerTelemetry?.snapshot();
 
   const secretTokens = telegramBotToken ? [telegramBotToken] : [];
 
@@ -720,6 +767,20 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     },
     bot,
     classifier: cfg.classifierTelemetry ? cfg.classifierTelemetry.snapshot() : resolveClassifierHealthFromEnv(env),
+    dispatch: {
+      status: outboxErrorsStatus,
+      timer_running: timerSnap?.timer_running ?? false,
+      interval_ms: timerSnap?.interval_ms ?? envDispatchIntervalMs,
+      pending_queue_depth: pendingQueueDepth,
+      oldest_pending_lag_seconds: oldestPendingLagSeconds,
+      dead_letter_failed_count: failedOutboxCount,
+      unknown_count: unknownOutboxCount,
+      ticks_total: timerSnap?.ticks_total ?? 0,
+      skipped_overlaps_total: timerSnap?.skipped_overlaps_total ?? 0,
+      last_tick_at: timerSnap?.last_tick_at ?? null,
+      last_tick_duration_ms: timerSnap?.last_tick_duration_ms ?? null,
+      last_error: timerSnap?.last_error ?? null,
+    },
     faq_sync: faqSync,
     recent_errors: {
       status: outboxErrorsStatus,

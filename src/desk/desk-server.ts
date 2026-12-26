@@ -29,6 +29,7 @@ import {
   type TelegramWebhookProbeResult,
 } from "./admin-health.ts";
 import type { ClassifierTelemetry } from "../core/ai/classifier-runtime.ts";
+import type { DispatchTimerTelemetry } from "../integration/dispatch-timer.ts";
 import {
   FROZEN_OUTCOME_CODES,
   STAFF_DIRECTORY,
@@ -69,6 +70,8 @@ export interface DeskServerConfig {
   templateSender?: MetaTemplateSender;
   /** Optional read-only Stage 2 classifier telemetry for GET /api/admin/health (WO-6). */
   classifierTelemetry?: ClassifierTelemetry;
+  /** Optional read-only outbound dispatch timer telemetry for GET /api/admin/health (WO-7). */
+  dispatchTimerTelemetry?: DispatchTimerTelemetry;
   /** Optional probe overrides for deterministic tests of GET /api/admin/health. */
   adminHealthProbes?: {
     probeLocalHealth?: (url: string) => Promise<LocalServiceProbeResult>;
@@ -242,6 +245,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             probeLocalHealth: config.adminHealthProbes?.probeLocalHealth,
             probeTelegramWebhook: config.adminHealthProbes?.probeTelegramWebhook,
             classifierTelemetry: config.classifierTelemetry,
+            dispatchTimerTelemetry: config.dispatchTimerTelemetry,
           });
           sendJson(res, 200, snapshot);
           return;

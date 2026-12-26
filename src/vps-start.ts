@@ -82,6 +82,13 @@ import {
 import type { RoutingCard } from "./core/routing/route.ts";
 import { createDeskServer } from "./desk/desk-server.ts";
 import { ensureDeskTables, storeProtectedTranscript } from "./desk/desk-store.ts";
+import {
+  createDispatchTimer,
+  parseDispatchIntervalMs,
+  type DispatchChannelTarget,
+  type DispatchTimerController,
+  type DispatchTimerTelemetry,
+} from "./integration/dispatch-timer.ts";
 import { createWebhookHttpServer } from "./integration/http-webhook.ts";
 import { applyDeliveryStatus, dispatchPendingReplies, type OutboundSender } from "./integration/outbound-dispatch.ts";
 import {
@@ -136,6 +143,8 @@ export interface MetaRuntimeOptions {
   classifier?: Stage1ClassifierOption;
   /** Optional read-only classifier telemetry for GET /api/admin/health. */
   classifierTelemetry?: ClassifierTelemetry;
+  /** Optional read-only outbound dispatch timer telemetry for GET /api/admin/health (WO-7). */
+  dispatchTimerTelemetry?: DispatchTimerTelemetry;
 }
 
 export interface TelegramLiveRuntimeOptions {
@@ -364,6 +373,7 @@ function routeOutboundByConversation(
 export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
   deskServer: Server;
   webhookServer: Server;
+  metaOutboundSender: OutboundSender;
 } {
   const now = options.now ?? (() => new Date());
   const metaConfig: MetaAdapterConfig = {
@@ -449,9 +459,10 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     outboundSender: routeOutboundByConversation(metaOutboundSender, options.telegramSender),
     templateSender: metaTemplateSender,
     classifierTelemetry: options.classifierTelemetry ?? options.classifier?.telemetry,
+    dispatchTimerTelemetry: options.dispatchTimerTelemetry,
   });
 
-  return { deskServer, webhookServer };
+  return { deskServer, webhookServer, metaOutboundSender };
 }
 
 async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise<void> {
@@ -491,6 +502,19 @@ async function main(): Promise<void> {
 
   // WO-6: Stage 2 classifier defaults strictly OFF unless CLASSIFIER_MODE=shadow|on + MODEL_PROVIDER=ollama (loopback only).
   const classifierRuntime = resolveClassifierRuntimeFromEnv(process.env);
+  const dispatchIntervalMs = parseDispatchIntervalMs(process.env.DISPATCH_INTERVAL_MS);
+  const registerShutdown = (timer: DispatchTimerController) => {
+    let shuttingDown = false;
+    const onSignal = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      void timer.stop().finally(() => {
+        process.exit(0);
+      });
+    };
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  };
   const classifierOption: Stage1ClassifierOption | undefined =
     classifierRuntime.mode !== "off" && classifierRuntime.provider
       ? {
@@ -532,6 +556,7 @@ async function main(): Promise<void> {
 
     let telegramServer: Server | undefined;
     let telegramSender: OutboundSender | undefined;
+    let telegramRetryDisclosures: (() => Promise<{ attempted: number; delivered: number; failed: number }>) | undefined;
     let telegramPort = 8790;
     let telegramPath = "/webhooks/telegram";
     if (telegramEnabled) {
@@ -562,14 +587,24 @@ async function main(): Promise<void> {
       });
       telegramServer = tgBuilt.telegramServer;
       telegramSender = tgBuilt.telegramSender;
+      telegramRetryDisclosures = tgBuilt.retryPendingDisclosures;
     }
 
-    const { deskServer, webhookServer } = buildMetaTransportRuntime({
+    const metaDispatchChannels: DispatchChannelTarget[] = [];
+    const dispatchTimer = createDispatchTimer({
+      intervalMs: dispatchIntervalMs,
+      db,
+      channels: metaDispatchChannels,
+      retryPendingDisclosures: telegramRetryDisclosures,
+    });
+
+    const { deskServer, webhookServer, metaOutboundSender } = buildMetaTransportRuntime({
       db,
       cards,
       loadCards,
       classifier: classifierOption,
       classifierTelemetry: classifierRuntime.telemetry,
+      dispatchTimerTelemetry: dispatchTimer.telemetry,
       environment,
       inboxId,
       wabaId,
@@ -586,8 +621,15 @@ async function main(): Promise<void> {
       telegramSender,
     });
 
+    metaDispatchChannels.push({ channel: "whatsapp", sender: metaOutboundSender });
+    if (telegramSender) {
+      metaDispatchChannels.push({ channel: "telegram", sender: telegramSender });
+    }
+    dispatchTimer.start();
+    registerShutdown(dispatchTimer);
+
     deskServer.listen(deskPort, "0.0.0.0", () => {
-      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_live=${telegramEnabled})`);
+      console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=meta, telegram_live=${telegramEnabled}, dispatch_interval_ms=${dispatchIntervalMs})`);
     });
     webhookServer.listen(webhookPort, "0.0.0.0", () => {
       console.log(`[vps] Meta Cloud webhook listening on 0.0.0.0:${webhookPort} (env=${environment})`);
@@ -676,6 +718,7 @@ async function main(): Promise<void> {
 
   let telegramServer: Server | undefined;
   let telegramSender: OutboundSender | undefined;
+  let telegramRetryDisclosures: (() => Promise<{ attempted: number; delivered: number; failed: number }>) | undefined;
   let telegramPort = 8790;
   let telegramPath = "/webhooks/telegram";
   if (telegramEnabled) {
@@ -706,7 +749,21 @@ async function main(): Promise<void> {
     });
     telegramServer = tgBuilt.telegramServer;
     telegramSender = tgBuilt.telegramSender;
+    telegramRetryDisclosures = tgBuilt.retryPendingDisclosures;
   }
+
+  const wahaDispatchChannels: DispatchChannelTarget[] = [{ channel: "whatsapp", sender: wahaSender }];
+  if (telegramSender) {
+    wahaDispatchChannels.push({ channel: "telegram", sender: telegramSender });
+  }
+  const dispatchTimer = createDispatchTimer({
+    intervalMs: dispatchIntervalMs,
+    db,
+    channels: wahaDispatchChannels,
+    retryPendingDisclosures: telegramRetryDisclosures,
+  });
+  dispatchTimer.start();
+  registerShutdown(dispatchTimer);
 
   const deskServer = createDeskServer({
     db,
@@ -715,11 +772,12 @@ async function main(): Promise<void> {
     staticDir,
     outboundSender: routeOutboundByConversation(wahaSender, telegramSender),
     classifierTelemetry: classifierRuntime.telemetry,
+    dispatchTimerTelemetry: dispatchTimer.telemetry,
   });
   const wahaServer = createWahaWebhookHttpServer({ ingress });
 
   deskServer.listen(deskPort, "0.0.0.0", () => {
-    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_live=${telegramEnabled})`);
+    console.log(`[vps] Staff Desk listening on 0.0.0.0:${deskPort} (env=${environment}, transport=waha, telegram_live=${telegramEnabled}, dispatch_interval_ms=${dispatchIntervalMs})`);
   });
   wahaServer.listen(webhookPort, "0.0.0.0", () => {
     console.log(`[vps] WAHA webhook bridge listening on 0.0.0.0:${webhookPort}/webhooks/waha (demo only)`);
