@@ -82,6 +82,11 @@ describe("WD-2 WAHA prototype adapter (real disposable PostgreSQL)", () => {
         phone_number_id: config.phoneNumberId,
       })
       .execute();
+    await sql`
+      INSERT INTO persistence_controls (environment, automation_enabled, version, updated_by, updated_at)
+      VALUES ('local', true, 0, 'test-setup', '2026-12-10T00:00:00Z'), ('staging', true, 0, 'test-setup', '2026-12-10T00:00:00Z')
+      ON CONFLICT (environment) DO NOTHING
+    `.execute(db);
   });
 
   after(async () => {

@@ -69,6 +69,11 @@ async function resetDb() {
   await migrateSlice1(db, "up");
   await migrateStage1Lifecycle(db, "up");
   await db.insertInto("persistence_inboxes").values(integratedInbox).execute();
+  await sql`
+    INSERT INTO persistence_controls (environment, automation_enabled, version, updated_by, updated_at)
+    VALUES ('local', true, 0, 'test-setup', '2026-12-10T00:00:00Z'), ('staging', true, 0, 'test-setup', '2026-12-10T00:00:00Z')
+    ON CONFLICT (environment) DO NOTHING
+  `.execute(db);
 }
 
 function readCaseFromFreshProcess(caseId: string): Promise<{

@@ -4,6 +4,7 @@
 // replies back via WAHA POST /api/sendText. Never logs tokens, secrets, or raw phone numbers.
 import { pathToFileURL } from "node:url";
 import { sql } from "kysely";
+import { isAutomationEnabled } from "../../core/cases/controls.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "../../core/cases/faq-store.ts";
 import {
   migrateFaqCardsStagingSeed,
@@ -93,9 +94,9 @@ async function main(): Promise<void> {
     db,
     cards,
     loadCards,
-    resolveContext: () => ({
+    resolveContext: async (event) => ({
       locale: "en",
-      automation: "auto",
+      automation: (await isAutomationEnabled(db, event.environment)) ? "auto" : "human",
       firstContact: false,
     }),
   });

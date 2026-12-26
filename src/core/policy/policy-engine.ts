@@ -18,6 +18,11 @@ export const containsSensitiveIdentifier = sharedGdpr.containsSensitiveIdentifie
 export const FIXED_SICK_CASE_SUMMARY = "Worker sick leave report (private, no medical details)";
 export const ATTACHMENT_CASE_SUMMARY = "Worker sent an attachment (cannot be read automatically)";
 
+export const ATTACHMENT_NOTICE_TEXT = {
+  en: "We cannot read attachments or files here. Please do not send photos of IDs, payslips, or BSN numbers. A coordinator has been notified and will help you.",
+  nl: "We kunnen hier geen bijlagen of bestanden lezen. Stuur geen foto's van je ID, loonstrook of BSN. Een coördinator heeft je bericht ontvangen en helpt je verder.",
+} as const;
+
 export const REDACTED_SENSITIVE_TRANSCRIPT_TEXT =
   "[REDACTED: sensitive identifier withheld per GDPR minimisation]";
 export const REDACTED_HEALTH_TRANSCRIPT_TEXT =

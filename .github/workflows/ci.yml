@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
+  unit-and-contracts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,22 +15,103 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: git diff --check
       - run: npm run check
-      - run: npm test
-      - name: Run and verify synthetic WhatsApp adapter tests
+      - name: Verify zero test files sit outside CI gate
         shell: bash
         run: |
           set -euo pipefail
-          report="$RUNNER_TEMP/synthetic-adapter.tap"
-          node --test --test-reporter=tap "src/adapter/meta/**/*.test.ts" | tee "$report"
-          grep -Eq '^# tests [1-9][0-9]*$' "$report"
-          required_test='I2 — HTTP 200 waits for the final valid durable receipt'
-          if ! grep -Eq "^ok [0-9]+ - ${required_test}$" "$report"; then
-            echo "Missing passing adapter test: $required_test" >&2
+          mapfile -t all_tests < <(git ls-files '*.test.ts' | sort)
+          if [ "${#all_tests[@]}" -eq 0 ]; then
+            echo "No *.test.ts files found" >&2
             exit 1
           fi
+          uncovered=0
+          for f in "${all_tests[@]}"; do
+            case "$f" in
+              test/*.test.ts|test/**/*.test.ts) ;;
+              src/core/*.integration.test.ts|src/core/**/*.integration.test.ts) ;;
+              src/adapter/*.integration.test.ts|src/adapter/**/*.integration.test.ts) ;;
+              src/desk/*.integration.test.ts|src/desk/**/*.integration.test.ts) ;;
+              src/integration/*.integration.test.ts|src/integration/**/*.integration.test.ts) ;;
+              src/*.test.ts|src/**/*.test.ts) ;;
+              *)
+                echo "Test file outside CI gate: $f" >&2
+                uncovered=$((uncovered + 1))
+                ;;
+            esac
+          done
+          if [ "$uncovered" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Verified all ${#all_tests[@]} tracked *.test.ts files are inside the CI gate."
+      - name: Run npm test (all contracts + all unit suites incl. WO-1a & WO-1b)
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/npm-test.tap"
+          npm test -- --test-reporter=tap | tee "$report"
+          grep -Eq '^# tests [1-9][0-9]*$' "$report"
+          grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
           grep -Fx '# todo 0' "$report"
+          required_adapter='I2 — HTTP 200 waits for the final valid durable receipt'
+          if ! grep -Eq "^ok [0-9]+ - ${required_adapter}$" "$report"; then
+            echo "Missing passing adapter test: $required_adapter" >&2
+            exit 1
+          fi
+          required_wo1a='WO-1a sickness false positives: cold, doctor, gp, huisarts, absent, absence are NOT sickness and transcripts stay unchanged'
+          if ! grep -Eq "^ok [0-9]+ - ${required_wo1a}$" "$report"; then
+            echo "Missing passing WO-1a test: $required_wo1a" >&2
+            exit 1
+          fi
+
+  postgres-service-wo1b-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: worker_desk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Run WO-1b PostgreSQL service-container integration gate
+        shell: bash
+        timeout-minutes: 5
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/worker_desk_test
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/wo1b-gate-pg.tap"
+          node --test --test-reporter=tap src/integration/wo1b-gate.integration.test.ts | tee "$report"
+          grep -Eq '^# tests [1-9][0-9]*$' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+          grep -Fx '# todo 0' "$report"
+
+  integration-core-and-persistence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
       - name: Verify local Docker
         shell: bash
         run: |
@@ -39,47 +120,77 @@ jobs:
           test "${DOCKER_HOST:-$endpoint}" = "$endpoint"
           test "$(docker info --format '{{.OSType}}')" = linux
           docker version --format 'Local Docker Linux server {{.Server.Version}}'
-      - name: Run and verify Slice 1 PostgreSQL acceptance tests
+      - name: Run ALL src/core PostgreSQL integration suites (zero skips)
         shell: bash
+        timeout-minutes: 15
         env:
-          NODE_OPTIONS: --test-reporter=tap
           TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
         run: |
           set -euo pipefail
-          report="$RUNNER_TEMP/slice-1-integration.tap"
-          npm run test:integration | tee "$report"
+          mapfile -t core_suites < <(find src/core -name '*.integration.test.ts' | sort)
+          if [ "${#core_suites[@]}" -eq 0 ]; then
+            echo "No core integration suites found" >&2
+            exit 1
+          fi
+          echo "Running ${#core_suites[@]} core PostgreSQL integration suites..."
+          for suite in "${core_suites[@]}"; do
+            echo "--- $suite ---"
+            report="$RUNNER_TEMP/$(echo "$suite" | tr '/.' '__').tap"
+            node --test --test-reporter=tap "$suite" | tee "$report"
+            grep -Eq '^# tests [1-9][0-9]*$' "$report"
+            grep -Fx '# fail 0' "$report"
+            grep -Fx '# skipped 0' "$report"
+            grep -Fx '# todo 0' "$report"
+          done
+          slice1_report="$RUNNER_TEMP/src_core_persistence_slice-1_integration_test_ts.tap"
           for scenario in 'migration 0001 applies, rolls down and reapplies on PostgreSQL' A3c A3d A3e A3f A3g; do
-            if ! grep -Eq "^ok [0-9]+ - ${scenario}( |$)" "$report"; then
+            if ! grep -Eq "^ok [0-9]+ - ${scenario}( |$)" "$slice1_report"; then
               echo "Missing passing Slice 1 test: $scenario" >&2
               exit 1
             fi
           done
-          grep -Fx '# skipped 0' "$report"
-          grep -Fx '# todo 0' "$report"
-          echo 'Verified migration 0001 and A3c–g passed with zero skips.'
-      - name: Run and verify Slice 2 routing tests
+
+  integration-adapters-desk-and-pipelines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Verify local Docker
         shell: bash
+        run: |
+          endpoint=$(docker context inspect "$(docker context show)" --format '{{.Endpoints.docker.Host}}')
+          test "$endpoint" = "unix:///var/run/docker.sock"
+          test "${DOCKER_HOST:-$endpoint}" = "$endpoint"
+          test "$(docker info --format '{{.OSType}}')" = linux
+          docker version --format 'Local Docker Linux server {{.Server.Version}}'
+      - name: Run ALL adapter, desk, and pipeline PostgreSQL integration suites (zero skips)
+        shell: bash
+        timeout-minutes: 20
         env:
           TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
         run: |
           set -euo pipefail
-          for suite in routing.test.ts routing.integration.test.ts; do
-            report="$RUNNER_TEMP/$suite.tap"
-            node --test --test-reporter=tap "src/core/routing/$suite" | tee "$report"
+          mapfile -t suites < <(find src/adapter src/desk src/integration -name '*.integration.test.ts' ! -name 'wo1b-gate.integration.test.ts' | sort)
+          if [ "${#suites[@]}" -eq 0 ]; then
+            echo "No adapter/desk/pipeline integration suites found" >&2
+            exit 1
+          fi
+          echo "Running ${#suites[@]} adapter/desk/pipeline PostgreSQL integration suites..."
+          for suite in "${suites[@]}"; do
+            echo "--- $suite ---"
+            report="$RUNNER_TEMP/$(echo "$suite" | tr '/.' '__').tap"
+            node --test --test-reporter=tap "$suite" | tee "$report"
             grep -Eq '^# tests [1-9][0-9]*$' "$report"
+            grep -Fx '# fail 0' "$report"
             grep -Fx '# skipped 0' "$report"
             grep -Fx '# todo 0' "$report"
           done
-      - name: Run and verify inbound pipeline PostgreSQL tests
-        shell: bash
-        timeout-minutes: 5
-        env:
-          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
-        run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/issue-15-integration.tap"
-          node --test --test-reporter=tap src/integration/inbound-pipeline.integration.test.ts | tee "$report"
-          passed_cases="$(sed -nE 's/^ok [0-9]+ - //p' "$report" | sed 's/\\#/#/g')"
+          inbound_report="$RUNNER_TEMP/src_integration_inbound-pipeline_integration_test_ts.tap"
+          passed_cases="$(sed -nE 's/^ok [0-9]+ - //p' "$inbound_report" | sed 's/\\#/#/g')"
           while IFS= read -r scenario; do
             if ! grep -Fxq -- "$scenario" <<< "$passed_cases"; then
               echo "Missing passing inbound PostgreSQL test: $scenario" >&2
@@ -93,20 +204,3 @@ jobs:
           Issue #17 recovery: pre-commit fault on safety_route and handoff_human rolls back with no ack/receipt, then retry commits one case
           Issue #15/#17 boundary: invalid signature fails (HTTP 401) with zero DB writes
           REQUIRED_CASES
-          grep -Fx '# skipped 0' "$report"
-          grep -Fx '# todo 0' "$report"
-      - name: Run and verify Worker Desk masking unit, UI and PostgreSQL tests
-        shell: bash
-        timeout-minutes: 5
-        env:
-          TESTCONTAINERS_HOST_OVERRIDE: 127.0.0.1
-        run: |
-          set -euo pipefail
-          for suite in worker-masking.test.ts moderator-board.test.ts worker-masking.integration.test.ts; do
-            report="$RUNNER_TEMP/$suite.tap"
-            node --test --test-reporter=tap "src/desk/$suite" | tee "$report"
-            grep -Eq '^# tests [1-9][0-9]*$' "$report"
-            grep -Fx '# fail 0' "$report"
-            grep -Fx '# skipped 0' "$report"
-            grep -Fx '# todo 0' "$report"
-          done
