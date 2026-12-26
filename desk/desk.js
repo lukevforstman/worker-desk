@@ -12,7 +12,17 @@
       rtClassifier: "Classifier", rtIntake: "Intake", rtWebhook: "Webhook", rtDispatch: "Dispatch",
       rtOff: "Off", rtShadow: "Shadow", rtOn: "On", rtOk: "OK", rtWarn: "Attention", rtIssue: "Issue",
       menu: "Menu",
-      modeBoard: "Board", modeFaqs: "FAQ answers",
+      modeBoard: "Board", modeConversations: "Conversations", modeFaqs: "FAQ answers",
+      convTitle: "All conversations", convSearchPh: "Search worker, message, FAQ card…",
+      convFilterAll: "All", convFilterBotOnly: "Bot only", convFilterFailed: "Failed reply", convFilterCases: "With case",
+      convBotOnly: "Bot only", convFailedReply: "Failed reply", convWithCases: "{n} case(s)",
+      convEmpty: "No conversations match this filter.", convSelectPrompt: "Pick a conversation on the left to inspect the exact chat and bot trace.",
+      convReadOnlyNote: "Read-only conversation mirror. Escalate to open a case and reply as staff.",
+      convEscalateBtn: "Escalate to case", convEscalateQueue: "Queue", convEscalateDone: "Escalated to a new case and switched conversation to staff.",
+      convOpenCase: "Open case", convTraceTitle: "Bot / LLM decision trace", convTraceEmpty: "No automated decisions recorded yet.",
+      convNoCases: "No cases opened yet (bot-only conversation).",
+      convSourceRules: "Rules", convSourceModel: "Model", convSourceUnknown: "System",
+      errOpenCaseExists: "An open case already exists for this conversation. Open it from the board.",
       colUnassigned: "New", colMine: "Mine", colClaimedByOthers: "Others have it", colWaiting: "Waiting", colResolved: "Done",
       showAll: "All", takenBy: "With {name}",
       faqTitle: "FAQ answers", faqSearchPlaceholder: "Search answer text or topic…",
@@ -254,7 +264,17 @@
       rtClassifier: "Classificatie", rtIntake: "Intake", rtWebhook: "Webhook", rtDispatch: "Verzending",
       rtOff: "Uit", rtShadow: "Schaduw", rtOn: "Aan", rtOk: "OK", rtWarn: "Let op", rtIssue: "Storing",
       menu: "Menu",
-      modeBoard: "Bord", modeFaqs: "FAQ-antwoorden",
+      modeBoard: "Bord", modeConversations: "Gesprekken", modeFaqs: "FAQ-antwoorden",
+      convTitle: "Alle gesprekken", convSearchPh: "Zoek op medewerker, bericht, FAQ-kaart…",
+      convFilterAll: "Alles", convFilterBotOnly: "Alleen bot", convFilterFailed: "Mislukt antwoord", convFilterCases: "Met zaak",
+      convBotOnly: "Alleen bot", convFailedReply: "Mislukt antwoord", convWithCases: "{n} zaak/zaken",
+      convEmpty: "Geen gesprekken voor dit filter.", convSelectPrompt: "Kies links een gesprek om de exacte chat en bot-trace te bekijken.",
+      convReadOnlyNote: "Alleen-lezen gespreksspiegel. Zet door naar een zaak om als medewerker te antwoorden.",
+      convEscalateBtn: "Doorzetten naar zaak", convEscalateQueue: "Team", convEscalateDone: "Doorgezet naar een nieuwe zaak en overgenomen door medewerker.",
+      convOpenCase: "Open zaak", convTraceTitle: "Bot / LLM-besluitspoor", convTraceEmpty: "Nog geen geautomatiseerde besluiten vastgelegd.",
+      convNoCases: "Nog geen zaken geopend (alleen-bot gesprek).",
+      convSourceRules: "Regels", convSourceModel: "Model", convSourceUnknown: "Systeem",
+      errOpenCaseExists: "Er is al een open zaak voor dit gesprek. Open deze op het bord.",
       colUnassigned: "Nieuw", colMine: "Van mij", colClaimedByOthers: "Bij collega", colWaiting: "Wacht", colResolved: "Klaar",
       showAll: "Alles", takenBy: "Bij {name}",
       faqTitle: "FAQ-antwoorden", faqSearchPlaceholder: "Zoek op antwoord of onderwerp…",
@@ -504,10 +524,15 @@
     staff: null,
     data: null,
     detail: null,
-    mode: window.location.pathname === "/faqs" || window.location.hash === "#faqs" ? "faqs" : "board", // "board" | "faqs"
+    mode: window.location.pathname === "/faqs" || window.location.hash === "#faqs" ? "faqs" : window.location.hash === "#conversations" ? "conversations" : "board", // "board" | "conversations" | "faqs"
     search: "",
     boardFilter: "all",
     selectedId: null,
+    convData: null,
+    convDetail: null,
+    selectedConvId: null,
+    convFilter: "all",
+    convSearch: "",
     caseTab: "chat", // "chat" | "details" (used below 1360px and on phone)
     menuOpen: false,
     faqData: null,
@@ -776,6 +801,7 @@
     if (code === "channel_not_supported") return L().errChannelNotSupported;
     if (code === "conflict" || code === "version_conflict" || code === "already_claimed") return L().errConflict;
     if (code === "window_expired") return L().errWindowClosed;
+    if (code === "open_case_exists") return L().errOpenCaseExists;
     if (code === "resolve_gate_failed") return L().errResolveGate;
     if (code === "unresolved_cases_exist") return L().errUnresolvedCases;
     if (code === "not_in_human_mode") return L().errNotInHumanMode;
@@ -918,7 +944,11 @@
     if (document.visibilityState === "hidden") return;
     pollInFlight = true;
     try {
-      await refreshAll(undefined, { background: true });
+      if (state.mode === "conversations") {
+        await refreshConversations(state.selectedConvId ?? undefined, { background: true });
+      } else {
+        await refreshAll(undefined, { background: true });
+      }
     } catch {
       // Ignore transient poll errors; 401 is handled inside api()
     } finally {
@@ -960,6 +990,29 @@
   }
 
   // Same rule as the case view: a slower, older answer list or history never replaces a newer pick.
+  let convSeq = 0;
+  async function refreshConversations(selectConvId, opts = {}) {
+    const seq = ++convSeq;
+    if (selectConvId !== undefined) state.selectedConvId = selectConvId;
+    const data = await api("/api/conversations");
+    if (seq !== convSeq) return;
+    state.convData = data;
+    const list = data?.conversations || [];
+    if (state.selectedConvId && !list.some((c) => c.conversation_id === state.selectedConvId)) {
+      state.selectedConvId = null;
+      state.convDetail = null;
+    }
+    const wantId = state.selectedConvId;
+    const detail = wantId ? await api(`/api/conversations/${encodeURIComponent(wantId)}`) : null;
+    if (seq !== convSeq || state.selectedConvId !== wantId) return;
+    state.convDetail = detail;
+    if (!opts.background && !state.data) {
+      await refreshAll(undefined, { background: true });
+      return;
+    }
+    render();
+  }
+
   let faqSeq = 0;
   async function refreshFaqs(selectKey) {
     const seq = ++faqSeq;
@@ -1053,6 +1106,10 @@
     if (detail && detail.case?.case_id !== wantId) return;
     pendingPreservedUi = isBg ? captureUiPreservation() : null;
     state.detail = detail;
+    if (!isBg && state.mode === "conversations" && !state.convData) {
+      await refreshConversations(state.selectedConvId ?? undefined);
+      return;
+    }
     if (!isBg && (state.mode === "faqs" || !state.faqData)) {
       await refreshFaqs(state.selectedFaqKey ?? undefined);
       return;
@@ -1137,6 +1194,10 @@
       }
     }
     app.dataset.mode = state.mode;
+    document.querySelectorAll("[data-ptab]").forEach((b) => {
+      if (b.dataset?.ptab === state.mode) b.setAttribute("aria-current", "page");
+      else b.removeAttribute?.("aria-current");
+    });
     app.classList.toggle("has-case", state.mode === "board" && Boolean(currentDetail() || (state.showReconcile && state.data?.unknown_replies?.length)));
     app.classList.toggle("menu-open", state.menuOpen);
     const menuBtn = $("#dkMenuBtn");
@@ -1195,16 +1256,24 @@
         })()
       : "";
 
-    // Mode bar: Board / FAQ answers + read-only runtime indicators + manual Refresh button.
+    // Mode bar: Board / Conversations / FAQ answers + read-only runtime indicators + manual Refresh button.
+    const convBotBadge = state.convData?.counts?.failed_replies > 0
+      ? ` <span class="dk-count">${state.convData.counts.failed_replies}</span>`
+      : "";
     $("#dkSide").innerHTML =
       `<div class="dk-mode-seg" role="group" aria-label="${esc(L().menu)}">
         <button type="button" data-mode="board" aria-pressed="${state.mode === "board"}">${esc(L().modeBoard)}</button>
+        <button type="button" data-mode="conversations" aria-pressed="${state.mode === "conversations"}">${esc(L().modeConversations)}${convBotBadge}</button>
         <button type="button" data-mode="faqs" aria-pressed="${state.mode === "faqs"}">${esc(L().modeFaqs)}</button>
       </div>
       ${rtHtml}
       <button type="button" class="btn btn-sm dk-refresh-btn" id="dkRefreshBtn" data-act="refresh">${esc(L().refresh)}</button>`;
 
-    // One mode at a time: FAQs replaces the board completely.
+    // One mode at a time: Conversations or FAQs replaces the board completely.
+    if (state.mode === "conversations") {
+      renderConversationsListAndDetail();
+      return;
+    }
     if (state.mode === "faqs") {
       renderFaqListAndEditor();
       return;
@@ -1550,6 +1619,201 @@
   function renderFaqRows() {
     const box = $("#dkFaqRows");
     if (box) box.innerHTML = faqRowsHtml();
+  }
+
+  function renderConversationsListAndDetail() {
+    const app = $("#dkApp");
+    app.classList.toggle("open-case", Boolean(state.convDetail));
+    const listEl = $("#dkList");
+    const all = state.convData?.conversations || [];
+    const counts = state.convData?.counts || { total: all.length, bot_only: 0, with_cases: 0, failed_replies: 0 };
+    const q = state.convSearch.trim().toLowerCase();
+    const filtered = all.filter((c) => {
+      if (state.convFilter === "bot_only" && !c.bot_only) return false;
+      if (state.convFilter === "failed" && !c.has_failed_reply) return false;
+      if (state.convFilter === "with_cases" && c.bot_only) return false;
+      if (!q) return true;
+      return `${c.worker_display_name || ""} ${c.preview || ""} ${c.latest_faq_card_id || ""} ${c.channel || ""} ${c.conversation_id || ""}`
+        .toLowerCase()
+        .includes(q);
+    });
+
+    const filters = [
+      ["all", L().convFilterAll, counts.total],
+      ["bot_only", L().convFilterBotOnly, counts.bot_only],
+      ["failed", L().convFilterFailed, counts.failed_replies],
+      ["with_cases", L().convFilterCases, counts.with_cases],
+    ];
+    const filterBar = `<div class="dk-conv-filters" role="group" aria-label="${esc(L().convTitle)}">
+      ${filters.map(([id, lbl, n]) => `<button type="button" class="dk-chip" data-conv-filter="${id}" aria-pressed="${state.convFilter === id}">${esc(lbl)} <b>${n}</b></button>`).join("")}
+    </div>`;
+
+    const rowsHtml = filtered.length
+      ? filtered.map((c) => {
+          const chCls = c.channel === "Telegram" ? "p-ch-telegram" : "p-ch-whatsapp";
+          const modeLbl = L().autoModeLabels?.[c.automation_state] || c.automation_state;
+          const timeLbl = c.last_inbound_at ? dayTimeOf(c.last_inbound_at) : "";
+          return `
+            <button type="button" class="dk-board-card dk-conv-card" data-conv-id="${esc(c.conversation_id)}" aria-current="${c.conversation_id === state.selectedConvId}">
+              <div class="dk-card-top">
+                <span class="dk-pills">
+                  <span class="dk-pill ${chCls}">${esc(c.channel)}</span>
+                  <span class="dk-pill ${c.automation_state === "human" ? "p-human" : "p-auto"}">${esc(modeLbl)}</span>
+                  ${c.bot_only ? `<span class="dk-pill p-normal">${esc(L().convBotOnly)}</span>` : `<span class="dk-pill">${esc(fmt(L().convWithCases, { n: c.case_count }))}</span>`}
+                  ${c.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
+                </span>
+                ${timeLbl ? `<small class="dk-note">${esc(timeLbl)}</small>` : ""}
+              </div>
+              <b class="dk-card-name">${esc(c.worker_display_name || L().workerFallback)}</b>
+              ${c.latest_faq_card_id ? `<div class="dk-pills"><span class="dk-pill p-faq-id">${esc(c.latest_faq_card_id)}</span></div>` : ""}
+              ${c.preview ? `<span class="dk-prev">${esc(c.preview)}</span>` : ""}
+            </button>`;
+        }).join("")
+      : `<div class="dk-empty">${esc(L().convEmpty)}</div>`;
+
+    listEl.innerHTML = `
+      <div class="dk-lhead">
+        <div class="dk-lhead-top">
+          <h2>${esc(L().convTitle)}</h2>
+          <button type="button" class="btn btn-sm dk-mobile-refresh" id="dkMobileRefreshBtn" data-act="refresh">${esc(L().refresh)}</button>
+        </div>
+        <input type="search" id="dkConvSearch" value="${esc(state.convSearch)}" placeholder="${esc(L().convSearchPh)}" />
+        ${filterBar}
+      </div>
+      <div class="dk-board-wrap"><div class="dk-conv-list" role="list">${rowsHtml}</div></div>`;
+
+    const sIn = $("#dkConvSearch");
+    if (sIn) {
+      sIn.oninput = (e) => { state.convSearch = e.target.value; renderConversationsListAndDetail(); };
+    }
+
+    const box = $("#dkCase");
+    const d = state.convDetail;
+    if (!d) {
+      box.innerHTML = `<div class="dk-cmain"><div class="dk-empty">${esc(L().convSelectPrompt)}</div></div>`;
+      return;
+    }
+
+    const conv = d.conversation;
+    const wp = d.worker_profile || {};
+    const wName = wp.display_name || L().workerFallback;
+    const cases = d.cases || [];
+    const timeline = d.timeline || [];
+    const trace = d.decision_trace || [];
+    const staffDir = state.data?.staff_directory || [];
+    const allowedQueues = state.staff?.allowedQueues || ["intake"];
+
+    let lastDayKey = "";
+    const timelineHtml = timeline.map((m) => {
+      const parts = [];
+      const dk = dayKeyOf(m.at);
+      if (dk && dk !== lastDayKey) {
+        lastDayKey = dk;
+        parts.push(`<div class="dk-date-sep" role="separator"><span>${esc(dayLabelOf(m.at))}</span></div>`);
+      }
+      const isBot = BOT_TIMELINE_KINDS.has(m.kind);
+      const isCmd = m.kind === "start_command" || m.kind === "worker_command";
+      const sender = m.kind === "worker" || isCmd ? wName : actorDisplayName(m.actor, staffDir, wName);
+      const stLabel = m.state ? (L().replyStateLabels[m.state] || m.state) : "";
+      const kindLbl = isBot ? (L().botKindLabels?.[m.kind] || "") : m.kind === "staff_reply" ? L().staffBadge : "";
+      const srcLbl = m.decision_source ? (L().sourceLabels?.[m.decision_source] || m.decision_source) : "";
+      const errLbl = m.state === "failed" && m.error_code ? fmt(L().errorCodePrefix, { code: m.error_code }) : "";
+      const classes = ["dk-b"];
+      if (isBot) classes.push("bot");
+      classes.push(m.kind);
+      if (m.state === "suppressed") classes.push("suppressed");
+      const metaBadges = [
+        kindLbl ? `<span class="dk-pill p-kind-${esc(m.kind)}">${esc(kindLbl)}</span>` : "",
+        m.faq_card_id ? `<span class="dk-pill p-faq-id">${esc(m.faq_card_id)}</span>` : "",
+        srcLbl ? `<span class="dk-pill p-src">${esc(srcLbl)}</span>` : "",
+        errLbl ? `<span class="dk-pill p-urgent">${esc(errLbl)}</span>` : "",
+      ].filter(Boolean).join("");
+      const bodyHtml = m.attachment_present
+        ? `<div class="dk-att-msg">${esc(attachmentTextOf(m))}</div>${m.body && m.body !== "[Protected transcript unavailable]" ? `<div>${esc(m.body)}</div>` : ""}`
+        : `<div>${esc(m.body)}</div>`;
+      parts.push(`
+        <div class="${esc(classes.join(" "))}">
+          ${metaBadges ? `<div class="dk-b-meta">${metaBadges}</div>` : ""}
+          ${bodyHtml}
+          <small>
+            <span>${esc(sender)} · ${esc(timeOf(m.at))}</span>
+            ${stLabel ? `<span class="dk-pill">${esc(stLabel)}</span>` : ""}
+          </small>
+        </div>`);
+      return parts.join("");
+    }).join("");
+
+    const traceHtml = trace.length
+      ? trace.map((tr) => {
+          const srcTxt = tr.source === "model" ? L().convSourceModel : tr.source === "rules" ? L().convSourceRules : L().convSourceUnknown;
+          return `
+            <div class="dk-trace-item">
+              <div class="dk-pills">
+                <span class="dk-pill p-src">${esc(srcTxt)}</span>
+                <span class="dk-pill">${esc(tr.kind)}</span>
+                ${tr.validation_result ? `<span class="dk-pill ${tr.validation_result === "accepted" ? "p-open" : "p-urgent"}">${esc(tr.validation_result)}</span>` : ""}
+                ${tr.faq_card_id ? `<span class="dk-pill p-faq-id">${esc(tr.faq_card_id)}</span>` : ""}
+                ${tr.queue ? `<span class="dk-pill">${esc(tr.queue)}</span>` : ""}
+                ${tr.sup_id ? `<span class="dk-pill">${esc(tr.sup_id)}</span>` : ""}
+                ${tr.reply_state ? `<span class="dk-pill ${tr.reply_state === "failed" ? "p-urgent" : ""}">${esc(L().replyStateLabels[tr.reply_state] || tr.reply_state)}</span>` : ""}
+                ${tr.error_code ? `<span class="dk-pill p-urgent">${esc(fmt(L().errorCodePrefix, { code: tr.error_code }))}</span>` : ""}
+              </div>
+              <small class="dk-note">${esc(dayTimeOf(tr.at))}</small>
+            </div>`;
+        }).join("")
+      : `<p class="dk-note">${esc(L().convTraceEmpty)}</p>`;
+
+    const escalateHtml = d.can_escalate
+      ? `<div class="dk-escalate-bar">
+          <label class="dk-escalate-q">
+            <span>${esc(L().convEscalateQueue)}</span>
+            <select id="dkEscalateQueue">
+              ${allowedQueues.map((qCode) => `<option value="${esc(qCode)}">${esc(humanize(qCode))}</option>`).join("")}
+            </select>
+          </label>
+          <button type="button" class="btn btn-p" data-act="escalate-conv" data-conv-id="${esc(conv.conversation_id)}">${esc(L().convEscalateBtn)}</button>
+        </div>`
+      : "";
+
+    const linkedCasesHtml = cases.length
+      ? cases.map((c, idx) => `
+          <button type="button" class="btn btn-sm" data-open-case="${esc(c.case_id)}">
+            ${esc(L().convOpenCase)} #${idx + 1} (${esc(L().stateLabels[c.state] || c.state)} · ${esc(humanize(c.queue))})
+          </button>`).join("")
+      : `<p class="dk-note">${esc(L().convNoCases)}</p>`;
+
+    box.innerHTML = `
+      <div class="dk-cmain">
+        <div class="dk-chead">
+          <div class="dk-chead-row">
+            <div class="dk-chead-title">
+              <button type="button" class="btn btn-sm dk-backbtn" data-act="conv-back">← ${esc(L().modeConversations)}</button>
+              <h2>${esc(wName)}</h2>
+            </div>
+            <div class="dk-cacts">${escalateHtml}</div>
+          </div>
+          <div class="dk-pills">
+            <span class="dk-pill ${conv.channel === "Telegram" ? "p-ch-telegram" : "p-ch-whatsapp"}">${esc(conv.channel)}</span>
+            <span class="dk-pill ${conv.automation_state === "human" ? "p-human" : "p-auto"}">${esc(L().autoModeLabels?.[conv.automation_state] || conv.automation_state)}</span>
+            ${conv.bot_only ? `<span class="dk-pill p-normal">${esc(L().convBotOnly)}</span>` : ""}
+            ${conv.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
+          </div>
+          <p class="dk-note">${esc(L().convReadOnlyNote)}</p>
+        </div>
+        <div class="dk-thread">
+          <div class="dk-conv">${timelineHtml || `<p class="dk-note">${esc(L().empty)}</p>`}</div>
+        </div>
+      </div>
+      <aside class="dk-dpane">
+        <section class="dk-card">
+          <h3>${esc(L().convTraceTitle)}</h3>
+          <div class="dk-trace-list">${traceHtml}</div>
+        </section>
+        <section class="dk-card">
+          <h3>${esc(L().siblingCasesLabel)}</h3>
+          <div class="dk-conv-cases">${linkedCasesHtml}</div>
+        </section>
+      </aside>`;
   }
 
   function renderFaqListAndEditor() {
@@ -2432,12 +2696,13 @@
   }
 
   function setMode(mode) {
-    state.mode = mode === "faqs" ? "faqs" : "board";
+    state.mode = mode === "faqs" ? "faqs" : mode === "conversations" ? "conversations" : "board";
     state.showReconcile = false;
     state.faqError = "";
     state.menuOpen = false;
     $("#dkApp").classList.remove("open-case");
     if (state.mode === "faqs") { window.location.hash = "faqs"; void refreshFaqs(); return; }
+    if (state.mode === "conversations") { window.location.hash = "conversations"; void refreshConversations(state.selectedConvId ?? undefined); return; }
     window.location.hash = "";
     render();
   }
@@ -2496,14 +2761,24 @@
 
   $("#dkSide").onclick = (e) => {
     const refBtn = e.target.closest('[data-act="refresh"]');
-    if (refBtn) { void refreshAll(state.selectedId); return; }
+    if (refBtn) {
+      e.stopPropagation?.();
+      if (state.mode === "conversations") { void refreshConversations(state.selectedConvId ?? undefined); return; }
+      void refreshAll(state.selectedId);
+      return;
+    }
     const m = e.target.closest("[data-mode]");
-    if (m) setMode(m.dataset.mode);
+    if (m) { e.stopPropagation?.(); setMode(m.dataset.mode); }
   };
 
   $("#dkList").onclick = (e) => {
     const refBtn = e.target.closest('[data-act="refresh"]');
-    if (refBtn) { void refreshAll(state.selectedId); return; }
+    if (refBtn) {
+      e.stopPropagation?.();
+      if (state.mode === "conversations") { void refreshConversations(state.selectedConvId ?? undefined); return; }
+      void refreshAll(state.selectedId);
+      return;
+    }
     const backBoard = e.target.closest('[data-act="back-to-board"]');
     if (backBoard) {
       state.mode = "board";
@@ -2592,7 +2867,13 @@
     const openSib = e.target.closest("[data-open-case]");
     if (openSib) {
       const targetId = openSib.dataset.openCase;
-      if (targetId && targetId !== state.selectedId) openCase(targetId);
+      if (targetId) {
+        if (state.mode !== "board") {
+          state.mode = "board";
+          window.location.hash = "";
+        }
+        openCase(targetId);
+      }
       return;
     }
     const detail = currentDetail();
@@ -2691,6 +2972,13 @@
       closeCase();
       return;
     }
+    if (act.dataset.act === "conv-back") {
+      state.selectedConvId = null;
+      state.convDetail = null;
+      $("#dkApp").classList.remove("open-case");
+      renderConversationsListAndDetail();
+      return;
+    }
     if (!detail) return;
     const k = detail.case, conv = detail.conversation;
     if (act.dataset.act === "toggleResolve") { state.showResolve = !state.showResolve; renderCase(); return; }
@@ -2773,8 +3061,49 @@
     document.querySelectorAll("[data-ptab]").forEach((x) => x.removeAttribute("aria-current"));
     b.setAttribute("aria-current", "page");
     $("#dkApp").classList.remove("open-case");
-    setMode(b.dataset.ptab === "faqs" ? "faqs" : "board");
+    setMode(b.dataset.ptab === "faqs" ? "faqs" : b.dataset.ptab === "conversations" ? "conversations" : "board");
   };
+
+  // Delegated handlers for Conversations mode (tab switch, filter pills, row selection, escalate to case)
+  document.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!target || typeof target.closest !== "function") return;
+    const modeBtn = target.closest("[data-mode]");
+    if (modeBtn && modeBtn.id !== "dkApp") {
+      setMode(modeBtn.dataset.mode);
+      return;
+    }
+    const convFilter = target.closest("[data-conv-filter]");
+    if (convFilter) {
+      state.convFilter = convFilter.dataset.convFilter || "all";
+      renderConversationsListAndDetail();
+      return;
+    }
+    const actBtn = target.closest("[data-act]");
+    if (actBtn && actBtn.dataset?.act === "escalate-conv") {
+      const convId = actBtn.dataset.convId || state.selectedConvId;
+      if (!convId) return;
+      const qSel = $("#dkEscalateQueue");
+      const queue = qSel && qSel.value ? qSel.value : "intake";
+      void (async () => {
+        try {
+          const res = await api(`/api/conversations/${encodeURIComponent(convId)}/escalate`, "POST", { queue });
+          showBanner(L().convEscalateDone);
+          state.mode = "board";
+          window.location.hash = "";
+          await refreshAll(res.case_id);
+        } catch (err) {
+          showBanner(friendlyError(err), true);
+        }
+      })();
+      return;
+    }
+    const convCard = target.closest("[data-conv-id]");
+    if (convCard) {
+      const convId = convCard.dataset.convId;
+      if (convId) void refreshConversations(convId);
+    }
+  });
 
   // Command palette (Ctrl+K) + keyboard shortcuts
   let palItems = [], palI = 0;

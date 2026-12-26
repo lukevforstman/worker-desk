@@ -1795,6 +1795,1019 @@ export async function loadScopedCaseDetail(
   };
 }
 
+export interface ConversationDecisionTraceItem {
+  action_id: string;
+  event_id: string;
+  at: string;
+  kind: string;
+  source: "rules" | "model" | "unknown";
+  validation_result: string | null;
+  faq_card_id: string | null;
+  sup_id: string | null;
+  queue: string | null;
+  reply_state: string | null;
+  error_code: string | null;
+  case_id: string | null;
+}
+
+export interface ConversationSummaryItem {
+  conversation_id: string;
+  channel: CaseChannel;
+  worker_ref: string;
+  worker_display_name: string;
+  worker_language: WorkerLanguage;
+  automation_state: "auto" | "human";
+  automation_version: number;
+  last_inbound_at: string | null;
+  case_count: number;
+  open_case_count: number;
+  bot_only: boolean;
+  has_failed_reply: boolean;
+  failed_reply_count: number;
+  restricted: boolean;
+  latest_case_id: string | null;
+  latest_case_state: string | null;
+  latest_case_queue: CaseQueue | null;
+  latest_reply_kind: string | null;
+  latest_reply_state: string | null;
+  latest_faq_card_id: string | null;
+  latest_decision_source: "rules" | "model" | null;
+  preview: string | null;
+}
+
+/**
+ * Strict I7 RBAC check for conversation visibility:
+ *  - Bot-only conversations (no cases yet) require "intake" queue access.
+ *  - Conversations with cases require access to at least one case's queue;
+ *    unauthorized sibling cases & their transcripts/replies are stripped separately.
+ */
+export function canStaffAccessConversation(
+  allowedQueues: readonly string[],
+  caseQueues: readonly string[],
+): boolean {
+  if (caseQueues.length === 0) {
+    return allowedQueues.includes("intake");
+  }
+  return caseQueues.some((q) => allowedQueues.includes(q));
+}
+
+function toIsoOrNullShared(val: Date | string | null | undefined): string | null {
+  if (!val) return null;
+  const d = val instanceof Date ? val : new Date(val);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function normalizeBotReplyKindShared(raw: unknown): "faq" | "acknowledgment" | "safety" | "follow_up" {
+  if (raw === "faq" || raw === "safety" || raw === "follow_up" || raw === "acknowledgment") {
+    return raw;
+  }
+  return "acknowledgment";
+}
+
+async function buildConversationMirrorData(
+  db: Kysely<PersistenceDatabase>,
+  opts: {
+    conversationId: string;
+    environment: Environment;
+    inboxId: string;
+    now: Date;
+    mode: "staff" | "admin";
+    allowedQueues?: readonly CaseQueue[];
+  },
+) {
+  const conv = await db
+    .selectFrom("persistence_conversations")
+    .selectAll()
+    .where("conversation_id", "=", opts.conversationId)
+    .where("environment", "=", opts.environment)
+    .where("inbox_id", "=", opts.inboxId)
+    .executeTakeFirst();
+  if (!conv) throw new CaseLifecycleError("not_found");
+
+  const allCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", conv.conversation_id)
+    .where("environment", "=", opts.environment)
+    .where("inbox_id", "=", opts.inboxId)
+    .orderBy("created_at", "asc")
+    .execute();
+
+  const allowedSet = new Set<string>(opts.allowedQueues ?? []);
+  if (opts.mode === "staff") {
+    if (!canStaffAccessConversation([...allowedSet], allCases.map((c) => c.queue))) {
+      throw new CaseLifecycleError("forbidden");
+    }
+  }
+
+  const unauthorizedCaseIds = new Set<string>(
+    opts.mode === "staff" ? allCases.filter((c) => !allowedSet.has(c.queue)).map((c) => c.case_id) : [],
+  );
+  const visibleCases =
+    opts.mode === "staff" ? allCases.filter((c) => allowedSet.has(c.queue)) : allCases;
+  const openCaseCount = allCases.filter((c) => c.state !== "resolved").length;
+
+  const [allEvents, caseEventLinks, profRow] = await Promise.all([
+    db
+      .selectFrom("persistence_events")
+      .selectAll()
+      .where("conversation_id", "=", conv.conversation_id)
+      .where("environment", "=", opts.environment)
+      .where("inbox_id", "=", opts.inboxId)
+      .orderBy("event_id", "asc")
+      .execute(),
+    db
+      .selectFrom("persistence_case_events")
+      .select(["event_id", "case_id"])
+      .where("conversation_id", "=", conv.conversation_id)
+      .where("environment", "=", opts.environment)
+      .where("inbox_id", "=", opts.inboxId)
+      .execute(),
+    db
+      .selectFrom("worker_profiles")
+      .selectAll()
+      .where("environment", "=", opts.environment)
+      .where("worker_ref", "=", conv.worker_ref)
+      .executeTakeFirst(),
+  ]);
+
+  const caseIdByEventId = new Map<string, string>();
+  const unauthorizedEventIds = new Set<string>();
+  for (const link of caseEventLinks) {
+    if (unauthorizedCaseIds.has(link.case_id)) {
+      unauthorizedEventIds.add(link.event_id);
+    } else if (!caseIdByEventId.has(link.event_id)) {
+      caseIdByEventId.set(link.event_id, link.case_id);
+    }
+  }
+
+  const events = allEvents.filter((ev) => {
+    const eEnv = ev.envelope as Record<string, unknown>;
+    return eEnv.kind !== "staff_reply_trigger" && !unauthorizedEventIds.has(ev.event_id);
+  });
+
+  const textRefs = events
+    .map((ev) => (ev.envelope as Record<string, unknown>).text_ref)
+    .filter((ref): ref is string => typeof ref === "string" && ref.length > 0);
+  const trMap = new Map<string, string>();
+  if (textRefs.length > 0) {
+    const trRows = await sql<DeskTranscriptRow>`
+      SELECT text_ref, conversation_id, environment, body, created_at
+      FROM desk_transcripts
+      WHERE environment = ${opts.environment}
+        AND text_ref = ANY(${sql.val(textRefs)}::text[])
+    `.execute(db);
+    for (const row of trRows.rows) {
+      trMap.set(row.text_ref, row.body);
+    }
+  }
+
+  const [sysRepliesRaw, decisionRowsRaw, staffRepliesRaw, tgTableProbe] = await Promise.all([
+    sql<{
+      effect_id: string;
+      event_id: string;
+      action_id: string;
+      envelope: Record<string, unknown>;
+      decision_text: string | null;
+      decision_source: string | null;
+    }>`
+      SELECT pe.effect_id,
+             pe.event_id,
+             pe.action_id,
+             pe.envelope,
+             pd.envelope->>'text' AS decision_text,
+             pd.envelope->>'source' AS decision_source
+      FROM persistence_effects pe
+      JOIN persistence_events ev ON ev.event_id = pe.event_id
+      LEFT JOIN persistence_decisions pd ON pd.action_id = pe.action_id
+      WHERE ev.conversation_id = ${conv.conversation_id}
+        AND ev.environment = ${opts.environment}
+        AND ev.inbox_id = ${opts.inboxId}
+        AND pe.kind = 'reply'
+        AND COALESCE(pe.envelope->>'kind', '') <> 'human'
+      ORDER BY pe.envelope->>'created_at' ASC
+    `.execute(db),
+    sql<{
+      action_id: string;
+      event_id: string;
+      decision_envelope: Record<string, unknown>;
+      event_envelope: Record<string, unknown>;
+      reply_state: string | null;
+      reply_error_code: string | null;
+      reply_case_id: string | null;
+      reply_created_at: string | null;
+      reply_faq_card_id: string | null;
+    }>`
+      SELECT pd.action_id,
+             pd.event_id,
+             pd.envelope AS decision_envelope,
+             ev.envelope AS event_envelope,
+             pe.envelope->>'state' AS reply_state,
+             pe.envelope->>'error_code' AS reply_error_code,
+             pe.envelope->>'case_id' AS reply_case_id,
+             pe.envelope->>'created_at' AS reply_created_at,
+             pe.envelope->'faq'->>'card_id' AS reply_faq_card_id
+      FROM persistence_decisions pd
+      JOIN persistence_events ev ON ev.event_id = pd.event_id
+      LEFT JOIN persistence_effects pe ON pe.action_id = pd.action_id AND pe.kind = 'reply'
+      WHERE ev.conversation_id = ${conv.conversation_id}
+        AND ev.environment = ${opts.environment}
+        AND ev.inbox_id = ${opts.inboxId}
+        AND COALESCE(ev.envelope->>'kind', '') <> 'staff_reply_trigger'
+      ORDER BY COALESCE(ev.envelope->>'provider_timestamp', ev.envelope->>'received_at', '') ASC, pd.action_id ASC
+    `.execute(db),
+    sql<DeskStaffReplyRow>`
+      SELECT r.reply_id,
+             r.outbox_event_id,
+             r.case_id,
+             r.conversation_id,
+             r.environment,
+             r.actor,
+             r.body,
+             COALESCE(pe.envelope->>'state', r.state) AS state,
+             r.retry_of,
+             COALESCE(pe.envelope->>'provider_message_id', r.provider_message_id) AS provider_message_id,
+             r.created_at,
+             r.updated_at
+      FROM desk_staff_replies r
+      LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+      WHERE r.conversation_id = ${conv.conversation_id}
+      ORDER BY r.created_at ASC
+    `.execute(db),
+    sql<{ has_routes: boolean; has_updates: boolean }>`
+      SELECT
+        to_regclass('public.desk_telegram_routes') IS NOT NULL AS has_routes,
+        to_regclass('public.desk_telegram_updates') IS NOT NULL AS has_updates
+    `.execute(db),
+  ]);
+
+  const sysReplies = sysRepliesRaw.rows.filter((r) => {
+    const rawCaseId = typeof r.envelope.case_id === "string" ? r.envelope.case_id : null;
+    if (rawCaseId && unauthorizedCaseIds.has(rawCaseId)) return false;
+    if (unauthorizedEventIds.has(r.event_id)) return false;
+    return true;
+  });
+
+  const staffReplies = staffRepliesRaw.rows.filter((r) => !unauthorizedCaseIds.has(r.case_id));
+
+  const tgRouteRow = tgTableProbe.rows[0]?.has_routes
+    ? (
+        await sql<{
+          disclosed_at: Date | string | null;
+          disclosure_delivered_at: Date | string | null;
+          disclosure_locale: string | null;
+          disclosure_state: string | null;
+          opted_out_at: Date | string | null;
+        }>`
+          SELECT disclosed_at, disclosure_delivered_at, disclosure_locale, disclosure_state, opted_out_at
+          FROM desk_telegram_routes
+          WHERE environment = ${opts.environment}
+            AND inbox_id = ${opts.inboxId}
+            AND conversation_id = ${conv.conversation_id}
+          LIMIT 1
+        `.execute(db)
+      ).rows[0] ?? null
+    : null;
+  const tgStartRows = tgTableProbe.rows[0]?.has_updates
+    ? (
+        await sql<{ update_id: string; received_at: Date | string }>`
+          SELECT update_id::text AS update_id, received_at
+          FROM desk_telegram_updates
+          WHERE environment = ${opts.environment}
+            AND inbox_id = ${opts.inboxId}
+            AND conversation_id = ${conv.conversation_id}
+            AND effect_kind = 'start'
+          ORDER BY received_at ASC, update_id ASC
+        `.execute(db)
+      ).rows
+    : [];
+
+  const channel = deriveCaseChannel(conv.conversation_id);
+  const workerProfile: WorkerProfileRow = profRow
+    ? sanitizeWorkerProfile(
+        {
+          worker_ref: profRow.worker_ref,
+          environment: profRow.environment,
+          display_name: profRow.display_name,
+          language: profRow.language,
+          masked_phone: profRow.masked_phone,
+          site_code: profRow.site_code,
+          pickup_code: profRow.pickup_code,
+          housing_code: profRow.housing_code,
+          opt_in_status: profRow.opt_in_status,
+        },
+        { channel },
+      )
+    : defaultWorkerProfile(conv.worker_ref, opts.environment, "en");
+
+  const noticeItems: Array<{
+    id: string;
+    kind: "start_command" | "disclosure" | "worker_command" | "optout";
+    at: string;
+    actor: string;
+    body: string;
+    state?: string;
+    case_id: null;
+  }> = [];
+
+  for (const st of tgStartRows) {
+    const at = toIsoOrNullShared(st.received_at);
+    if (at) {
+      noticeItems.push({
+        id: `tg-start-${st.update_id}`,
+        kind: "start_command",
+        at,
+        actor: workerProfile.display_name,
+        body: "/start",
+        case_id: null,
+      });
+    }
+  }
+
+  const noticeLoc: "en" | "nl" = tgRouteRow?.disclosure_locale === "nl" ? "nl" : "en";
+  const disclosureAt =
+    toIsoOrNullShared(tgRouteRow?.disclosure_delivered_at) ??
+    toIsoOrNullShared(tgRouteRow?.disclosed_at) ??
+    toIsoOrNullShared(conv.first_contact_disclosed_at);
+  const disclosureText = TELEGRAM_DISCLOSURE_TEXT[noticeLoc];
+  const disclosureAlreadyEmbedded = sysReplies.some(
+    (r) => typeof r.decision_text === "string" && r.decision_text.includes(disclosureText.slice(0, 32)),
+  );
+  if (disclosureAt && !disclosureAlreadyEmbedded) {
+    const rawState = tgRouteRow?.disclosure_state;
+    const mappedState =
+      rawState === "delivered"
+        ? "accepted"
+        : rawState === "pending" || rawState === "sending" || rawState === "unknown"
+          ? rawState
+          : "accepted";
+    noticeItems.push({
+      id: "notice-disclosure",
+      kind: "disclosure",
+      at: disclosureAt,
+      actor: "system",
+      body: disclosureText,
+      state: mappedState,
+      case_id: null,
+    });
+  }
+
+  const optedOutAt = toIsoOrNullShared(tgRouteRow?.opted_out_at);
+  if (optedOutAt) {
+    noticeItems.push({
+      id: "cmd-stop",
+      kind: "worker_command",
+      at: optedOutAt,
+      actor: workerProfile.display_name,
+      body: "STOP",
+      case_id: null,
+    });
+    noticeItems.push({
+      id: "notice-optout",
+      kind: "optout",
+      at: optedOutAt,
+      actor: "system",
+      body: TELEGRAM_OPTOUT_TEXT[noticeLoc],
+      state: "accepted",
+      case_id: null,
+    });
+  }
+
+  const timeline = sortTimelineDeterministic([
+    ...noticeItems,
+    ...events.map((ev) => {
+      const eEnv = ev.envelope as Record<string, unknown>;
+      const ref = typeof eEnv.text_ref === "string" ? eEnv.text_ref : null;
+      const attachmentPresent = eEnv.attachment_present === true;
+      const messageType = typeof eEnv.message_type === "string" ? eEnv.message_type : "text";
+      const providerTs = toIsoOrNullShared(typeof eEnv.provider_timestamp === "string" ? eEnv.provider_timestamp : null);
+      const receivedTs = toIsoOrNullShared(typeof eEnv.received_at === "string" ? eEnv.received_at : null);
+      const transcriptBody = ref ? trMap.get(ref) : undefined;
+      return {
+        id: `ev-${ev.event_id}`,
+        kind: "worker" as const,
+        at: providerTs ?? receivedTs ?? new Date().toISOString(),
+        actor: workerProfile.display_name,
+        body: transcriptBody ?? (attachmentPresent ? "" : "[Protected transcript unavailable]"),
+        text_ref: ref,
+        attachment_present: attachmentPresent,
+        message_type: messageType,
+        case_id: caseIdByEventId.get(ev.event_id) ?? null,
+      };
+    }),
+    ...sysReplies.map((r) => {
+      const rawCaseId = typeof r.envelope.case_id === "string" ? r.envelope.case_id : null;
+      const safeCaseId =
+        rawCaseId && !unauthorizedCaseIds.has(rawCaseId) ? rawCaseId : (caseIdByEventId.get(r.event_id) ?? null);
+      const rawSource = r.decision_source === "rules" || r.decision_source === "model" ? r.decision_source : null;
+      const rawErr =
+        typeof r.envelope.error_code === "string" && r.envelope.error_code.trim()
+          ? r.envelope.error_code.trim()
+          : typeof r.envelope.error_code === "number"
+            ? String(r.envelope.error_code)
+            : null;
+      return {
+        id: `sys-${r.effect_id}`,
+        kind: normalizeBotReplyKindShared(r.envelope.kind),
+        at: typeof r.envelope.created_at === "string" ? r.envelope.created_at : new Date().toISOString(),
+        actor: "system",
+        body: r.decision_text ?? "",
+        state: String(r.envelope.state ?? "pending"),
+        faq_card_id:
+          r.envelope.faq && typeof r.envelope.faq === "object"
+            ? String((r.envelope.faq as Record<string, unknown>).card_id ?? "") || null
+            : null,
+        decision_source: rawSource,
+        error_code: rawErr,
+        provider_message_id:
+          typeof r.envelope.provider_message_id === "string" ? r.envelope.provider_message_id : null,
+        case_id: safeCaseId,
+      };
+    }),
+    ...staffReplies.map((r) => ({
+      id: `stf-${r.reply_id}`,
+      reply_id: r.reply_id,
+      kind: "staff_reply" as const,
+      at: new Date(r.created_at).toISOString(),
+      actor: r.actor,
+      body: r.body,
+      state: r.state,
+      retry_of: r.retry_of,
+      provider_message_id: r.provider_message_id,
+      case_id: r.case_id,
+    })),
+  ]);
+
+  const decisionTrace: ConversationDecisionTraceItem[] = [];
+  for (const row of decisionRowsRaw.rows) {
+    if (unauthorizedEventIds.has(row.event_id)) continue;
+    const dec = row.decision_envelope ?? {};
+    const decQueue = typeof dec.queue === "string" ? dec.queue : null;
+    const linkedCaseId =
+      (row.reply_case_id && !unauthorizedCaseIds.has(row.reply_case_id) ? row.reply_case_id : null) ??
+      caseIdByEventId.get(row.event_id) ??
+      null;
+    if (opts.mode === "staff" && decQueue && !allowedSet.has(decQueue)) continue;
+    const evEnv = row.event_envelope ?? {};
+    const at =
+      toIsoOrNullShared(row.reply_created_at) ??
+      toIsoOrNullShared(typeof evEnv.provider_timestamp === "string" ? evEnv.provider_timestamp : null) ??
+      toIsoOrNullShared(typeof evEnv.received_at === "string" ? evEnv.received_at : null) ??
+      new Date().toISOString();
+    const rawSource = dec.source === "rules" || dec.source === "model" ? dec.source : "unknown";
+    const validation =
+      dec.validation && typeof dec.validation === "object" && typeof (dec.validation as Record<string, unknown>).result === "string"
+        ? String((dec.validation as Record<string, unknown>).result)
+        : null;
+    const faqObj = dec.faq && typeof dec.faq === "object" ? (dec.faq as Record<string, unknown>) : null;
+    const faqCardId =
+      row.reply_faq_card_id ??
+      (typeof faqObj?.card_id === "string" ? faqObj.card_id : null) ??
+      (typeof dec.faq_card_id === "string" ? dec.faq_card_id : null);
+    decisionTrace.push({
+      action_id: row.action_id,
+      event_id: row.event_id,
+      at,
+      kind: typeof dec.kind === "string" ? dec.kind : "unknown",
+      source: rawSource,
+      validation_result: validation,
+      faq_card_id: faqCardId,
+      sup_id: typeof dec.sup_id === "string" ? dec.sup_id : null,
+      queue: decQueue,
+      reply_state: row.reply_state ?? null,
+      error_code: row.reply_error_code ?? null,
+      case_id: linkedCaseId,
+    });
+  }
+
+  const lastInboundIso = toIsoOrNullShared(conv.last_inbound_at);
+  const windowInfo = computeWindowBadge(lastInboundIso, opts.now);
+  const hasFailedReply =
+    sysReplies.some((r) => String(r.envelope.state ?? "") === "failed") ||
+    staffReplies.some((r) => r.state === "failed");
+
+  return {
+    conversation: {
+      conversation_id: conv.conversation_id,
+      channel,
+      automation_state: conv.automation_state,
+      automation_version: conv.automation_version,
+      open_case_count: openCaseCount,
+      bot_only: allCases.length === 0,
+      has_failed_reply: hasFailedReply,
+      first_contact_disclosed_at: toIsoOrNullShared(conv.first_contact_disclosed_at),
+      last_inbound_at: lastInboundIso,
+      within_24h_window: conv.conversation_id.startsWith("conv_tg_") ? true : isWithin24hReplyWindow(lastInboundIso, opts.now),
+      window_closes_at: conv.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_closes_at,
+      window_status: conv.conversation_id.startsWith("conv_tg_") ? "open" : windowInfo.window_status,
+      window_remaining_minutes: conv.conversation_id.startsWith("conv_tg_") ? null : windowInfo.window_remaining_minutes,
+    },
+    worker_profile: workerProfile,
+    cases: visibleCases.map((c) => ({
+      case_id: c.case_id,
+      state: c.state,
+      queue: c.queue,
+      sup_id: c.sup_id,
+      visibility: c.visibility,
+      severity: c.severity,
+      assignee: c.assignee,
+      created_at: toIsoOrNullShared(c.created_at) ?? new Date().toISOString(),
+    })),
+    timeline,
+    decision_trace: decisionTrace,
+  };
+}
+
+async function listConversationsInternal(
+  db: Kysely<PersistenceDatabase>,
+  opts: {
+    environment: Environment;
+    inboxId: string;
+    mode: "staff" | "admin";
+    allowedQueues?: readonly CaseQueue[];
+  },
+) {
+  const [convs, cases, profRows, replyRows, lastInboundRows] = await Promise.all([
+    db
+      .selectFrom("persistence_conversations")
+      .selectAll()
+      .where("environment", "=", opts.environment)
+      .where("inbox_id", "=", opts.inboxId)
+      .execute(),
+    db
+      .selectFrom("persistence_cases")
+      .select(["case_id", "conversation_id", "queue", "visibility", "state", "created_at"])
+      .where("environment", "=", opts.environment)
+      .where("inbox_id", "=", opts.inboxId)
+      .orderBy("created_at", "desc")
+      .execute(),
+    db
+      .selectFrom("worker_profiles")
+      .selectAll()
+      .where("environment", "=", opts.environment)
+      .execute(),
+    sql<{
+      conversation_id: string;
+      reply_kind: string | null;
+      reply_state: string | null;
+      faq_card_id: string | null;
+      decision_source: string | null;
+      case_id: string | null;
+      created_at: string | null;
+    }>`
+      SELECT ev.conversation_id,
+             pe.envelope->>'kind' AS reply_kind,
+             pe.envelope->>'state' AS reply_state,
+             pe.envelope->'faq'->>'card_id' AS faq_card_id,
+             pd.envelope->>'source' AS decision_source,
+             pe.envelope->>'case_id' AS case_id,
+             pe.envelope->>'created_at' AS created_at
+      FROM persistence_effects pe
+      JOIN persistence_events ev ON ev.event_id = pe.event_id
+      LEFT JOIN persistence_decisions pd ON pd.action_id = pe.action_id
+      WHERE ev.environment = ${opts.environment}
+        AND ev.inbox_id = ${opts.inboxId}
+        AND pe.kind = 'reply'
+      ORDER BY pe.envelope->>'created_at' DESC
+    `.execute(db),
+    sql<{
+      conversation_id: string;
+      event_id: string;
+      text_ref: string | null;
+      attachment_present: boolean;
+      at_iso: string | null;
+      linked_case_id: string | null;
+      body: string | null;
+    }>`
+      SELECT ev.conversation_id,
+             ev.event_id,
+             ev.envelope->>'text_ref' AS text_ref,
+             COALESCE((ev.envelope->>'attachment_present')::boolean, false) AS attachment_present,
+             COALESCE(ev.envelope->>'provider_timestamp', ev.envelope->>'received_at') AS at_iso,
+             pce.case_id AS linked_case_id,
+             tr.body AS body
+      FROM persistence_events ev
+      LEFT JOIN persistence_case_events pce ON pce.event_id = ev.event_id
+      LEFT JOIN desk_transcripts tr ON tr.text_ref = ev.envelope->>'text_ref' AND tr.environment = ev.environment
+      WHERE ev.environment = ${opts.environment}
+        AND ev.inbox_id = ${opts.inboxId}
+        AND COALESCE(ev.envelope->>'kind', '') <> 'staff_reply_trigger'
+      ORDER BY COALESCE(ev.envelope->>'provider_timestamp', ev.envelope->>'received_at', '') DESC
+    `.execute(db),
+  ]);
+
+  const casesByConv = new Map<string, typeof cases>();
+  for (const c of cases) {
+    const arr = casesByConv.get(c.conversation_id) ?? [];
+    arr.push(c);
+    casesByConv.set(c.conversation_id, arr);
+  }
+
+  const profByWorker = new Map<string, (typeof profRows)[number]>();
+  for (const p of profRows) profByWorker.set(p.worker_ref, p);
+
+  const repliesByConv = new Map<string, typeof replyRows.rows>();
+  for (const r of replyRows.rows) {
+    const arr = repliesByConv.get(r.conversation_id) ?? [];
+    arr.push(r);
+    repliesByConv.set(r.conversation_id, arr);
+  }
+
+  const inboundByConv = new Map<string, typeof lastInboundRows.rows>();
+  for (const ev of lastInboundRows.rows) {
+    const arr = inboundByConv.get(ev.conversation_id) ?? [];
+    arr.push(ev);
+    inboundByConv.set(ev.conversation_id, arr);
+  }
+
+  const allowedSet = new Set<string>(opts.allowedQueues ?? []);
+  const items: ConversationSummaryItem[] = [];
+
+  for (const conv of convs) {
+    const convCases = casesByConv.get(conv.conversation_id) ?? [];
+    if (opts.mode === "staff") {
+      if (!canStaffAccessConversation([...allowedSet], convCases.map((c) => c.queue))) {
+        continue;
+      }
+    }
+    const unauthorizedCaseIds = new Set<string>(
+      opts.mode === "staff" ? convCases.filter((c) => !allowedSet.has(c.queue)).map((c) => c.case_id) : [],
+    );
+    const visibleCases =
+      opts.mode === "staff" ? convCases.filter((c) => allowedSet.has(c.queue)) : convCases;
+    const isRestricted = convCases.some((c) => c.visibility === "restricted");
+    const convReplies = (repliesByConv.get(conv.conversation_id) ?? []).filter(
+      (r) => !r.case_id || !unauthorizedCaseIds.has(r.case_id),
+    );
+    const failedReplies = convReplies.filter((r) => r.reply_state === "failed");
+    const latestReply = convReplies[0] ?? null;
+
+    const convInbounds = (inboundByConv.get(conv.conversation_id) ?? []).filter(
+      (ev) => !ev.linked_case_id || !unauthorizedCaseIds.has(ev.linked_case_id),
+    );
+    const latestInbound = convInbounds[0] ?? null;
+    // I7 shared list protection: never leak restricted payroll/welfare transcript preview in admin list
+    let preview: string | null = null;
+    if (!(opts.mode === "admin" && isRestricted)) {
+      if (latestInbound?.body) {
+        preview = latestInbound.body.slice(0, 140);
+      } else if (latestInbound?.attachment_present) {
+        preview = "[Attachment]";
+      }
+    }
+
+    const channel = deriveCaseChannel(conv.conversation_id);
+    const rawProf = profByWorker.get(conv.worker_ref);
+    const prof = rawProf
+      ? sanitizeWorkerProfile(
+          {
+            worker_ref: rawProf.worker_ref,
+            environment: rawProf.environment,
+            display_name: rawProf.display_name,
+            language: rawProf.language,
+            masked_phone: rawProf.masked_phone,
+            site_code: rawProf.site_code,
+            pickup_code: rawProf.pickup_code,
+            housing_code: rawProf.housing_code,
+            opt_in_status: rawProf.opt_in_status,
+          },
+          { channel },
+        )
+      : defaultWorkerProfile(conv.worker_ref, opts.environment, "en");
+
+    const latestCase = visibleCases[0] ?? null;
+    items.push({
+      conversation_id: conv.conversation_id,
+      channel,
+      worker_ref: conv.worker_ref,
+      worker_display_name: prof.display_name,
+      worker_language: prof.language,
+      automation_state: conv.automation_state,
+      automation_version: conv.automation_version,
+      last_inbound_at: toIsoOrNullShared(conv.last_inbound_at) ?? toIsoOrNullShared(latestInbound?.at_iso),
+      case_count: visibleCases.length,
+      open_case_count: visibleCases.filter((c) => c.state !== "resolved").length,
+      bot_only: convCases.length === 0,
+      has_failed_reply: failedReplies.length > 0,
+      failed_reply_count: failedReplies.length,
+      restricted: isRestricted,
+      latest_case_id: latestCase?.case_id ?? null,
+      latest_case_state: latestCase?.state ?? null,
+      latest_case_queue: latestCase?.queue ?? null,
+      latest_reply_kind: latestReply?.reply_kind ?? null,
+      latest_reply_state: latestReply?.reply_state ?? null,
+      latest_faq_card_id: latestReply?.faq_card_id ?? null,
+      latest_decision_source:
+        latestReply?.decision_source === "rules" || latestReply?.decision_source === "model"
+          ? latestReply.decision_source
+          : null,
+      preview,
+    });
+  }
+
+  items.sort((a, b) => {
+    const ta = a.last_inbound_at ? Date.parse(a.last_inbound_at) : 0;
+    const tb = b.last_inbound_at ? Date.parse(b.last_inbound_at) : 0;
+    if (tb !== ta) return tb - ta;
+    return a.conversation_id.localeCompare(b.conversation_id);
+  });
+
+  const counts = {
+    total: items.length,
+    bot_only: items.filter((i) => i.bot_only).length,
+    with_cases: items.filter((i) => !i.bot_only).length,
+    failed_replies: items.filter((i) => i.has_failed_reply).length,
+    auto: items.filter((i) => i.automation_state === "auto").length,
+    human: items.filter((i) => i.automation_state === "human").length,
+  };
+
+  return { counts, conversations: items };
+}
+
+export async function loadScopedConversations(
+  db: Kysely<PersistenceDatabase>,
+  staff: StaffAccount,
+  environment: Environment,
+  inboxId: string,
+) {
+  return listConversationsInternal(db, {
+    environment,
+    inboxId,
+    mode: "staff",
+    allowedQueues: staff.allowedQueues,
+  });
+}
+
+export async function loadScopedConversationDetail(
+  db: Kysely<PersistenceDatabase>,
+  conversationId: string,
+  staff: StaffAccount,
+  environment: Environment,
+  inboxId: string,
+  now: Date,
+) {
+  const data = await buildConversationMirrorData(db, {
+    conversationId,
+    environment,
+    inboxId,
+    now,
+    mode: "staff",
+    allowedQueues: staff.allowedQueues,
+  });
+  return {
+    ...data,
+    can_escalate: data.conversation.open_case_count === 0 && staff.allowedQueues.includes("intake"),
+  };
+}
+
+export async function loadAdminReadOnlyConversations(
+  db: Kysely<PersistenceDatabase>,
+  environment: Environment,
+  inboxId: string,
+) {
+  const result = await listConversationsInternal(db, {
+    environment,
+    inboxId,
+    mode: "admin",
+  });
+  return { read_only: true as const, ...result };
+}
+
+export async function loadAdminReadOnlyConversationDetail(
+  db: Kysely<PersistenceDatabase>,
+  conversationId: string,
+  environment: Environment,
+  inboxId: string,
+  now: Date,
+) {
+  const data = await buildConversationMirrorData(db, {
+    conversationId,
+    environment,
+    inboxId,
+    now,
+    mode: "admin",
+  });
+  return { read_only: true as const, ...data };
+}
+
+const ESCALATE_SUP_BY_QUEUE: Readonly<Record<CaseQueue, string>> = {
+  intake: "SUP-10",
+  operations: "SUP-04",
+  payroll: "SUP-02",
+  safety: "SUP-12",
+  restricted_welfare: "SUP-08",
+};
+
+/**
+ * Staff escalation path for a bot-only (or all-resolved) conversation:
+ *   - Enforces I7 RBAC (staff must be authorized for the conversation AND target queue).
+ *   - Refuses duplicate open case creation (409 open_case_exists).
+ *   - Atomically creates + claims the new case, moves automation_state auto -> human,
+ *     and suppresses any pending faq/follow_up outbox replies (I4 Takeover wins).
+ */
+export async function escalateConversationToCase(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    conversation_id: string;
+    queue?: CaseQueue;
+    reason?: string;
+    scope: CaseActorScope;
+    at: string;
+  },
+): Promise<{
+  ok: true;
+  case_id: string;
+  queue: CaseQueue;
+  state: "claimed";
+  automation_state: "human";
+  suppressed_replies: number;
+}> {
+  const targetQueue: CaseQueue = input.queue ?? "intake";
+  if (!input.scope.allowedQueues.includes(targetQueue)) {
+    throw new CaseLifecycleError("forbidden");
+  }
+  const cleanReason =
+    typeof input.reason === "string" && input.reason.trim()
+      ? input.reason.trim().slice(0, 240)
+      : "Escalated from conversation mirror";
+
+  return db.transaction().execute(async (trx) => {
+    const conv = await trx
+      .selectFrom("persistence_conversations")
+      .selectAll()
+      .where("conversation_id", "=", input.conversation_id)
+      .where("environment", "=", input.scope.environment)
+      .where("inbox_id", "=", input.scope.inbox_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!conv) throw new CaseLifecycleError("not_found");
+
+    const existingCases = await trx
+      .selectFrom("persistence_cases")
+      .select(["case_id", "queue", "state"])
+      .where("conversation_id", "=", conv.conversation_id)
+      .where("environment", "=", input.scope.environment)
+      .where("inbox_id", "=", input.scope.inbox_id)
+      .execute();
+
+    if (!canStaffAccessConversation(input.scope.allowedQueues, existingCases.map((c) => c.queue))) {
+      throw new CaseLifecycleError("forbidden");
+    }
+
+    const existingOpen = existingCases.find((c) => c.state !== "resolved");
+    if (existingOpen) {
+      const err = new Error("An open case already exists for this conversation") as Error & {
+        code?: string;
+        existing_case_id?: string;
+      };
+      err.code = "open_case_exists";
+      err.existing_case_id = existingOpen.case_id;
+      throw err;
+    }
+
+    const caseId = randomUUID();
+    const supId = ESCALATE_SUP_BY_QUEUE[targetQueue] ?? "SUP-10";
+    const visibility = targetQueue === "payroll" || targetQueue === "restricted_welfare" ? "restricted" : "queue";
+    const severity = targetQueue === "safety" ? "urgent" : "routine";
+    const history = [
+      { from: null, to: "open", actor: input.scope.actor, at: input.at, reason: cleanReason },
+      { from: "open", to: "claimed", actor: input.scope.actor, at: input.at, reason: cleanReason },
+    ];
+
+    const caseEnvelope: Record<string, unknown> = {
+      case_id: caseId,
+      conversation_id: conv.conversation_id,
+      environment: input.scope.environment,
+      inbox_id: input.scope.inbox_id,
+      worker_ref: conv.worker_ref,
+      sup_id: supId,
+      queue: targetQueue,
+      visibility,
+      severity,
+      state: "claimed",
+      assignee: input.scope.actor,
+      version: 1,
+      next_update_due: null,
+      reopen_count: 0,
+      outcome: null,
+      history,
+      created_at: input.at,
+      updated_at: input.at,
+    };
+
+    await trx
+      .insertInto("persistence_cases")
+      .values({
+        case_id: caseId,
+        conversation_id: conv.conversation_id,
+        environment: input.scope.environment,
+        inbox_id: input.scope.inbox_id,
+        worker_ref: conv.worker_ref,
+        sup_id: supId,
+        queue: targetQueue,
+        visibility,
+        severity,
+        state: "claimed",
+        assignee: input.scope.actor,
+        version: 1,
+        next_update_due: null,
+        reopen_count: 0,
+        envelope: JSON.stringify(caseEnvelope),
+        created_at: input.at,
+        updated_at: input.at,
+      })
+      .execute();
+
+    // I4 Takeover wins: switch auto -> human and suppress pending faq / follow_up replies
+    let nextAutoVer = conv.automation_version;
+    if (conv.automation_state !== "human") {
+      nextAutoVer = conv.automation_version + 1;
+      await trx
+        .updateTable("persistence_conversations")
+        .set({ automation_state: "human", automation_version: nextAutoVer })
+        .where("conversation_id", "=", conv.conversation_id)
+        .execute();
+    }
+
+    const suppressed = await sql<{ effect_id: string }>`
+      UPDATE persistence_effects pe
+      SET envelope = jsonb_set(
+        jsonb_set(pe.envelope, '{state}', '"suppressed"'::jsonb),
+        '{history}',
+        COALESCE(pe.envelope->'history', '[]'::jsonb) || jsonb_build_array(
+          jsonb_build_object('state', 'suppressed', 'source', 'takeover', 'at', ${input.at}::text)
+        )
+      )
+      FROM persistence_events ev
+      WHERE pe.event_id = ev.event_id
+        AND ev.conversation_id = ${conv.conversation_id}
+        AND ev.environment = ${input.scope.environment}
+        AND ev.inbox_id = ${input.scope.inbox_id}
+        AND pe.kind = 'reply'
+        AND pe.envelope->>'state' = 'pending'
+        AND pe.envelope->>'kind' IN ('faq', 'follow_up')
+      RETURNING pe.effect_id
+    `.execute(trx);
+
+    await trx
+      .insertInto("case_triage_meta")
+      .values({
+        case_id: caseId,
+        category: inferDefaultCategory(supId, targetQueue),
+        priority: inferDefaultPriority(severity),
+        due_at: null,
+        next_action_text: "",
+        next_action_type: "review",
+        waiting_on: "none",
+        waiting_since: null,
+        summary: "",
+        language: "en",
+        tags: [],
+        intake_form: JSON.stringify({}),
+        updated_at: input.at,
+      })
+      .onConflict((oc) => oc.column("case_id").doNothing())
+      .execute();
+
+    await trx
+      .insertInto("case_events")
+      .values({
+        event_id: randomUUID(),
+        case_id: caseId,
+        environment: input.scope.environment,
+        actor: input.scope.actor,
+        event_type: "escalated_from_conversation",
+        changes: JSON.stringify({ queue: targetQueue, sup_id: supId, suppressed_replies: suppressed.rows.length }),
+        reason: cleanReason,
+        created_at: input.at,
+      })
+      .execute();
+
+    await trx
+      .insertInto("persistence_audit_log")
+      .values({
+        audit_id: randomUUID(),
+        environment: input.scope.environment,
+        entity_kind: "case",
+        entity_id: caseId,
+        action: "escalate_from_conversation",
+        actor: input.scope.actor,
+        revision: 1,
+        at: input.at,
+      })
+      .execute();
+
+    return {
+      ok: true as const,
+      case_id: caseId,
+      queue: targetQueue,
+      state: "claimed" as const,
+      automation_state: "human" as const,
+      suppressed_replies: suppressed.rows.length,
+    };
+  });
+}
+
 export {
   CONTROLLED_TAGS,
   TriageValidationError,
