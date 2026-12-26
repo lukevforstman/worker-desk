@@ -112,6 +112,8 @@ export class TriageValidationError extends Error {
 export interface CaseTriageMeta {
   case_id: string;
   category: TriageCategory | null;
+  category_saved?: boolean;
+  saved_category?: TriageCategory | null;
   priority: TriagePriority;
   due_at: string | null;
   next_action_text: string;

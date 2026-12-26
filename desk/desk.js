@@ -171,6 +171,8 @@
         template_reply_queued: "Template queued",
       },
       resolveNeedFields: "Fill in the required fields under Details before closing:",
+      chooseCategory: "Choose topic…",
+      handbackNeedClose: "Close all open cases in this conversation first",
       noDiagnosisNotice: "Sick calls: work details only. Never write down a diagnosis or medical information.",
       noFollowUps: "Nothing to do yet.",
       addBtn: "Add", taskPh: "What needs doing…", snooze: "+1 day", done: "Done",
@@ -184,6 +186,8 @@
       errConflict: "This case was just updated by someone else. Refresh the board and try again.",
       errWindowClosed: "Reply window closed. Send an approved template or add an internal note.",
       errResolveGate: "Fill in the required fields under Details, then try closing again.",
+      errUnresolvedCases: "Close all open cases in this conversation before handing back to the bot.",
+      errNotInHumanMode: "This conversation is already handled by the bot.",
       errForbidden: "You do not have permission for this action. Ask a supervisor if you need access.",
       errNotFound: "This case could not be found. Pick another card from the board.",
       errGeneric: "Something went wrong. Please try again.",
@@ -369,6 +373,8 @@
         template_reply_queued: "Sjabloon klaargezet",
       },
       resolveNeedFields: "Vul eerst de verplichte velden bij Gegevens in voordat je afsluit:",
+      chooseCategory: "Kies onderwerp…",
+      handbackNeedClose: "Sluit eerst alle open meldingen in dit gesprek",
       noDiagnosisNotice: "Ziekmelding: alleen werkgegevens. Schrijf nooit een diagnose of medische informatie op.",
       noFollowUps: "Nog niets te doen.",
       addBtn: "Toevoegen", taskPh: "Wat moet er gebeuren…", snooze: "+1 dag", done: "Klaar",
@@ -382,6 +388,8 @@
       errConflict: "Deze melding is net door iemand anders bijgewerkt. Vernieuw het bord en probeer opnieuw.",
       errWindowClosed: "Antwoordtijd voorbij. Stuur een goedgekeurd sjabloon of plaats een interne notitie.",
       errResolveGate: "Vul eerst de verplichte velden bij Gegevens in en sluit daarna af.",
+      errUnresolvedCases: "Sluit eerst alle open meldingen in dit gesprek voordat je teruggeeft aan de bot.",
+      errNotInHumanMode: "Dit gesprek wordt al door de bot beantwoord.",
       errForbidden: "Je hebt geen rechten voor deze actie. Vraag een leidinggevende om toegang.",
       errNotFound: "Deze melding is niet gevonden. Kies een andere kaart op het bord.",
       errGeneric: "Er ging iets mis. Probeer het opnieuw.",
@@ -638,6 +646,8 @@
     if (code === "conflict" || code === "version_conflict" || code === "already_claimed") return L().errConflict;
     if (code === "window_expired") return L().errWindowClosed;
     if (code === "resolve_gate_failed") return L().errResolveGate;
+    if (code === "unresolved_cases_exist") return L().errUnresolvedCases;
+    if (code === "not_in_human_mode") return L().errNotInHumanMode;
     if (code === "forbidden") return L().errForbidden;
     if (code === "not_found") return L().errNotFound;
     return L()[fallbackKey] || L().errGeneric;
@@ -1105,6 +1115,11 @@
     const f = triage.intake_form || {};
     const t = L().intake;
     const miss = [];
+    const unsavedCategory = triage.category_saved === false || !triage.category;
+    if (unsavedCategory) {
+      miss.push(L().fields.category);
+      return miss;
+    }
     if (triage.category === "pay") {
       if (!String(f.period ?? "").trim()) miss.push(t.period);
       if (f.hours_disputed === undefined || f.hours_disputed === null || String(f.hours_disputed).trim() === "") miss.push(t.hours_disputed);
@@ -1720,7 +1735,8 @@
           <div class="dk-form-grid">
             <label>${esc(fl.category)}
               <select data-triage="category">
-                ${CATEGORY_CODES.map((cat) => `<option value="${cat}" ${triage.category === cat ? "selected" : ""}>${esc(labelOf(L().categories, cat))}</option>`).join("")}
+                ${triage.category_saved === false ? `<option value="" selected disabled>${esc(L().chooseCategory)}</option>` : ""}
+                ${CATEGORY_CODES.map((cat) => `<option value="${cat}" ${triage.category_saved !== false && triage.category === cat ? "selected" : ""}>${esc(labelOf(L().categories, cat))}</option>`).join("")}
               </select>
             </label>
             <label>${esc(fl.priority)}
@@ -1853,7 +1869,12 @@
       actions.push(`<button type="button" class="btn btn-p" data-act="toggleResolve">${esc(L().resolve)}</button>`);
     }
     if (k.state === "resolved") actions.push(`<button type="button" class="btn" data-act="reopen">${esc(L().reopen)}</button>`);
-    if (conv.automation_state === "human") actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
+    if (conv.automation_state === "human") {
+      const hasOpenCases = typeof conv.open_case_count === "number" ? conv.open_case_count > 0 : k.state !== "resolved";
+      actions.push(
+        `<button type="button" class="btn btn-warn" data-act="handback"${hasOpenCases ? ` disabled aria-disabled="true" title="${esc(L().handbackNeedClose)}"` : ""}>${esc(L().handback)}</button>`,
+      );
+    }
 
     const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
     const channel = channelOf(k);
@@ -2169,6 +2190,7 @@
     if (tr) {
       const key = tr.dataset.triage;
       const val = tr.type === "datetime-local" ? (tr.value ? new Date(tr.value).toISOString() : null) : tr.value;
+      if (key === "category" && !val) return;
       if (typeof val === "string" && !piiAllowed(val)) { renderCase(); return; }
       void saveTriagePatch({ [key]: val });
       return;
@@ -2286,7 +2308,10 @@
       const reason = prompt(L().promptReopen);
       if (reason) void runAction(() => api(`/api/cases/${k.case_id}/reopen`, "POST", { expected_version: k.version, reason }));
     }
-    if (act.dataset.act === "handback") return void runAction(() => api(`/api/conversations/${encodeURIComponent(conv.conversation_id)}/handback`, "POST", { expected_automation_version: conv.automation_version }));
+    if (act.dataset.act === "handback") {
+      if (act.disabled) return;
+      return void runAction(() => api(`/api/conversations/${encodeURIComponent(conv.conversation_id)}/handback`, "POST", { expected_automation_version: conv.automation_version }));
+    }
   };
 
   $("#dkCase").onsubmit = async (e) => {
