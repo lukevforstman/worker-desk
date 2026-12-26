@@ -29,7 +29,7 @@ import {
   type OutcomeCode,
 } from "../core/cases/lifecycle.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
-import { containsSensitiveIdentifier } from "../core/routing/route.ts";
+import { containsSensitiveIdentifier } from "../core/policy/policy-engine.ts";
 import { isSafeCoreMetaWamid, type MetaTemplateSender } from "../adapter/meta/meta-outbound.ts";
 import { sanitizeWorkerProfile } from "./worker-masking.ts";
 
