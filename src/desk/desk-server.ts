@@ -47,6 +47,7 @@ import {
   loadAdminReadOnlyConversationDetail,
   loadAdminReadOnlyConversations,
   loadDeskAdminCredentials,
+  loadDeskStaffPasswords,
   loadScopedCaseDetail,
   loadScopedConversationDetail,
   loadScopedConversations,
@@ -61,6 +62,7 @@ import {
   updateCaseTriageMeta,
   validateResolveGate,
   verifyDeskAdminLogin,
+  verifyDeskStaffLogin,
   type StaffAccount,
 } from "./desk-store.ts";
 
@@ -140,12 +142,66 @@ function sendHtml(res: ServerResponse, status: number, html: string): void {
 const ADMIN_DENIED_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Access denied</title></head><body><main><h1>Access denied</h1><p>Admin access only. This page is not available to staff accounts.</p><p><a href="/">Back to Worker Desk</a></p></main></body></html>`;
 const ADMIN_DISABLED_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Admin disabled</title></head><body><main><h1>Admin access disabled</h1><p>Admin credentials are not configured on this server.</p></main></body></html>`;
 
+export interface LoginRateLimiter {
+  check(clientKey: string, nowMs: number): { allowed: true } | { allowed: false; retryAfterSeconds: number };
+  recordFailure(clientKey: string, nowMs: number): void;
+  recordSuccess(clientKey: string): void;
+}
+
+export function createLoginRateLimiter(options: {
+  maxFailures?: number;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
+} = {}): LoginRateLimiter {
+  const maxFailures = Math.max(1, options.maxFailures ?? 5);
+  const baseBackoffMs = Math.max(1_000, options.baseBackoffMs ?? 30_000);
+  const maxBackoffMs = Math.max(baseBackoffMs, options.maxBackoffMs ?? 300_000);
+  const stateByIp = new Map<string, { fails: number; blockedUntilMs: number }>();
+
+  return {
+    check(clientKey: string, nowMs: number) {
+      const entry = stateByIp.get(clientKey);
+      if (entry && entry.blockedUntilMs > nowMs) {
+        return {
+          allowed: false as const,
+          retryAfterSeconds: Math.max(1, Math.ceil((entry.blockedUntilMs - nowMs) / 1000)),
+        };
+      }
+      return { allowed: true as const };
+    },
+    recordFailure(clientKey: string, nowMs: number) {
+      const entry = stateByIp.get(clientKey) ?? { fails: 0, blockedUntilMs: 0 };
+      entry.fails += 1;
+      if (entry.fails >= maxFailures) {
+        const exponent = Math.min(entry.fails - maxFailures, 8);
+        const backoffMs = Math.min(maxBackoffMs, baseBackoffMs * 2 ** exponent);
+        entry.blockedUntilMs = nowMs + backoffMs;
+      }
+      stateByIp.set(clientKey, entry);
+    },
+    recordSuccess(clientKey: string) {
+      stateByIp.delete(clientKey);
+    },
+  };
+}
+
+function resolveClientIp(req: IncomingMessage): string {
+  const xff = req.headers["x-forwarded-for"];
+  if (typeof xff === "string" && xff.trim()) {
+    const first = xff.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket?.remoteAddress || "unknown";
+}
+
 export function createDeskServer(config: DeskServerConfig): Server {
   const { db, environment, inboxId, staticDir } = config;
   const env = config.env ?? process.env;
   const appRoot = config.appRoot ?? process.cwd();
   const adminAssetsDir = staticDir ? join(staticDir, "admin") : join(appRoot, "desk", "admin");
   const adminCreds = loadDeskAdminCredentials(env);
+  const staffPasswords = loadDeskStaffPasswords(env);
+  const loginRateLimiter = createLoginRateLimiter();
   const now = config.now ?? (() => new Date());
   const startedAt = now();
   const sessions = new Map<string, StaffAccount>();
@@ -188,30 +244,44 @@ export function createDeskServer(config: DeskServerConfig): Server {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const path = url.pathname;
 
-      // D7 Simple Login (Stage 1 staff: username === password) + env-only dedicated admin account
+      // Env-backed fail-closed staff login in staging (local-only dev fallback when env secret unset)
+      // + env-only dedicated admin account, protected by per-IP exponential backoff rate limit.
       if (req.method === "POST" && path === "/api/auth/login") {
+        const clientIp = resolveClientIp(req);
+        const nowMs = now().getTime();
+        const limit = loginRateLimiter.check(clientIp, nowMs);
+        if (!limit.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: "rate_limited", retry_after_seconds: limit.retryAfterSeconds },
+            { "retry-after": String(limit.retryAfterSeconds) },
+          );
+          return;
+        }
         const body = await readJson(req);
         const rawUsername = typeof body.username === "string" ? body.username : "";
         const rawPassword = typeof body.password === "string" ? body.password : "";
-        const username = rawUsername.trim().toLowerCase();
-        const passwordLower = rawPassword.trim().toLowerCase();
-        const staffEntry = STAFF_DIRECTORY[username];
-        let account: StaffAccount | null = null;
-        if (staffEntry && passwordLower && passwordLower === username) {
-          account = staffEntry;
-        } else {
+        let account: StaffAccount | null = verifyDeskStaffLogin(rawUsername, rawPassword, environment, staffPasswords);
+        if (!account) {
           account = verifyDeskAdminLogin(rawUsername, rawPassword, adminCreds);
         }
         if (!account) {
+          loginRateLimiter.recordFailure(clientIp, nowMs);
           sendJson(res, 401, { error: "invalid_credentials" });
           return;
         }
+        loginRateLimiter.recordSuccess(clientIp);
         const token = randomBytes(24).toString("hex");
         sessions.set(token, account);
+        const authMode =
+          account.role === "staff" && environment === "local" && !staffPasswords.has(account.username)
+            ? "local_dev_fallback_not_for_staging"
+            : "env_secret_password_not_mfa";
         sendJson(
           res,
           200,
-          { ok: true, auth_mode: "stage1_simple_login_not_mfa", staff: account },
+          { ok: true, auth_mode: authMode, staff: account },
           { "set-cookie": `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax` },
         );
         return;

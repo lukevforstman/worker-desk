@@ -22,7 +22,7 @@ What a worker experiences in live Telegram (`@Techtalent4u_bot`) does not faithf
 
 ## Live Staging Read-Only Evidence (Redacted, `2cb3eed965f8f96e0cfcf54e023321ed987c2d5d`)
 
-All live probes on `srv2175850` (`https://desk.2-24-145-11.sslip.io/`) were strictly read-only, with zero mutations and zero raw worker text/PII/tokens collected.
+All live probes on `srv2175850` (`https://staging.example.invalid/`) were strictly read-only, with zero mutations and zero raw worker text/PII/tokens collected.
 
 ### A. Staging DB Conversation vs Desk Case Visibility (`VERIFIED`)
 

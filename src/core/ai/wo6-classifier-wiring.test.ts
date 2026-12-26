@@ -152,7 +152,7 @@ test("WO-6 (6) classifier telemetry records mode, model, latency, and bounded er
 
 test("WO-6 (7) loopback-only Ollama URL validation: refuses remote hosts, credentials, and hosted providers", () => {
   for (const badUrl of [
-    "http://2.24.145.11:11434",
+    "http://203.0.113.10:11434",
     "http://192.168.1.50:11434",
     "https://api.openai.com/v1",
     "http://user:secret@127.0.0.1:11434",

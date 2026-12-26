@@ -1,17 +1,26 @@
 # STATE
 
-_Updated 2026-12-26 (Spec Kit 001 Worker Intake Conversation, Luke approved ID-1..ID-8)._
+_Updated 2026-12-26 (Post-PR #67 + Reality Audit Blockers sync)._
 
 **Truth model:** GitHub is the source of truth for the build. Notion is client presentation only (never build from Notion). Written state in Git survives LLM swaps; mark unverified facts `UNVERIFIED`.
 
 ## Verified revisions
 
-- **Stable `main` base:** `d59e13cce7bd69579a802218ada49efbe4e295f4` (`d59e13c`, PR #58 WO-7 dispatch timer 30s merged on top of WO-1a..WO-6 and ENG-00).
-- **Live staging server (`srv2175850`):** Deployed to `d59e13c` (2026-12-26, Luke approved; `CLASSIFIER_MODE=off`, `TELEGRAM_ENABLED=true`, migrations `0001`–`0009` applied, `b044f18` rollback backups verified). **Do not deploy** `feature/001-worker-intake-conversation` without explicit Luke approval.
-- **Active Draft PR (`feature/001-worker-intake-conversation`):** Spec Kit `001-worker-intake-conversation` (`T-0`..`T-4`), implementing approved decisions `ID-1`..`ID-8` behind `INTAKE_CONVERSATION_ENABLED=false` (default OFF) with `CLASSIFIER_MODE=off`. Includes locked specs under `specs/001-worker-intake-conversation/`, `contracts/states.md` `ID-6` clarification (zero `contracts/*.schema.json` edits), code-owned GDPR-checked synthetic intake cards (`INTAKE-PAY-V1`, `INTAKE-HOUSING-V1`, `INTAKE-TRANSPORT-V1`, `INTAKE-GENERAL-V1`), reversible migration `0010_case_intake_sessions`, atomic `I4` takeover suppression for `faq` + `follow_up`, silent 15m timeout sweep via the 30s dispatch timer, Staff Desk `"Intake summary"` / `"Intake-overzicht"` card (EN/NL, `I7` RBAC), and read-only Admin Health intake counts (EN/NL, zero PII). Pending independent ENG-04 review and Luke merge decision.
-- **Applied migrations on live VPS:** `0001` through `0009` (immutable; `0010` additive & reversible in this Draft PR, not deployed).
+- **Latest merged `main`:** `e8d31ba2665e1eaf4f79a2747e3fbe822103fe2a` (`e8d31ba`, PR #67 Spec 002 Slice 1 convergence `T033`–`T036` merged on top of PR #66 `7f485ae`).
+- **Live staging server (`srv2175850`):** Still deployed to **`7f485ae3552e8b79e4d146fc0d4e67f75baec50c`** (pre-PR #67 and pre-blocker PR; `4fef47a` rollback backup bundle `20261226T184103Z` ready). Do not deploy until Luke approves the reality-audit blocker PR (`fix/reality-audit-blockers-a01-a02-a06-a17`) and sets staging staff password env vars.
+- **Active staging runtime flags (`VERIFIED`):**
+  - `CLASSIFIER_MODE=off` (no Ollama on VPS; `0` live classifier calls)
+  - `INTAKE_CONVERSATION_ENABLED=false` (PR #59 merged, migration `0010` applied, `0` live intake sessions)
+  - `TELEGRAM_ENABLED=true` (live test channel; webhook `ok`, `pending_update_count: 0`)
+  - WhatsApp **frozen** (`WHATSAPP_TRANSPORT=waha` legacy demo bridge; Meta Cloud API `desk_meta_routes=0` not active; `whatsapp_templates` `4/4` unapproved)
+- **Applied migrations on live VPS:** `0001` through `0010` (immutable; `desk_staff_duty` bootstrapped idempotently in `ensureDeskTables`).
+- **Known live gaps (`UNVERIFIED` / `SYNTHETIC` / `MISSING`):**
+  - **FAQs (`SYNTHETIC`):** `35/35` current staging FAQ cards (`en: 9, nl: 8, pl: 8, ro: 8, lv: 2`) are `synthetic=true` (not yet Flextalent4U-approved). Under `D3`, only the `9` English cards can be served.
+  - **Live Telegram FAQ delivery (`UNVERIFIED`):** `0` live Telegram FAQ replies have been accepted on staging so far (`1` historical `400` dead-letter); awaits live phone send check after blocker deploy.
+  - **Notifications (`PARTIAL`):** Browser-tab unread badge, muteable Web Audio chime, and in-app zero-PII urgent pill (PR #67) only. **No off-tab staff alerts** (zero Telegram staff ping, zero email, zero Web Push).
+  - **Live Slice 1 table coverage (`UNVERIFIED` live):** `case_tasks=0` and `desk_staff_duty=0` on live staging until post-deploy walkthrough.
 - **Frozen contracts:** `contracts/*.schema.json` v1.0 — **unchanged**; `contracts/states.md` carries Luke-approved `ID-6` clarification for rules-originated `follow_up` and `I4` suppression (`faq` + `follow_up`).
-- **Repository visibility:** Public on GitHub (synthetic data only; zero secrets/tokens/private docs).
+- **Repository visibility:** Public on GitHub (synthetic data only; zero secrets, tokens, live staging URLs/IPs, or private docs).
 
 ## Closed PRs (do not reopen, merge, or continue)
 
@@ -26,24 +35,33 @@ _Updated 2026-12-26 (Spec Kit 001 Worker Intake Conversation, Luke approved ID-1
 | D3 | Answer language | English-only automated answers for the first test |
 | D4 | FAQ cards & review dates | Keep `synthetic: true` for staging, remove unsupported promises from `FAQ-FIRST-DAY`/`FAQ-LOONHEFFINGSKORTING`, set new `review_by` date before `2027-03-08` |
 | D5 | Where the model runs | Local Ollama first through the WO-5 eval gate; hosted model only if speed gate fails and ADR-002 #8 privacy/EU approval completes |
+| GO-002 | Spec 002 Option B | Slice 1 first only (`/`, `/board`, `/cases/:id`, `/conversations`, `/faqs`, Controls drawer 2-step Bot confirm, Close+Handback opt-in, `Now`/`Worker`/`History` accordions, Wait+Tasks, persistent duty, browser alerts). Hold Slices 2–4 until reality blockers close. |
 
-## Rebuild plan from `main`
+## Merged slices on `main` (PR #50 – PR #67)
 
 One small PR per slice, failing test first, independent ENG-04 review `PASS` on exact head SHA, Luke merges:
 
-1. **ENG-00 (`5d52965`, PR #50):** MERGED — repo hygiene and root docs refresh.
-2. **WO-1a (`6761545`, PR #51):** MERGED — single `policy-engine.ts` (excluding `cold`/`doctor`/`gp`/`huisarts`/`absent`/`absence`), single `faq-resolver.ts`, single GDPR module (`desk/faq-gdpr-rules.cjs`) + `FAQ-BSN` educational whitelist, transcript redaction.
-3. **WO-1b (`8efeeb3`, PR #52):** MERGED — fail-closed kill switch (empty/missing row = OFF; inbound & outbound), Telegram 1:1 attachment case+notice gate, `npm test` + GitHub Actions CI covering 100% of unit and PostgreSQL integration tests (4/4 jobs green, incl. Postgres service container).
-4. **WO-2 (`11addf8`, PR #53):** MERGED — accident/danger phrases (`SUP-12` urgent + `"Call 112"` text; NL/PL/RO/LV `UNVERIFIED` native review), complaint/personal-problem detection before FAQ, whole-message FAQ matching, strict English-only automated answers.
-5. **WO-3 (`7122d6a`, PR #54):** MERGED — universal case notices (`acknowledgment` + `SUP-12` `safety` reply starting `"Call 112"`), single canonical D1 notice texts in `policy-engine.ts`, non-English exact notice, atomic first-contact disclosure once, kill switch holding all automatic replies including `safety`.
-6. **WO-4 (`02e8a67`, PR #55):** MERGED — migration `0009` (`FAQ-WELCOME` + v2 cards removing unsupported promises + staggered future `review_by < 2027-03-08`), 30-day expiry warnings in admin health & moderator Desk, eval synced to live DB cards, D2 `SUP-08`/`SUP-10` doc fix.
-7. **WO-5 (`0154e3c`, PR #56):** MERGED — strict JSON classifier (`{ type, card_id, topic }`), closed DB card list, zero free text, zero confidence trust, local Ollama `qwen3:8b` 3-run eval PASS (`174/174`, `0` false FAQ, `p95 232 ms`).
-8. **WO-6 (`a8b1f42`, PR #57):** MERGED — gated classifier wired OFF by default (`CLASSIFIER_MODE=off`, supports `off | shadow | on`), loopback-only Ollama, kill-switch & takeover override, read-only admin health classifier card.
-9. **WO-7 (`d59e13c`, PR #58):** MERGED & DEPLOYED ON STAGING — 30s periodic outbound dispatch + disclosure retry timer, safety-first priority, bounded exponential retry backoff to dead-letter, clean shutdown, and read-only admin health dispatch metrics (classifier remains OFF by default).
-10. **Spec Kit 001 (`feature/001-worker-intake-conversation`):** IN REVIEW (Draft PR) — Worker Intake Conversation (`T-0`..`T-4`), Luke-approved `ID-1`..`ID-8`, shipped default OFF (`INTAKE_CONVERSATION_ENABLED=false`), `CLASSIFIER_MODE=off`.
+1. **PR #50 (`5d52965`):** MERGED — ENG-00 repo hygiene and root docs refresh.
+2. **PR #51 (`6761545`):** MERGED — WO-1a single `policy-engine.ts`, single `faq-resolver.ts`, single GDPR module (`desk/faq-gdpr-rules.cjs`), transcript redaction.
+3. **PR #52 (`8efeeb3`):** MERGED — WO-1b fail-closed kill switch, Telegram 1:1 attachment gate, CI 4/4 PostgreSQL integration gate.
+4. **PR #53 (`11addf8`):** MERGED — WO-2 accident/danger phrases (`SUP-12` `"Call 112"`), complaints before FAQ, D3 English-only gate.
+5. **PR #54 (`7122d6a`):** MERGED — WO-3 always-reply case notices, atomic first-contact disclosure, kill switch holding auto replies.
+6. **PR #55 (`02e8a67`):** MERGED — WO-4 migration `0009` (`FAQ-WELCOME` + v2 cards + 30-day expiry warnings).
+7. **PR #56 (`0154e3c`):** MERGED — WO-5 strict JSON Qwen classifier + local Ollama eval (`174/174` on dev PC; NOT live on VPS).
+8. **PR #57 (`a8b1f42`):** MERGED — WO-6 gated classifier wired OFF by default (`CLASSIFIER_MODE=off`), loopback-only Ollama, admin health card.
+9. **PR #58 (`d59e13c`):** MERGED — WO-7 30s outbound dispatch timer, safety-first priority, bounded retry backoff, dead-letter telemetry.
+10. **PR #59 (`5ea9d58`):** MERGED — Spec Kit 001 Worker Intake Conversation (`INTAKE_CONVERSATION_ENABLED=false` default OFF, migration `0010`, 15m silent timeout sweep, Desk intake summary).
+11. **PR #60 (`07b38af`):** MERGED — Spec Kit v1.5.1 adoption + constitution.
+12. **PR #61 (`2cb3eed`):** MERGED — Fix `back-to-bot-fails` (open-case handback gating, unsaved category warning, localized EN/NL errors).
+13. **PR #62 (`f7bd949`):** MERGED — Admin/Desk mirror Slice 1 (admin-on-desk guard, 401 session reset, `/admin` logout + Desk link, reconcile `provider_message_id`).
+14. **PR #63 (`cdbb418`):** MERGED — Admin/Desk mirror Slice 2 (exact timeline: `/start`, disclosure, `STOP`, safety/follow-up/FAQ metadata, dividers, sibling links).
+15. **PR #64 (`d2670cb`):** MERGED — Admin/Desk mirror Slice 3 (8s visibility-aware polling preserving drafts/scroll, Desk runtime indicators, `0001`–`0010` migrations, TG/WAHA dead-letter split).
+16. **PR #65 (`4fef47a`):** MERGED — Admin/Desk mirror Slice 4 (all conversations incl. bot-only/failed FAQ, read-only Admin Chat Mirror + Bot/LLM trace, `I7`/`I8` RBAC, staff escalate).
+17. **PR #66 (`7f485ae`):** MERGED & DEPLOYED ON STAGING — Spec 002 Slice 1 (clean URL routes, Controls drawer 2-step Bot confirm, Close+Handback modal, inline Reason drawer, `Now`/`Worker`/`History` accordions, Wait popover, Task Cards, persistent `desk_staff_duty`, browser tab alerts).
+18. **PR #67 (`e8d31ba`):** MERGED (NOT YET DEPLOYED) — Spec 002 Slice 1 convergence `T033`–`T036` (`POST /resume` clears `waiting_on`, 390px phone FAQ `open-case` sync, zero-PII urgent pill, Controls closes phone menu).
 
 ## Open notes / ADR alignment
 
 - D3 resolved: English-only automated answers align with frozen `contracts/states.md` I5 (`en` only, escalate unsupported locales).
 - Model-originated `type: "accident"` creates a `kind: "create_case"` (`SUP-12`, urgent, `source: "model"`) with `safety` notice (`"Call 112..."`), preserving frozen `contracts/action.schema.json` (`safety_route` stays `source: "rules"` only).
-- Public repo visibility vs `ADR-003` (which states private repo).
+- Public repo visibility vs `ADR-003` (which states private repo): all staging credentials must live strictly in host `.env` (never in repo); live staging hostname/IP are scrubbed from tracked files.

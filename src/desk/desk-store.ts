@@ -200,6 +200,58 @@ function timingSafeStringEqual(a: string, b: string): boolean {
   return timingSafeEqual(hashA, hashB);
 }
 
+export const DESK_STAFF_PASSWORD_ENV_VARS: Readonly<Record<string, string>> = {
+  joost: "DESK_STAFF_PASSWORD_JOOST",
+  elvijs: "DESK_STAFF_PASSWORD_ELVIJS",
+  dorine: "DESK_STAFF_PASSWORD_DORINE",
+};
+
+/**
+ * Loads env-backed staff passwords for STAFF_DIRECTORY accounts (names documented in .env.example).
+ * Blank or whitespace-only values are ignored so missing secrets always fail closed.
+ */
+export function loadDeskStaffPasswords(env: NodeJS.ProcessEnv = process.env): ReadonlyMap<string, string> {
+  const passwords = new Map<string, string>();
+  for (const [username, envKey] of Object.entries(DESK_STAFF_PASSWORD_ENV_VARS)) {
+    const raw = typeof env[envKey] === "string" ? env[envKey] : "";
+    if (raw.trim().length > 0) {
+      passwords.set(username, raw);
+    }
+  }
+  return passwords;
+}
+
+/**
+ * Verifies a Staff Desk login.
+ * - In staging (and any non-local environment): strictly env-backed & fail-closed (constant-time match;
+ *   missing env password ALWAYS returns null; username === password is NEVER accepted).
+ * - In local dev/test ONLY: uses env password if configured, otherwise allows local-only fallback
+ *   username === password (never enabled in staging).
+ */
+export function verifyDeskStaffLogin(
+  usernameRaw: string,
+  passwordRaw: string,
+  environment: Environment,
+  envPasswords: ReadonlyMap<string, string>,
+): StaffAccount | null {
+  const username = usernameRaw.trim().toLowerCase();
+  if (!username || !passwordRaw) return null;
+  const staffEntry = STAFF_DIRECTORY[username];
+  if (!staffEntry) return null;
+
+  const configuredPassword = envPasswords.get(username);
+  if (configuredPassword !== undefined) {
+    return timingSafeStringEqual(passwordRaw, configuredPassword) ? staffEntry : null;
+  }
+
+  // Strictly local-dev fallback ONLY (never active in staging).
+  if (environment === "local") {
+    const passwordLower = passwordRaw.trim().toLowerCase();
+    return passwordLower !== "" && timingSafeStringEqual(passwordLower, username) ? staffEntry : null;
+  }
+  return null;
+}
+
 /**
  * Loads the single dedicated admin account strictly from environment variables:
  *   - DESK_ADMIN_USERNAME

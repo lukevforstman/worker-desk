@@ -89,11 +89,13 @@ async function resetDb(applyStagingSeed = true) {
   `.execute(db);
 }
 
-async function loginAsJoost(baseUrl: string): Promise<string> {
+const TEST_STAGING_JOOST_PASS = "synth-faq-staging-joost-pass";
+
+async function loginAsJoost(baseUrl: string, password: string = TEST_STAGING_JOOST_PASS): Promise<string> {
   const res = await fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "joost", password: "joost" }),
+    body: JSON.stringify({ username: "joost", password }),
   });
   assert.equal(res.status, 200);
   return (res.headers.get("set-cookie") ?? "").split(";")[0]!;
@@ -266,7 +268,12 @@ test("HTTP /api/faqs and /api/faqs/serve enforce strict environment isolation (s
   assert.ok(db);
   await resetDb(true);
 
-  const stagingServer = createDeskServer({ db, environment: "staging", inboxId: "synthetic-inbox-staging" });
+  const stagingServer = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: "synthetic-inbox-staging",
+    env: { DESK_STAFF_PASSWORD_JOOST: TEST_STAGING_JOOST_PASS },
+  });
   const localServer = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-local" });
   await Promise.all([
     new Promise<void>((r) => stagingServer.listen(0, "127.0.0.1", r)),
@@ -276,7 +283,10 @@ test("HTTP /api/faqs and /api/faqs/serve enforce strict environment isolation (s
   const localUrl = `http://127.0.0.1:${(localServer.address() as AddressInfo).port}`;
 
   try {
-    const [stagingCookie, localCookie] = await Promise.all([loginAsJoost(stagingUrl), loginAsJoost(localUrl)]);
+    const [stagingCookie, localCookie] = await Promise.all([
+      loginAsJoost(stagingUrl, TEST_STAGING_JOOST_PASS),
+      loginAsJoost(localUrl, "joost"),
+    ]);
 
     // 1. Staging /api/faqs -> total 4, servable 4, conflicts 0, all environment='staging'
     const stRes = await fetch(`${stagingUrl}/api/faqs`, { headers: { cookie: stagingCookie } });
@@ -504,7 +514,12 @@ test("Real Desk FAQ screen (desk/desk.js) renders 4 of 4 live cards against live
   assert.ok(db);
   await resetDb(true);
 
-  const server = createDeskServer({ db, environment: "staging", inboxId: "synthetic-inbox-staging-ui" });
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: "synthetic-inbox-staging-ui",
+    env: { DESK_STAFF_PASSWORD_JOOST: TEST_STAGING_JOOST_PASS },
+  });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -748,6 +763,7 @@ test("Blocker 1 / Migration 0008 fresh-DB probe: fresh empty PostgreSQL + stagin
       WAHA_WORKER_REF_SALT: "synth-launcher-worker-ref-salt",
       WAHA_BASE_URL: "http://127.0.0.1:1",
       WAHA_API_KEY: "synth-launcher-api-key",
+      DESK_STAFF_PASSWORD_JOOST: TEST_STAGING_JOOST_PASS,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1333,7 +1349,12 @@ test("Migration 0008 HTTP /api/faqs and /api/faqs/serve serve all 34 staging car
   await resetDb(true);
   await migrateFaqCardsStagingApprovedSeed(db, "up");
 
-  const stagingServer = createDeskServer({ db, environment: "staging", inboxId: "synthetic-inbox-staging-0008" });
+  const stagingServer = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: "synthetic-inbox-staging-0008",
+    env: { DESK_STAFF_PASSWORD_JOOST: TEST_STAGING_JOOST_PASS },
+  });
   const localServer = createDeskServer({ db, environment: "local", inboxId: "synthetic-inbox-local-0008" });
   await Promise.all([
     new Promise<void>((r) => stagingServer.listen(0, "127.0.0.1", r)),
@@ -1343,7 +1364,10 @@ test("Migration 0008 HTTP /api/faqs and /api/faqs/serve serve all 34 staging car
   const localUrl = `http://127.0.0.1:${(localServer.address() as AddressInfo).port}`;
 
   try {
-    const [stagingCookie, localCookie] = await Promise.all([loginAsJoost(stagingUrl), loginAsJoost(localUrl)]);
+    const [stagingCookie, localCookie] = await Promise.all([
+      loginAsJoost(stagingUrl, TEST_STAGING_JOOST_PASS),
+      loginAsJoost(localUrl, "joost"),
+    ]);
 
     // 1. Staging /api/faqs -> 34 total / 34 servable / 0 conflicts, staging only
     const stRes = await fetch(`${stagingUrl}/api/faqs`, { headers: { cookie: stagingCookie } });

@@ -25,7 +25,7 @@ npm run check   # TypeScript strict typecheck
 | `AGENTS.md` | Rules for every coding agent. Read it first. |
 | `STATE.md` | Current build state, live SHAs, approved decisions, next steps |
 | `contracts/` | Frozen v1.0 JSON Schemas and `states.md` |
-| `migrations/` | Numbered reversible PostgreSQL migrations (`0001`–`0008` applied) |
+| `migrations/` | Numbered reversible PostgreSQL migrations (`0001`–`0010` applied) |
 | `docs/` | `adr/` decisions, `requirements.md`, `acceptance.md`, `runbooks/` |
 | `fixtures/` | Synthetic webhook payloads, FAQ cards, and action fixtures |
 | `compose.yaml` | Local PostgreSQL only (`127.0.0.1`) |
