@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql } from "kysely";
@@ -902,5 +903,134 @@ test("Slice 2 PostgreSQL: exact chat mirror returns disclosure/start/STOP notice
     assert.ok(attIdx >= 0 && safetyIdx > attIdx, "Worker event must precede same-timestamp safety reply deterministically");
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("Spec 002 Slice 1 (T007/T021/T025): Desk SPA routes vs 404 assets & /admin isolation, unified wait+waiting_on, and persistent desk_staff_duty across restart", async () => {
+  assert.ok(db);
+  await resetDb();
+  const convId = "conv_tg_slice1_pg_01";
+  const workerRef = "worker:tg_slice1_pg_01";
+  const caseId = "40000000-0000-4000-8000-000000000001";
+  await db
+    .insertInto("persistence_conversations")
+    .values({
+      conversation_id: convId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: workerRef,
+      automation_state: "auto",
+      automation_version: 0,
+      last_inbound_at: "2026-12-26T10:00:00.000Z",
+    })
+    .execute();
+  await db
+    .insertInto("persistence_cases")
+    .values({
+      case_id: caseId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: workerRef,
+      conversation_id: convId,
+      sup_id: "SUP-04",
+      queue: "operations",
+      visibility: "queue",
+      severity: "routine",
+      state: "open",
+      assignee: null,
+      version: 0,
+      created_at: "2026-12-26T10:00:00.000Z",
+      updated_at: "2026-12-26T10:00:00.000Z",
+      next_update_due: null,
+      reopen_count: 0,
+      envelope: JSON.stringify({ case_id: caseId, outcome: null, history: [] }),
+    })
+    .execute();
+
+  const staticDir = join(process.cwd(), "desk");
+  const server1: Server = createDeskServer({
+    db,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    staticDir,
+    env: { ...process.env, DESK_ADMIN_USERNAME: "synth-admin", DESK_ADMIN_PASSWORD: "synth-password-99" },
+  });
+  await new Promise<void>((r) => server1.listen(0, "127.0.0.1", r));
+  const base1 = `http://127.0.0.1:${(server1.address() as AddressInfo).port}`;
+
+  try {
+    // T007: Explicit Desk SPA routes return 200 HTML; missing assets return 404; /admin* never falls through
+    for (const spaPath of ["/", "/board", `/cases/${caseId}`, "/conversations", `/conversations/${convId}`, "/faqs", "/faqs/FAQ-PAY-DAY/en"]) {
+      const r = await fetch(`${base1}${spaPath}`);
+      assert.equal(r.status, 200, `SPA route ${spaPath} must return 200`);
+      assert.match(r.headers.get("content-type") ?? "", /text\/html/i, `SPA route ${spaPath} must serve HTML`);
+      const html = await r.text();
+      assert.match(html, /id="dkApp"/, `SPA route ${spaPath} must serve desk/index.html`);
+    }
+    for (const missingAsset of ["/does-not-exist.js", "/missing.css", "/nope.png", "/unknown-spa-route"]) {
+      const r = await fetch(`${base1}${missingAsset}`);
+      assert.equal(r.status, 404, `Missing asset or unknown path ${missingAsset} must return 404`);
+    }
+    const adminApi = await fetch(`${base1}/api/admin/health`);
+    assert.equal(adminApi.status, 401, "/api/admin/health must remain 401 unauthenticated");
+
+    const joost = (await apiReq(base1, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const adminAsStaff = await fetch(`${base1}/admin`, { headers: { cookie: joost } });
+    assert.equal(adminAsStaff.status, 403, "Staff session on /admin must remain strictly 403");
+
+    // T021: Unified POST /api/cases/:id/wait persists waiting_on + due_at, defaults worker, rejects invalid
+    const claimRes = await apiReq(base1, `/api/cases/${caseId}/claim`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 0 },
+    });
+    assert.equal(claimRes.status, 200);
+    const badWait = await apiReq(base1, `/api/cases/${caseId}/wait`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 1, waiting_on: "invalid_party" },
+    });
+    assert.equal(badWait.status, 400);
+    assert.equal(badWait.json.error, "invalid_input");
+
+    const targetDue = "2026-12-27T08:00:00.000Z";
+    const okWait = await apiReq(base1, `/api/cases/${caseId}/wait`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 1, waiting_on: "internal", next_update_due: targetDue },
+    });
+    assert.equal(okWait.status, 200);
+    assert.equal(okWait.json.waiting_on, "internal");
+    const detailAfterWait = await apiReq(base1, `/api/cases/${caseId}`, { cookie: joost });
+    assert.equal(detailAfterWait.status, 200);
+    assert.equal((detailAfterWait.json.case as Record<string, unknown>).state, "waiting");
+    assert.equal((detailAfterWait.json.triage as Record<string, unknown>).waiting_on, "internal");
+
+    // T025: Persistent desk_staff_duty survives fresh createDeskServer restart
+    const dutyOff = await apiReq(base1, "/api/staff/duty", {
+      method: "POST",
+      cookie: joost,
+      body: { on_duty: false },
+    });
+    assert.equal(dutyOff.status, 200);
+    assert.equal(dutyOff.json.on_duty, false);
+  } finally {
+    await new Promise<void>((r) => server1.close(() => r()));
+  }
+
+  // Simulate service restart: fresh createDeskServer instance against the same PostgreSQL DB
+  const server2: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, staticDir });
+  await new Promise<void>((r) => server2.listen(0, "127.0.0.1", r));
+  const base2 = `http://127.0.0.1:${(server2.address() as AddressInfo).port}`;
+  try {
+    const joost2 = (await apiReq(base2, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const casesRes = await apiReq(base2, "/api/cases", { cookie: joost2 });
+    assert.equal(casesRes.status, 200);
+    assert.equal(casesRes.json.staff_on_duty, false, "staff_on_duty must persist across server restart");
+    const dir = casesRes.json.staff_directory as Array<{ actor: string; on_duty: boolean }>;
+    const joostDir = dir.find((s) => s.actor === "staff-joost");
+    assert.equal(joostDir?.on_duty, false, "staff_directory on_duty must reflect persisted PostgreSQL row");
+  } finally {
+    await new Promise<void>((r) => server2.close(() => r()));
   }
 });
