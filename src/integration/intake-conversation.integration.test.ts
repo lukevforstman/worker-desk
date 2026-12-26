@@ -325,7 +325,7 @@ test("3. All 10 journeys with intakeEnabled=true (FAQ, Pay 2Q+replay+no-loop, Ho
   // Turn 4 after completion on same still-open case -> appends without re-starting intake or looping!
   currentNow = new Date(currentNow.getTime() + 60_000);
   const sentBeforeTurn4 = sent.length;
-  const rPay4 = await ingress(signedMeta(makeTextPayload("wamid.J3_4", "BSUID-INTK-PAY", "My pay is still wrong")));
+  const rPay4 = await ingress(signedMeta(makeTextPayload("wamid.J3_4", "BSUID-INTK-PAY", "My pay is wrong again")));
   assert.equal(rPay4.status, 200);
   await dispatchAll(sent);
   assert.equal(sent.length, sentBeforeTurn4, "Post-completion follow-on message must not re-loop intake");
@@ -436,6 +436,7 @@ test("4. Stop words (skip), mid-intake accident/PII preemption, GDPR answer reda
   await dispatchAll(sent);
   currentNow = new Date(currentNow.getTime() + 30_000);
   await ingress(signedMeta(makeTextPayload("wamid.PI_2", "BSUID-INTK-PII", "Week 51 my BSN is 123456789")));
+  await dispatchAll(sent);
   const piiSessionAfter = await db
     .selectFrom("case_intake_sessions")
     .select(["status"])
