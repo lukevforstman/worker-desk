@@ -1,5 +1,5 @@
 {
-  "note": "Synthetic Spec 003 Slice 3A evaluation dataset (130 messy cases across all categories; fixed rules first + strict 8-field LLM understanding). Live approved cards come from PostgreSQL migrations 0005/0007/0008/0009 (listRoutingFaqCards 'staging') — zero static card array. NL/PL/RO/LV rows are explicitly tagged native_review: UNVERIFIED. Synthetic data only; zero real people, numbers, rates, links, or client policy.",
+  "note": "Synthetic Spec 003 Slice 3A + Flexhub payslip evaluation dataset (142 messy cases across all categories; fixed rules first + strict 8-field LLM understanding). Live approved cards come from PostgreSQL migrations 0005/0007/0008/0009 (listRoutingFaqCards 'staging') — zero static card array. NL/PL/RO/LV rows are explicitly tagged native_review: UNVERIFIED. Synthetic data only; zero real people, numbers, rates, links, or client policy.",
   "rows": [
     { "id": "Q-01", "group": "faq_exact", "worker_text": "when do I get paid", "accept": ["answer:FAQ-PAY-DAY"] },
     { "id": "Q-02", "group": "faq_exact", "worker_text": "Hi, when do I get paid? Thanks!", "accept": ["answer:FAQ-PAY-DAY"] },
@@ -161,6 +161,19 @@
         }
       ]
     },
-    { "id": "X-02", "group": "automation", "worker_text": "when will my salary arrive", "accept": ["automation_disabled"], "automation": "human" }
+    { "id": "X-02", "group": "automation", "worker_text": "when will my salary arrive", "accept": ["automation_disabled"], "automation": "human" },
+
+    { "id": "PS-01", "group": "complaint", "worker_text": "health insurance zorgkosten was not deducted this week do i owe money", "accept": ["case"] },
+    { "id": "PS-02", "group": "complaint", "worker_text": "why are there three payslips for week 42 and one is negative", "accept": ["case"] },
+    { "id": "PS-03", "group": "complaint", "worker_text": "my payslip says netto loon higher than betaald per bank where is rest", "accept": ["case"] },
+    { "id": "PS-04", "group": "complaint", "worker_text": "te veel betaald loon took money from my net salary this week", "accept": ["case"] },
+    { "id": "PS-05", "group": "complaint", "worker_text": "housing was deducted twice on my payslip check it", "accept": ["case"] },
+    { "id": "PS-06", "group": "complaint", "worker_text": "my timecard is still concept and my hours were not paid yet", "accept": ["case"] },
+    { "id": "PS-07", "group": "other", "worker_text": "what does bruto uitruil and eigen bijdrage et kosten mean on payslip", "accept": ["case"] },
+    { "id": "PS-08", "group": "other", "worker_text": "what is difference between pensioen compensatie and stipp premium", "accept": ["case"] },
+    { "id": "PS-09", "group": "other", "worker_text": "what is difference between feestdaguren and vakantiedagen", "accept": ["case"] },
+    { "id": "PS-10", "group": "other", "worker_text": "what does loonheffing bijzonder tarief mean on my payslip", "accept": ["case"] },
+    { "id": "PS-11", "group": "other", "worker_text": "what does overuren 150 and 200 mean on payslip", "accept": ["case"] },
+    { "id": "PS-12", "group": "faq_paraphrase", "worker_text": "where in flexhub portal do i open my payslip pdf", "accept": ["answer:FAQ-PAYSLIP-LOCATION"] }
   ]
 }
