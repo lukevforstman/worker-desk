@@ -98,6 +98,28 @@
       windowClosedNoTemplates: "Reply window closed. There is no approved template yet, so you can only add an internal note.",
       sendTemplate: "Send template",
       retrySend: "Retry sending",
+      openCaseToRetry: "Open case to retry",
+      siblingCasesLabel: "Cases in this chat",
+      openSiblingCase: "Open",
+      caseNumberPrefix: "Case #{n}",
+      staffBadge: "Staff",
+      botKindLabels: {
+        faq: "FAQ",
+        acknowledgment: "Auto reply",
+        safety: "Safety 112",
+        follow_up: "Intake follow-up",
+        disclosure: "Intro",
+        optout: "Opt-out",
+      },
+      sourceLabels: { rules: "Rules", model: "AI" },
+      errorCodePrefix: "Error {code}",
+      attachmentLabels: {
+        image: "Attachment sent (image)",
+        document: "Attachment sent (document)",
+        audio: "Attachment sent (audio)",
+        video: "Attachment sent (video)",
+        generic: "Attachment sent",
+      },
       privacyNotice: "Never type a BSN, IBAN, ID number or payslip here.",
       piiIban: "This looks like an IBAN (bank account). Remove it before you send.",
       piiBsn: "This looks like a BSN. Remove it before you send.",
@@ -315,6 +337,28 @@
       windowClosedNoTemplates: "Antwoordtijd voorbij. Er is nog geen goedgekeurd sjabloon, dus je kunt alleen een interne notitie plaatsen.",
       sendTemplate: "Sjabloon versturen",
       retrySend: "Opnieuw versturen",
+      openCaseToRetry: "Open melding om opnieuw te proberen",
+      siblingCasesLabel: "Meldingen in dit gesprek",
+      openSiblingCase: "Openen",
+      caseNumberPrefix: "Melding #{n}",
+      staffBadge: "Team",
+      botKindLabels: {
+        faq: "FAQ",
+        acknowledgment: "Auto-antwoord",
+        safety: "Veiligheid 112",
+        follow_up: "Intake-vraag",
+        disclosure: "Intro",
+        optout: "Uitgeschreven",
+      },
+      sourceLabels: { rules: "Regels", model: "AI" },
+      errorCodePrefix: "Fout {code}",
+      attachmentLabels: {
+        image: "Bijlage gestuurd (afbeelding)",
+        document: "Bijlage gestuurd (document)",
+        audio: "Bijlage gestuurd (audio)",
+        video: "Bijlage gestuurd (video)",
+        generic: "Bijlage gestuurd",
+      },
       privacyNotice: "Typ hier nooit een BSN, IBAN, ID-nummer of loonstrook.",
       piiIban: "Dit lijkt op een IBAN (bankrekening). Haal het weg voordat je verstuurt.",
       piiBsn: "Dit lijkt op een BSN. Haal het weg voordat je verstuurt.",
@@ -477,6 +521,7 @@
     showResolve: false,
     showReconcile: false,
     autosaveMsg: "",
+    lastScrolledKey: "",
   };
 
   const $ = (s) => document.querySelector(s);
@@ -494,6 +539,21 @@
   };
   const timeOf = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const dayTimeOf = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const dayKeyOf = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const dayLabelOf = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleDateString(state.lang === "nl" ? "nl-NL" : "en-US", { month: "short", day: "numeric", year: "numeric" });
+  };
+  const BOT_TIMELINE_KINDS = new Set(["faq", "acknowledgment", "safety", "follow_up", "disclosure", "optout"]);
+  const attachmentTextOf = (m) => {
+    const map = L().attachmentLabels || {};
+    return map[m.message_type] || map.generic || "Attachment sent";
+  };
   let presenceTimer = null;
 
   function applyTheme() {
@@ -1936,6 +1996,7 @@
       templates,
       active_viewers: activeViewers,
       intake_summary: intakeSummary,
+      sibling_cases: siblingCases = [],
       timeline,
     } = state.detail;
 
@@ -1973,6 +2034,84 @@
     const prioLbl = L().priorityLabels[triage.priority] || triage.priority;
     const autoLbl = L().autoModeLabels[conv.automation_state] || humanize(conv.automation_state);
 
+    const caseIndexMap = new Map();
+    siblingCases.forEach((sc, idx) => caseIndexMap.set(sc.case_id, { num: idx + 1, ...sc }));
+    const siblingStripHtml = siblingCases.length > 1
+      ? `<div class="dk-siblings" data-sibling-cases="1" role="navigation" aria-label="${esc(L().siblingCasesLabel)}">
+          <span class="dk-sib-lbl">${esc(L().siblingCasesLabel)}:</span>
+          ${siblingCases.map((sc, idx) => `
+            <button type="button" class="dk-sib-btn${sc.case_id === k.case_id ? " is-current" : ""}" data-open-case="${esc(sc.case_id)}" aria-current="${sc.case_id === k.case_id}">
+              <span>${esc(fmt(L().caseNumberPrefix, { n: idx + 1 }))}</span>
+              <span class="dk-pill p-${esc(sc.state)}">${esc(L().stateLabels[sc.state] || sc.state)}</span>
+              <small>${esc(dayLabelOf(sc.created_at))}</small>
+            </button>`).join("")}
+        </div>`
+      : "";
+
+    let lastDayKey = "";
+    let lastCaseId = null;
+    const timelineHtml = timeline.map((m) => {
+      const parts = [];
+      const dk = dayKeyOf(m.at);
+      if (dk && dk !== lastDayKey) {
+        lastDayKey = dk;
+        parts.push(`<div class="dk-date-sep" role="separator"><span>${esc(dayLabelOf(m.at))}</span></div>`);
+      }
+      if (siblingCases.length > 1 && m.case_id && m.case_id !== lastCaseId) {
+        lastCaseId = m.case_id;
+        const info = caseIndexMap.get(m.case_id);
+        const cLabel = info ? fmt(L().caseNumberPrefix, { n: info.num }) : L().triageCard;
+        const cState = info ? (L().stateLabels[info.state] || info.state) : "";
+        parts.push(
+          `<div class="dk-case-sep" data-case-sep="${esc(m.case_id)}" role="separator">
+            <span><b>${esc(cLabel)}</b>${cState ? ` · ${esc(cState)}` : ""}</span>
+            ${m.case_id !== k.case_id ? `<button type="button" class="btn btn-sm" data-open-case="${esc(m.case_id)}">${esc(L().openSiblingCase)}</button>` : ""}
+          </div>`,
+        );
+      }
+
+      const isBot = BOT_TIMELINE_KINDS.has(m.kind);
+      const isCmd = m.kind === "start_command" || m.kind === "worker_command";
+      const sender = m.kind === "worker" || isCmd ? wName : actorDisplayName(m.actor, staffDir, wName);
+      const stLabel = m.state ? (L().replyStateLabels[m.state] || m.state) : "";
+      const kindLbl = isBot ? (L().botKindLabels?.[m.kind] || "") : m.kind === "staff_reply" ? L().staffBadge : "";
+      const srcLbl = m.decision_source ? (L().sourceLabels?.[m.decision_source] || m.decision_source) : "";
+      const errLbl = m.state === "failed" && m.error_code ? fmt(L().errorCodePrefix, { code: m.error_code }) : "";
+      const classes = ["dk-b"];
+      if (isBot) classes.push("bot");
+      classes.push(m.kind);
+      if (m.state === "suppressed") classes.push("suppressed");
+      const metaBadges = [
+        kindLbl ? `<span class="dk-pill p-kind-${esc(m.kind)}">${esc(kindLbl)}</span>` : "",
+        m.faq_card_id ? `<span class="dk-pill p-faq-id">${esc(m.faq_card_id)}</span>` : "",
+        srcLbl ? `<span class="dk-pill p-src">${esc(srcLbl)}</span>` : "",
+        errLbl ? `<span class="dk-pill p-urgent">${esc(errLbl)}</span>` : "",
+      ].filter(Boolean).join("");
+      const bodyHtml = m.attachment_present
+        ? `<div class="dk-att-msg">${esc(attachmentTextOf(m))}</div>${m.body && m.body !== "[Protected transcript unavailable]" ? `<div>${esc(m.body)}</div>` : ""}`
+        : `<div>${esc(m.body)}</div>`;
+      const isCrossCaseRetry = m.state === "failed" && m.reply_id && m.case_id && m.case_id !== k.case_id;
+      const retryHtml = m.state === "failed" && m.reply_id
+        ? (isCrossCaseRetry
+          ? `<button type="button" class="btn btn-sm" data-open-case="${esc(m.case_id)}">${esc(L().openCaseToRetry)}</button>`
+          : `<button type="button" class="btn btn-sm" data-retry="${esc(m.reply_id)}" data-case="${esc(m.case_id || k.case_id)}" data-body="${esc(m.body)}">${esc(L().retrySend)}</button>`)
+        : "";
+
+      parts.push(`
+        <div class="${esc(classes.join(" "))}">
+          ${metaBadges ? `<div class="dk-b-meta">${metaBadges}</div>` : ""}
+          ${bodyHtml}
+          <small>
+            <span>${esc(sender)} · ${esc(timeOf(m.at))}</span>
+            <span>
+              ${stLabel ? `<span class="dk-pill">${esc(stLabel)}</span>` : ""}
+              ${retryHtml}
+            </span>
+          </small>
+        </div>`);
+      return parts.join("");
+    }).join("");
+
     box.innerHTML = `
       <div class="dk-cmain">
         <div class="dk-collision" id="dkCollision" ${activeViewers?.length ? "" : "hidden"}>${activeViewers?.length ? esc(collisionText(activeViewers)) : ""}</div>
@@ -1993,6 +2132,7 @@
             ${wp.opt_in_status === "opted_out" ? `<span class="dk-pill p-urgent">${esc(L().optedOut)}</span>` : ""}
             ${k.reopen_count ? `<span class="dk-pill">${esc(L().reopenedPrefix)} ${k.reopen_count}×</span>` : ""}
           </div>
+          ${siblingStripHtml}
           ${state.showResolve ? `
             <div class="dk-resolve">
               ${missFields.length ? `<div class="dk-privacy-note">${esc(L().resolveNeedFields)} <b>${esc(missFields.join(", "))}</b></div>` : ""}
@@ -2007,26 +2147,20 @@
         </div>
         <div class="dk-thread">
           <div class="dk-conv">
-            ${timeline.map((m) => {
-              const sender = m.kind === "worker" ? wName : actorDisplayName(m.actor, staffDir, wName);
-              const stLabel = m.state ? (L().replyStateLabels[m.state] || m.state) : "";
-              return `
-              <div class="dk-b ${esc(m.kind)} ${m.state === "suppressed" ? "suppressed" : ""}">
-                <div>${esc(m.body)}</div>
-                <small>
-                  <span>${esc(sender)} · ${esc(timeOf(m.at))}</span>
-                  <span>
-                    ${stLabel ? `<span class="dk-pill">${esc(stLabel)}</span>` : ""}
-                    ${m.state === "failed" && m.reply_id ? `<button type="button" class="btn btn-sm" data-retry="${esc(m.reply_id)}" data-case="${esc(k.case_id)}" data-body="${esc(m.body)}">${esc(L().retrySend)}</button>` : ""}
-                  </span>
-                </small>
-              </div>`;
-            }).join("")}
+            ${timelineHtml}
           </div>
           ${renderComposer(k, composerChannel, isMine, isWindowClosed, canFreeReply, approvedTemplates)}
         </div>
       </div>
       ${renderDetailsPane({ k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary })}`;
+
+    const lastMsgId = timeline.length ? timeline[timeline.length - 1].id : "";
+    const scrollKey = `${k.case_id}:${lastMsgId}:${timeline.length}`;
+    const convEl = $(".dk-conv");
+    if (convEl && state.lastScrolledKey !== scrollKey) {
+      convEl.scrollTop = convEl.scrollHeight;
+      state.lastScrolledKey = scrollKey;
+    }
 
     const caseId = k.case_id;
     const draftEl = $("#dkDraft");
@@ -2316,6 +2450,12 @@
         void refreshFaqs(langChip.dataset.faqKey);
         return;
       }
+    }
+    const openSib = e.target.closest("[data-open-case]");
+    if (openSib) {
+      const targetId = openSib.dataset.openCase;
+      if (targetId && targetId !== state.selectedId) openCase(targetId);
+      return;
     }
     const detail = currentDetail();
     const tagBtn = e.target.closest("[data-toggle-tag]");
