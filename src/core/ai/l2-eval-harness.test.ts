@@ -22,6 +22,20 @@ const approvedPayslip = cards.find(
   (c) => c.status === "approved" && c.locale === "en" && c.intent === "payslip_location",
 )!;
 
+function cls(overrides: Partial<ModelClassification> = {}): ModelClassification {
+  return {
+    type: "faq_question",
+    topic: "pay",
+    card_id: approvedPayslip.card_id,
+    needs_intake: false,
+    intake_question_id: null,
+    language: "en",
+    risk_flags: [],
+    reason_code: "matched_approved_card",
+    ...overrides,
+  };
+}
+
 function stubProvider(classification: unknown): ModelProvider {
   return {
     name: "l2-eval-stub",
@@ -53,7 +67,7 @@ const L2_CASES: readonly L2Case[] = [
       { ...approvedPayslip, card_id: "FAQ-HOUSING-14", intent: "housing_checkin_time", text: "Check-in is 14:00." },
       { ...approvedPayslip, card_id: "FAQ-HOUSING-17", intent: "housing_checkin_time", text: "Check-in is 17:00." },
     ],
-    classification: { type: "question", card_id: "FAQ-HOUSING-14", topic: "housing" },
+    classification: cls({ type: "faq_question", card_id: "FAQ-HOUSING-14", topic: "housing" }),
     expectedOutcome: "fallback_intake",
     expectedReason: "conflicting_faq_cards",
   },
@@ -91,19 +105,19 @@ const L2_CASES: readonly L2Case[] = [
   {
     id: "L2-07 · EVAL-07 multi-intent complaint routes to human case (zero FAQ)",
     workerText: "bus was late, key broke and pay is short",
-    classification: { type: "complaint", card_id: null, topic: "other" },
+    classification: cls({ type: "complaint", card_id: null, topic: "other", risk_flags: ["multi_intent"], reason_code: "personal_dispute_or_request" }),
     expectedOutcome: "classified_case",
   },
   {
     id: "L2-08 · UC-36 leaving NL / repatriation creates coordinator case without inventing pay date",
     workerText: "I am going home next week, when is final pay?",
-    classification: { type: "other", card_id: null, topic: "pay" },
+    classification: cls({ type: "personal_case", card_id: null, topic: "pay", reason_code: "personal_dispute_or_request" }),
     expectedOutcome: "classified_case",
   },
   {
     id: "L2-09 · EVAL-09 follow-up / ghosting check opens intake case cleanly",
     workerText: "did you get my earlier message?",
-    classification: { type: "other", card_id: null, topic: "other" },
+    classification: cls({ type: "unknown", card_id: null, topic: "other", reason_code: "no_matching_card" }),
     expectedOutcome: "classified_case",
   },
   {
@@ -116,9 +130,7 @@ const L2_CASES: readonly L2Case[] = [
     id: "L2-11 · EVAL-05 angry worker + pay dispute with rogue free text refused fail-closed",
     workerText: "my wages did not match what was promised",
     classification: {
-      type: "complaint",
-      card_id: null,
-      topic: "pay",
+      ...cls({ type: "complaint", card_id: null, topic: "pay", risk_flags: ["pay_dispute"], reason_code: "personal_dispute_or_request" }),
       worker_reply_localized: "You will receive €14.50 per hour tomorrow.",
     },
     expectedOutcome: "fallback_intake",
@@ -147,9 +159,7 @@ const L2_CASES: readonly L2Case[] = [
     id: "L2-15 · UC-07 BSN / municipality blocks rogue model free-text reply",
     workerText: "how do I get my citizen service number appointment?",
     classification: {
-      type: "question",
-      card_id: null,
-      topic: "bsn",
+      ...cls({ type: "faq_question", card_id: null, topic: "bsn", reason_code: "no_matching_card" }),
       answer: "Send your BSN and passport photo so we can register you.",
     },
     expectedOutcome: "fallback_intake",
@@ -164,31 +174,31 @@ const L2_CASES: readonly L2Case[] = [
   {
     id: "L2-17 · UC-02 pay dispute creates SUP-02 payroll case with zero FAQ",
     workerText: "my salary never arrived on my bank account",
-    classification: { type: "complaint", card_id: null, topic: "pay" },
+    classification: cls({ type: "complaint", card_id: null, topic: "pay", risk_flags: ["pay_dispute"], reason_code: "personal_dispute_or_request" }),
     expectedOutcome: "classified_case",
   },
   {
     id: "L2-18 · UC-09 leave / contract request routes to human case",
     workerText: "can I take 3 days holiday next month?",
-    classification: { type: "complaint", card_id: null, topic: "other" },
+    classification: cls({ type: "complaint", card_id: null, topic: "other", risk_flags: ["multi_intent"], reason_code: "personal_dispute_or_request" }),
     expectedOutcome: "classified_case",
   },
   {
     id: "L2-19 · UC-04 missed pickup creates SUP-04 operations case",
     workerText: "bus did not show up and shift starts soon",
-    classification: { type: "complaint", card_id: null, topic: "transport" },
+    classification: cls({ type: "complaint", card_id: null, topic: "transport", reason_code: "personal_dispute_or_request" }),
     expectedOutcome: "classified_case",
   },
   {
     id: "L2-20 · UC-01 English payslip paraphrase accepts approved card text verbatim",
     workerText: "where can i view my wage slip online?",
-    classification: { type: "question", card_id: approvedPayslip.card_id, topic: "pay" },
+    classification: cls({ type: "faq_question", card_id: approvedPayslip.card_id, topic: "pay" }),
     expectedOutcome: "accepted_faq",
   },
   {
     id: "L2-21 · UC-06 PPE / first day with unknown card falls back cleanly to SUP-11",
     workerText: "what safety boots do I need for first day?",
-    classification: { type: "question", card_id: "FAQ-UNAPPROVED-PPE", topic: "onboarding" },
+    classification: cls({ type: "faq_question", card_id: "FAQ-UNAPPROVED-PPE", topic: "onboarding" }),
     expectedOutcome: "fallback_intake",
     expectedReason: "unknown_faq_card",
   },

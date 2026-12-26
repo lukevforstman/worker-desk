@@ -41,9 +41,14 @@ test("WO-1b Telegram attachment: photo/document/voice/video create SUP-11 human 
     async classify(): Promise<ModelClassification> {
       modelCalls += 1;
       return {
-        type: "question",
-        card_id: "FAQ-PAYSLIP-LOCATION",
+        type: "faq_question",
         topic: "pay",
+        card_id: "FAQ-PAYSLIP-LOCATION",
+        needs_intake: false,
+        intake_question_id: null,
+        language: "en",
+        risk_flags: [],
+        reason_code: "matched_approved_card",
       };
     },
   };

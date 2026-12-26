@@ -32,6 +32,20 @@ const base = {
   now: FIXED_NOW,
 };
 
+function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassification {
+  return {
+    type: "faq_question",
+    topic: "pay",
+    card_id: payslipCard.card_id,
+    needs_intake: false,
+    intake_question_id: null,
+    language: "en",
+    risk_flags: [],
+    reason_code: "matched_approved_card",
+    ...overrides,
+  };
+}
+
 function fixedProvider(classification: unknown): ModelProvider {
   return {
     name: "fixed-test",
@@ -117,7 +131,7 @@ test("Stage 2 guardrails: safety, human handoff, BSN/IBAN PII, sick, fixed compl
 test("Stage 2 classifier: accepted English FAQ returns verbatim approved card text only", async () => {
   const res = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "where can i view my wage slip online" },
-    fixedProvider({ type: "question", card_id: payslipCard.card_id, topic: "pay" }),
+    fixedProvider(makeCls({ card_id: payslipCard.card_id, topic: "pay" })),
   );
   assert.equal(res.outcome, "accepted_faq");
   assert.equal(res.outcome === "accepted_faq" && res.card_id, payslipCard.card_id);
@@ -147,7 +161,7 @@ test("Stage 2 fail-closed: offline model, hallucinated FAQ card, extra free-text
   // 2. Hallucinated FAQ card ID -> rejected fail-closed
   const halRes = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "where can i view my wage slip" },
-    fixedProvider({ type: "question", card_id: "FAQ-INVENTED-999", topic: "pay" }),
+    fixedProvider(makeCls({ card_id: "FAQ-INVENTED-999", topic: "pay" })),
   );
   assert.deepEqual(halRes, {
     outcome: "fallback_intake",
@@ -161,9 +175,7 @@ test("Stage 2 fail-closed: offline model, hallucinated FAQ card, extra free-text
   const rogueRes = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "where can i view my wage slip" },
     fixedProvider({
-      type: "question",
-      card_id: payslipCard.card_id,
-      topic: "pay",
+      ...makeCls({ card_id: payslipCard.card_id, topic: "pay" }),
       confidence: 0.99,
       worker_reply_localized: "Send your BSN to https://portal.example",
     }),
@@ -177,10 +189,10 @@ test("Stage 2 fail-closed: offline model, hallucinated FAQ card, extra free-text
   });
 });
 
-test("Stage 2 classifier types: accident, sick, complaint, human, and other map strictly to server-owned notices and queues", async () => {
+test("Stage 2 classifier types: accident, sick, complaint, human_request, personal_case, and unknown map strictly to server-owned notices and queues", async () => {
   const acc = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "a heavy pallet dropped onto my coworker" },
-    fixedProvider({ type: "accident", card_id: null, topic: "safety" }),
+    fixedProvider(makeCls({ type: "accident", card_id: null, topic: "safety", risk_flags: ["safety_112"], reason_code: "safety_escalation" })),
   );
   assert.equal(acc.outcome, "classified_case");
   assert.equal(acc.outcome === "classified_case" && acc.sup_id, "SUP-12");
@@ -188,7 +200,7 @@ test("Stage 2 classifier types: accident, sick, complaint, human, and other map 
 
   const sick = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "my body aches badly and temperature is high" },
-    fixedProvider({ type: "sick", card_id: null, topic: "sick" }),
+    fixedProvider(makeCls({ type: "sick", card_id: null, topic: "sick", risk_flags: ["sick_medical"], reason_code: "sick_privacy_escalation" })),
   );
   assert.equal(sick.outcome, "classified_case");
   assert.equal(sick.outcome === "classified_case" && sick.sup_id, "SUP-08");
@@ -197,21 +209,21 @@ test("Stage 2 classifier types: accident, sick, complaint, human, and other map 
 
   const complaint = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "my salary never arrived on my bank account" },
-    fixedProvider({ type: "complaint", card_id: payslipCard.card_id, topic: "pay" }),
+    fixedProvider(makeCls({ type: "complaint", card_id: null, topic: "pay", risk_flags: ["pay_dispute"], reason_code: "personal_dispute_or_request" })),
   );
   assert.equal(complaint.outcome, "classified_case");
   assert.equal(complaint.outcome === "classified_case" && complaint.sup_id, "SUP-02");
 
   const human = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "connect me with my coordinator" },
-    fixedProvider({ type: "human", card_id: null, topic: "human_handoff" }),
+    fixedProvider(makeCls({ type: "human_request", card_id: null, topic: "human_handoff", reason_code: "human_requested" })),
   );
   assert.equal(human.outcome, "classified_case");
   assert.equal(human.outcome === "classified_case" && human.sup_id, "SUP-10");
 
   const other = await evaluateWithModelGuardrails(
     { ...base, raw_worker_text: "is there parking at the warehouse" },
-    fixedProvider({ type: "other", card_id: null, topic: "other" }),
+    fixedProvider(makeCls({ type: "unknown", card_id: null, topic: "other", reason_code: "no_matching_card" })),
   );
   assert.equal(other.outcome, "classified_case");
   assert.equal(other.outcome === "classified_case" && other.sup_id, "SUP-11");

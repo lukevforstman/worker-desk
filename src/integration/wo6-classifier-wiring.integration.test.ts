@@ -214,6 +214,20 @@ async function resetRunState(automationEnabled = true) {
   }
 }
 
+function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassification {
+  return {
+    type: "faq_question",
+    topic: "pay",
+    card_id: "FAQ-PAY-DAY",
+    needs_intake: false,
+    intake_question_id: null,
+    language: "en",
+    risk_flags: [],
+    reason_code: "matched_approved_card",
+    ...overrides,
+  };
+}
+
 test("WO-6 PG (1 & 2): default OFF makes 0 calls; shadow mode records redacted telemetry while worker still gets fixed-rules case + notice", async () => {
   await resetRunState(true);
 
@@ -222,7 +236,7 @@ test("WO-6 PG (1 & 2): default OFF makes 0 calls; shadow mode records redacted t
     name: "ollama:qwen3:8b",
     async classify(): Promise<ModelClassification> {
       offCalls += 1;
-      return { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" };
+      return makeCls();
     },
   };
 
@@ -258,7 +272,7 @@ test("WO-6 PG (1 & 2): default OFF makes 0 calls; shadow mode records redacted t
     name: "ollama:qwen3:8b",
     async classify(): Promise<ModelClassification> {
       shadowCalls += 1;
-      return { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" };
+      return makeCls();
     },
   };
 
@@ -322,11 +336,7 @@ test("WO-6 PG (3, 4, 5): enabled mode serves verbatim DB card on unknown EN ques
     timeoutMs: 8000,
   });
   let providerCalls = 0;
-  let nextResponse: () => Promise<ModelClassification | null> = async () => ({
-    type: "question",
-    card_id: "FAQ-PAY-DAY",
-    topic: "pay",
-  });
+  let nextResponse: () => Promise<ModelClassification | null> = async () => makeCls();
   const stubProvider: ModelProvider = {
     name: "ollama:qwen3:8b",
     async classify() {
@@ -377,18 +387,21 @@ test("WO-6 PG (3, 4, 5): enabled mode serves verbatim DB card on unknown EN ques
   assert.equal(providerCalls, callsBeforeFixed, "Fixed rules must handle accident/sick/complaint/non-EN/attachment with 0 model calls");
 
   // 3c. Subtle complaint / accident / sick classified by model -> human case, ZERO model FAQ
-  nextResponse = async () => ({ type: "complaint", card_id: "FAQ-PAY-DAY", topic: "pay" });
+  nextResponse = async () =>
+    makeCls({ type: "complaint", card_id: null, topic: "pay", risk_flags: ["pay_dispute"], reason_code: "personal_dispute_or_request" });
   await handleOn(signedMeta(makeTextPayload("wamid.WO6-MOD-COMP", "BSUID-WO6-9", "my salary never arrived on my bank account")));
 
-  nextResponse = async () => ({ type: "accident", card_id: null, topic: "safety" });
+  nextResponse = async () =>
+    makeCls({ type: "accident", card_id: null, topic: "safety", risk_flags: ["safety_112"], reason_code: "safety_escalation" });
   await handleOn(signedMeta(makeTextPayload("wamid.WO6-MOD-ACC", "BSUID-WO6-10", "a heavy pallet dropped onto my coworker")));
 
-  nextResponse = async () => ({ type: "sick", card_id: null, topic: "sick" });
+  nextResponse = async () =>
+    makeCls({ type: "sick", card_id: null, topic: "sick", risk_flags: ["sick_medical"], reason_code: "sick_privacy_escalation" });
   await handleOn(signedMeta(makeTextPayload("wamid.WO6-MOD-SICK", "BSUID-WO6-11", "my body aches badly and high temperature")));
 
   // 4. Wrong card + provider exception -> human case + notice, NO silence, NO retry loop (exact 1 call each!)
   const callsBeforeWrong = providerCalls;
-  nextResponse = async () => ({ type: "question", card_id: "FAQ-INVENTED-999", topic: "pay" });
+  nextResponse = async () => makeCls({ card_id: "FAQ-INVENTED-999", topic: "pay" });
   assert.deepEqual(
     await handleOn(signedMeta(makeTextPayload("wamid.WO6-WRONG", "BSUID-WO6-12", "some unknown question about bonuses"))),
     { status: 200, outcome: "processed" },
@@ -436,7 +449,7 @@ test("WO-6 PG (3, 4, 5): enabled mode serves verbatim DB card on unknown EN ques
   );
 
   // 3d. Staff takeover DURING model call wins (Invariant I4): NO FAQ sent, case opened instead!
-  nextResponse = async () => ({ type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" });
+  nextResponse = async () => makeCls();
   // Ensure conversation exists first (BSUID-WO6-15)
   await handleOn(signedMeta(makeTextPayload("wamid.WO6-I4-SEED", "BSUID-WO6-15", "hello")));
   const conv15 = await db
@@ -502,7 +515,7 @@ test("WO-6 PG (3, 4, 5): enabled mode serves verbatim DB card on unknown EN ques
     actor: "staff-joost",
     at: FIXED_NOW().toISOString(),
   });
-  nextResponse = async () => ({ type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" });
+  nextResponse = async () => makeCls();
   const dupPayload = signedMeta(makeTextPayload("wamid.WO6-DUP-1", "BSUID-WO6-2", "when will my salary arrive"));
   const [r1, r2] = await Promise.all([handleOn(dupPayload), handleOn(dupPayload)]);
   assert.equal(r1.status, 200);

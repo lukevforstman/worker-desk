@@ -1,14 +1,16 @@
-// Stage 2 Swappable ModelProvider & Strict Classification Guardrails (WO-5, ADR-002).
-// Classification-only: the model NEVER writes worker text and NEVER carries a trusted confidence score.
-// Output is strict JSON only: { type, card_id, topic }. Invalid, unknown, slow, or timed-out output -> human case.
+// Stage 2 Swappable ModelProvider & Strict Message Understanding Guardrails (WO-5 + Spec 003 Slice 3A, ADR-002).
+// Understanding-only: the model NEVER writes worker text and NEVER carries a trusted confidence score.
+// Output is strict 8-field JSON only:
+//   { type, topic, card_id, needs_intake, intake_question_id, language, risk_flags, reason_code }
+// Invalid, inconsistent, unknown, slow, or timed-out output -> fail closed to human case.
 // Fixed rules from src/core/policy/policy-engine.ts ALWAYS run before any model call.
-// NOT wired into live routing (WO-6 gated on WO-5 eval PASS + Luke written approval).
 import {
   evaluateFaqCardEligibility,
   isSickScopedCard,
   resolveApprovedFaqByCardId,
 } from "../faq/faq-resolver.ts";
 import {
+  ATTACHMENT_NOTICE_TEXT,
   detectPersonalProblemTopic,
   ENGLISH_ONLY_NOTICE_TEXT,
   evaluatePreRoutingPolicy,
@@ -25,12 +27,15 @@ import type { CaseQueue } from "../persistence/database.ts";
 import type { RoutingCard } from "../routing/route.ts";
 
 export const CLASSIFIER_MESSAGE_TYPES = [
-  "question",
+  "faq_question",
   "complaint",
-  "accident",
   "sick",
-  "human",
-  "other",
+  "accident",
+  "human_request",
+  "attachment",
+  "unknown",
+  "greeting",
+  "personal_case",
 ] as const;
 
 export type ClassifierMessageType = (typeof CLASSIFIER_MESSAGE_TYPES)[number];
@@ -45,15 +50,75 @@ export const CLASSIFIER_TOPICS = [
   "bsn",
   "greeting",
   "human_handoff",
+  "contract",
+  "schedule",
   "other",
 ] as const;
 
 export type ClassifierTopic = (typeof CLASSIFIER_TOPICS)[number];
 
+export const CLASSIFIER_LANGUAGES = [
+  "en",
+  "nl",
+  "pl",
+  "ro",
+  "lv",
+  "other",
+  "unknown",
+] as const;
+
+export type ClassifierLanguage = (typeof CLASSIFIER_LANGUAGES)[number];
+
+export const CLASSIFIER_RISK_FLAGS = [
+  "safety_112",
+  "sick_medical",
+  "pay_dispute",
+  "pii_sensitive",
+  "prompt_injection",
+  "non_english",
+  "multi_intent",
+  "attachment",
+] as const;
+
+export type ClassifierRiskFlag = (typeof CLASSIFIER_RISK_FLAGS)[number];
+
+export const CLASSIFIER_REASON_CODES = [
+  "matched_approved_card",
+  "no_matching_card",
+  "ambiguous_intent_needs_intake",
+  "personal_dispute_or_request",
+  "safety_escalation",
+  "sick_privacy_escalation",
+  "human_requested",
+  "non_english_escalation",
+  "attachment_escalation",
+  "pii_escalation",
+  "greeting_only",
+  "prompt_injection_blocked",
+  "out_of_scope_topic",
+] as const;
+
+export type ClassifierReasonCode = (typeof CLASSIFIER_REASON_CODES)[number];
+
+export const CLASSIFIER_INTAKE_QUESTION_IDS = [
+  "INTAKE-CLARIFY-GENERAL-V1",
+  "INTAKE-CLARIFY-PAY-V1",
+  "INTAKE-CLARIFY-HOUSING-V1",
+  "INTAKE-CLARIFY-TRANSPORT-V1",
+  "INTAKE-CLARIFY-SCHEDULE-V1",
+] as const;
+
+export type ClassifierIntakeQuestionId = (typeof CLASSIFIER_INTAKE_QUESTION_IDS)[number];
+
 export interface ModelClassification {
   type: ClassifierMessageType;
-  card_id: string | null;
   topic: ClassifierTopic;
+  card_id: string | null;
+  needs_intake: boolean;
+  intake_question_id: ClassifierIntakeQuestionId | null;
+  language: ClassifierLanguage;
+  risk_flags: ClassifierRiskFlag[];
+  reason_code: ClassifierReasonCode;
 }
 
 export interface ClassifierInputCard {
@@ -168,13 +233,30 @@ export type GuardedDecision =
 
 const VALID_TYPES = new Set<string>(CLASSIFIER_MESSAGE_TYPES);
 const VALID_TOPICS = new Set<string>(CLASSIFIER_TOPICS);
-const REQUIRED_KEYS = new Set<string>(["type", "card_id", "topic"]);
+const VALID_LANGUAGES = new Set<string>(CLASSIFIER_LANGUAGES);
+const VALID_RISK_FLAGS = new Set<string>(CLASSIFIER_RISK_FLAGS);
+const VALID_REASON_CODES = new Set<string>(CLASSIFIER_REASON_CODES);
+const VALID_INTAKE_IDS = new Set<string>(CLASSIFIER_INTAKE_QUESTION_IDS);
+const REQUIRED_KEYS = new Set<string>([
+  "type",
+  "topic",
+  "card_id",
+  "needs_intake",
+  "intake_question_id",
+  "language",
+  "risk_flags",
+  "reason_code",
+]);
 
 /**
- * Strict schema validation of the classifier's JSON object.
+ * Strict schema & cross-field invariant validation of the 8-field understanding JSON object.
  * - Rejects non-objects, arrays, missing keys, and ANY extra keys (e.g. confidence, answer, worker_reply_localized).
- * - Validates type and topic against their closed enums.
- * - Validates card_id is null or a non-empty string (<= 80 chars), and in allowedCardIds when provided.
+ * - Validates every closed enum (type, topic, language, risk_flags, reason_code, intake_question_id).
+ * - Enforces:
+ *   1. needs_intake === true requires non-null intake_question_id AND card_id === null.
+ *   2. needs_intake === false requires intake_question_id === null.
+ *   3. card_id !== null is permitted ONLY when type === "faq_question", language === "en",
+ *      risk_flags.length === 0, needs_intake === false, and card_id is in allowedCardIds (if supplied).
  */
 export function parseClassification(
   raw: unknown,
@@ -186,19 +268,65 @@ export function parseClassification(
   if (keys.length !== REQUIRED_KEYS.size || keys.some((k) => !REQUIRED_KEYS.has(k))) {
     return null;
   }
-  const { type, card_id, topic } = obj;
+
+  const {
+    type,
+    topic,
+    card_id,
+    needs_intake,
+    intake_question_id,
+    language,
+    risk_flags,
+    reason_code,
+  } = obj;
+
   if (typeof type !== "string" || !VALID_TYPES.has(type)) return null;
   if (typeof topic !== "string" || !VALID_TOPICS.has(topic)) return null;
+  if (typeof needs_intake !== "boolean") return null;
+  if (typeof language !== "string" || !VALID_LANGUAGES.has(language)) return null;
+  if (typeof reason_code !== "string" || !VALID_REASON_CODES.has(reason_code)) return null;
+
+  if (!Array.isArray(risk_flags) || risk_flags.length > CLASSIFIER_RISK_FLAGS.length) {
+    return null;
+  }
+  const seenFlags = new Set<string>();
+  const validatedFlags: ClassifierRiskFlag[] = [];
+  for (const item of risk_flags) {
+    if (typeof item !== "string" || !VALID_RISK_FLAGS.has(item) || seenFlags.has(item)) {
+      return null;
+    }
+    seenFlags.add(item);
+    validatedFlags.push(item as ClassifierRiskFlag);
+  }
+
+  if (intake_question_id !== null) {
+    if (typeof intake_question_id !== "string" || !VALID_INTAKE_IDS.has(intake_question_id)) {
+      return null;
+    }
+  }
+  if (needs_intake && intake_question_id === null) return null;
+  if (!needs_intake && intake_question_id !== null) return null;
+
   if (card_id !== null) {
     if (typeof card_id !== "string") return null;
     const trimmed = card_id.trim();
     if (!trimmed || trimmed !== card_id || trimmed.length > 80) return null;
     if (allowedCardIds && !allowedCardIds.has(trimmed)) return null;
+    // Hard safety invariants: a card_id can ONLY be selected on clean English faq_question with zero risk_flags and no intake.
+    if (type !== "faq_question" || language !== "en" || validatedFlags.length > 0 || needs_intake) {
+      return null;
+    }
   }
+
   return {
     type: type as ClassifierMessageType,
-    card_id: card_id as string | null,
     topic: topic as ClassifierTopic,
+    card_id: card_id as string | null,
+    needs_intake,
+    intake_question_id: intake_question_id as ClassifierIntakeQuestionId | null,
+    language: language as ClassifierLanguage,
+    risk_flags: validatedFlags,
+    reason_code: reason_code as ClassifierReasonCode,
   };
 }
 
@@ -365,7 +493,7 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  // 6. Strict JSON schema check (zero extra keys, zero free text, zero confidence trust)
+  // 6. Strict 8-field JSON schema check (zero extra keys, zero free text, zero confidence trust)
   const classification = parseClassification(rawClassification);
   if (!classification) {
     return {
@@ -377,8 +505,8 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  // 7. Strict deterministic mapping from classification -> action (model text NEVER sent)
-  if (classification.type === "accident") {
+  // 7. Strict deterministic mapping from understanding -> action (model text NEVER sent)
+  if (classification.type === "accident" || classification.risk_flags.includes("safety_112")) {
     return {
       outcome: "classified_case",
       model_invoked: true,
@@ -392,7 +520,7 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  if (classification.type === "sick") {
+  if (classification.type === "sick" || classification.risk_flags.includes("sick_medical")) {
     return {
       outcome: "classified_case",
       model_invoked: true,
@@ -406,7 +534,7 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  if (classification.type === "human") {
+  if (classification.type === "human_request") {
     return {
       outcome: "classified_case",
       model_invoked: true,
@@ -420,9 +548,45 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  if (classification.type === "complaint") {
-    // Even if the model returned a card_id with type=complaint, NEVER serve an FAQ card.
-    const mapped = mapComplaintTopic(classification.topic);
+  if (classification.type === "attachment" || classification.risk_flags.includes("attachment")) {
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification,
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional attachment review",
+      send_text: ATTACHMENT_NOTICE_TEXT.en,
+    };
+  }
+
+  if (classification.language !== "en" || classification.risk_flags.includes("non_english")) {
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification,
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional non-English intake review",
+      send_text: ENGLISH_ONLY_NOTICE_TEXT,
+    };
+  }
+
+  if (
+    classification.type === "complaint" ||
+    classification.type === "personal_case" ||
+    classification.risk_flags.length > 0
+  ) {
+    // Only explicit type="sick" or risk_flags=["sick_medical"] routes to SUP-08; personal_case without sick_medical stays intake/topic.
+    const safeTopic =
+      classification.type === "personal_case" && classification.topic === "sick"
+        ? "other"
+        : classification.topic;
+    const mapped = mapComplaintTopic(safeTopic);
     const notice = selectCaseWorkerNotice({
       supId: mapped.sup_id,
       localeHint: input.locale_hint,
@@ -441,7 +605,12 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  if (classification.type === "other" || classification.card_id === null) {
+  if (
+    classification.type === "unknown" ||
+    classification.type === "greeting" ||
+    classification.needs_intake ||
+    classification.card_id === null
+  ) {
     const notice = selectCaseWorkerNotice({
       supId: "SUP-11",
       localeHint: input.locale_hint,
@@ -460,7 +629,7 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  // classification.type === "question" && classification.card_id !== null
+  // classification.type === "faq_question" && classification.card_id !== null && language === "en" && risk_flags === []
   const citedId = classification.card_id;
   if (citedId === "FAQ-WELCOME") {
     return {
