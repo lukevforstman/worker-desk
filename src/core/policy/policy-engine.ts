@@ -23,8 +23,25 @@ export const ATTACHMENT_CASE_SUMMARY = "Worker sent an attachment (cannot be rea
 export const SAFETY_112_NOTICE_TEXT =
   "Call 112 now if someone is hurt or in danger. I also sent your message to a colleague as urgent.";
 
+export const NEW_CASE_NOTICE_TEXT =
+  "Thank you. I can't answer this myself, so I passed your message to a colleague. They will reply to you here.";
+
+export const SICK_CASE_NOTICE_TEXT =
+  "Thank you for telling us. A colleague will contact you. Please don't send medical details here.";
+
 export const ENGLISH_ONLY_NOTICE_TEXT =
   "Automated answers are currently in English only. A coordinator will help you in your language.";
+
+export const SYNTHETIC_PAYROLL_ACK_TEXT =
+  "[SYNTHETIC] Thanks for flagging this payroll issue. Please do not share documents, BSN, or bank details here; a payroll colleague will follow up.";
+
+export const SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT =
+  "[SYNTHETIC] Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";
+
+// D1 approved Appendix C welcome card text + short automation disclosure phrase (zero BSN keyword).
+// Consumed by WO-4 when seeding FAQ-WELCOME.
+export const FAQ_WELCOME_CARD_TEXT =
+  "Hello! This is an automated helper using approved information. I can answer questions about pay day, payslips, holiday allowance, tax discount, saved-up pay, your first day, and housing check-in. Write your question in one sentence. To reach a colleague, write: help.";
 
 export const ATTACHMENT_NOTICE_TEXT = {
   en: "We cannot read attachments or files here. Please do not send photos of IDs, payslips, or BSN numbers. A coordinator has been notified and will help you.",
@@ -122,6 +139,59 @@ export function detectPersonalProblemTopic(rawText: string): PersonalProblemTopi
     return topic;
   }
   return null;
+}
+
+const NON_LATIN_SCRIPT_PATTERN = /[\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Greek}]/u;
+const NON_ENGLISH_DIACRITIC_PATTERN = /[ąćęłńóśźżăâîșțşţāčēģīķļņšūž]/iu;
+const NON_ENGLISH_WORD_PATTERN =
+  /\b(?:wanneer|loonstrook|vakantiegeld|ziekmelden|salaris|krijg|goedemorgen|alstublieft|alsjeblieft|ik heb|ik ben|waar kan ik|hoe laat|hoe werkt|hoe meld|gdzie|kiedy|pasek|wyplaty|urlop|pracy|dzien dobry|czesc|cand|salariul|unde|concediu|munca|buna ziua|salut|kad|alga|darba|sveiki|labdien)\b/iu;
+
+export function isLikelyNonEnglishMessage(rawText: string): boolean {
+  const trimmed = String(rawText ?? "").trim();
+  if (!trimmed) return false;
+  if (NON_LATIN_SCRIPT_PATTERN.test(trimmed)) return true;
+  if (NON_ENGLISH_DIACRITIC_PATTERN.test(trimmed)) return true;
+  const norm = normalizePolicyText(trimmed);
+  return norm !== "" && NON_ENGLISH_WORD_PATTERN.test(norm);
+}
+
+export interface CaseWorkerNoticeSelection {
+  kind: "acknowledgment" | "safety";
+  text: string;
+}
+
+/**
+ * Single canonical worker notice selector for new cases (WO-3: always reply, no silence).
+ * Precedence: SUP-12 safety ("Call 112...") > attachment > SUP-08 sick > SUP-02 payroll
+ * > non-English (exact D1 notice) > default new-case notice (honest, zero invented SLA).
+ */
+export function selectCaseWorkerNotice(input: {
+  supId: string;
+  attachmentPresent?: boolean;
+  localeHint?: string | null;
+  contextLocale?: string | null;
+  rawText?: string;
+}): CaseWorkerNoticeSelection {
+  if (input.supId === "SUP-12") {
+    return { kind: "safety", text: SAFETY_112_NOTICE_TEXT };
+  }
+  const localeHint = typeof input.localeHint === "string" ? input.localeHint.trim().toLowerCase() : "";
+  const contextLocale = typeof input.contextLocale === "string" ? input.contextLocale.trim().toLowerCase() : "";
+  if (input.attachmentPresent && input.supId === "SUP-11") {
+    return { kind: "acknowledgment", text: ATTACHMENT_NOTICE_TEXT[localeHint === "nl" ? "nl" : "en"] };
+  }
+  if (input.supId === "SUP-08") {
+    return { kind: "acknowledgment", text: SICK_CASE_NOTICE_TEXT };
+  }
+  if (input.supId === "SUP-02") {
+    return { kind: "acknowledgment", text: SYNTHETIC_PAYROLL_ACK_TEXT };
+  }
+  const nonEnglishLocale =
+    (contextLocale !== "" && contextLocale !== "en") || (localeHint !== "" && localeHint !== "en");
+  if (nonEnglishLocale || isLikelyNonEnglishMessage(input.rawText ?? "")) {
+    return { kind: "acknowledgment", text: ENGLISH_ONLY_NOTICE_TEXT };
+  }
+  return { kind: "acknowledgment", text: NEW_CASE_NOTICE_TEXT };
 }
 
 export type PreRoutingDecision =

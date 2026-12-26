@@ -65,7 +65,7 @@ export interface AcknowledgmentReplyRecord extends Record<string, unknown> {
   source_event_id: string;
   action_id: string;
   idempotency_key: string;
-  kind: "acknowledgment";
+  kind: "acknowledgment" | "safety";
   faq: null;
   actor: "system";
   state: "pending";
@@ -211,7 +211,11 @@ function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
   }
 
   if (acknowledgment) {
+    const allowedReplyKind =
+      acknowledgment.kind === "acknowledgment" ||
+      (acknowledgment.kind === "safety" && caseRecord.sup_id === "SUP-12");
     if (
+      !allowedReplyKind ||
       "text" in acknowledgment ||
       typeof decision.text !== "string" ||
       !decision.text.trim() ||
@@ -219,10 +223,9 @@ function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
       acknowledgment.conversation_id !== event.conversation_id ||
       acknowledgment.source_event_id !== event.event_id ||
       acknowledgment.action_id !== decision.action_id ||
-      acknowledgment.kind !== "acknowledgment" ||
       acknowledgment.state !== "pending" ||
       acknowledgment.provider_message_id !== null ||
-      acknowledgment.idempotency_key !== `${event.dedupe_key}:acknowledgment`
+      acknowledgment.idempotency_key !== `${event.dedupe_key}:${acknowledgment.kind}`
     ) {
       throw new PersistenceRejected("references");
     }
@@ -316,9 +319,11 @@ export async function persistStage1CaseIntake(
   input: Stage1CaseIntakeInput,
   checkpoint?: CaseIntakeCheckpoint,
   onBeforeCommit?: (trx: Transaction<PersistenceDatabase>, receipt: MultiEffectReceipt) => Promise<void>,
+  options: { firstContactDisclosureText?: string } = {},
 ): Promise<MultiEffectReceipt> {
   assertIntakeReferences(input);
   const { event, decision, caseRecord, acknowledgment } = input;
+  const firstContactDisclosureText = options.firstContactDisclosureText;
 
   try {
     return await db.transaction().execute(async (trx) => {
@@ -378,15 +383,6 @@ export async function persistStage1CaseIntake(
         })
         .execute();
 
-      await trx
-        .insertInto("persistence_decisions")
-        .values({
-          action_id: decision.action_id,
-          event_id: event.event_id,
-          envelope: JSON.stringify(decision),
-        })
-        .execute();
-
       // Check for an existing unresolved case for (conversation_id, sup_id) -> A2a convergence.
       const openCase = await trx
         .selectFrom("persistence_cases")
@@ -398,6 +394,15 @@ export async function persistStage1CaseIntake(
         .executeTakeFirst();
 
       if (openCase) {
+        await trx
+          .insertInto("persistence_decisions")
+          .values({
+            action_id: decision.action_id,
+            event_id: event.event_id,
+            envelope: JSON.stringify(decision),
+          })
+          .execute();
+
         const existingEnv = openCase.envelope as unknown as CaseEnvelopeRecord;
         const nextSourceIds = existingEnv.source_event_ids.includes(event.event_id)
           ? existingEnv.source_event_ids
@@ -441,7 +446,50 @@ export async function persistStage1CaseIntake(
         return convergedReceipt;
       }
 
-      // New case creation (+ optional atomic acknowledgment reply).
+      // Atomic first-contact disclosure on new-case acknowledgment (never displaces 'Call 112' on safety replies).
+      let finalDecision = decision;
+      if (
+        acknowledgment &&
+        acknowledgment.kind === "acknowledgment" &&
+        firstContactDisclosureText?.trim() &&
+        !conv.first_contact_disclosed_at
+      ) {
+        const baseText = typeof decision.text === "string" ? decision.text : "";
+        const combined = `${firstContactDisclosureText.trim()}\n\n${baseText}`.trim();
+        if (Array.from(combined).length > 1000) {
+          throw new PersistenceRejected("references");
+        }
+        finalDecision = { ...decision, text: combined };
+        await trx
+          .updateTable("persistence_conversations")
+          .set({ first_contact_disclosed_at: event.received_at })
+          .where("conversation_id", "=", event.conversation_id)
+          .execute();
+        await trx
+          .insertInto("persistence_audit_log")
+          .values({
+            audit_id: randomUUID(),
+            environment: event.environment,
+            entity_kind: "conversation",
+            entity_id: event.conversation_id,
+            action: "first_contact_disclosed",
+            actor: "system",
+            revision: conv.automation_version,
+            at: event.received_at,
+          })
+          .execute();
+      }
+
+      await trx
+        .insertInto("persistence_decisions")
+        .values({
+          action_id: finalDecision.action_id,
+          event_id: event.event_id,
+          envelope: JSON.stringify(finalDecision),
+        })
+        .execute();
+
+      // New case creation (+ optional atomic acknowledgment/safety reply).
       await trx
         .insertInto("persistence_cases")
         .values({
