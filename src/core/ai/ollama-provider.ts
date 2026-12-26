@@ -160,7 +160,7 @@ export const SYSTEM_PROMPT = [
   "  (b) language is 'en',",
   "  (c) risk_flags is [] (empty),",
   "  (d) one card in approved_cards DIRECTLY answers the worker's exact question (match the exact concept/term to its own card's card_id/intent/asks — e.g. pay timing -> FAQ-PAY-DAY, payslip portal -> FAQ-PAYSLIP-LOCATION, vakantiegeld/holiday allowance -> FAQ-VAKANTIEGELD, loonheffingskorting/tax discount -> FAQ-LOONHEFFINGSKORTING, reserveringen/saved-up pay -> FAQ-RESERVERINGEN, first day items -> FAQ-FIRST-DAY, BSN -> FAQ-BSN, housing check-in -> FAQ-HOUSING-CHECKIN).",
-  "- If NO card in approved_cards covers the topic (for example: transport / 'how i will get to work' / bus / bike, parking, doctor address), you MUST set card_id=null! NEVER pick an unrelated card like FAQ-FIRST-DAY or FAQ-HOUSING-CHECKIN.",
+  "- If NO card in approved_cards covers the topic (for example: transport / 'how i will get to work' / bus / bike, parking, doctor address, or 'Loonheffing bijzonder tarief' special wage-tax rate — NEVER confuse 'Loonheffing bijzonder tarief' special tax rate with 'FAQ-LOONHEFFINGSKORTING' payroll tax credit!), you MUST set card_id=null! NEVER pick an unrelated card like FAQ-FIRST-DAY, FAQ-HOUSING-CHECKIN, or FAQ-LOONHEFFINGSKORTING.",
   "",
   "4. Strict consistency between card_id, needs_intake, and intake_question_id:",
   "- If card_id is NOT null -> MUST set needs_intake=false, intake_question_id=null, risk_flags=[], reason_code='matched_approved_card'.",

@@ -1,7 +1,7 @@
 # Spec Kit — Clarify: Owner Decisions Needed (Max 5) (`004-synthetic-payslip-examples`)
 
 - **Date:** 2026-12-27
-- **Status:** **AWAITING LUKE APPROVAL** (Planning docs only — no generator code or binary files created until approved.)
+- **Status:** **APPROVED BY LUKE (`S04-DEC-01`..`S04-DEC-05` defaults accepted, 2026-12-27).** Slice 4A implementation remains pending separate authorization (Spec 003 Slice 3B runs first).
 
 ---
 

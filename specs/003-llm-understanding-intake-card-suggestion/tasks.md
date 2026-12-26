@@ -5,7 +5,7 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 # Tasks: LLM Message Understanding, Clarifying Intake & Card Suggestion (`003-llm-understanding-intake-card-suggestion`)
 
 - **Input:** `assess.md`, `spec.md`, `clarify.md`, `contracts/llm-understanding-and-suggestions.md`, `data-model.md`, `eval-plan.md`, `plan.md`
-- **Status:** **SLICE 3A IMPLEMENTED (`T3A-01`..`T3A-06`, Luke approved `DEC-01`..`DEC-05`, 2026-12-26).** Slices 3B–3E remain pending separate authorization.
+- **Status:** **SLICE 3A MERGED (`68501d1`); SLICE 3B IMPLEMENTED (`T3B-01`..`T3B-06`, 2026-12-27).** Slices 3C–3E remain pending separate authorization.
 - **Rollback Switches (Default OFF throughout):** `CLASSIFIER_MODE=off` and `INTAKE_CONVERSATION_ENABLED=false`.
 - **Protected Paths (NEVER edit without explicit separate ENG-00 authorization):** `contracts/**`, `migrations/0001`–`0010`, `.env`, `package-lock.json`.
 
@@ -34,16 +34,16 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 **Goal:** Persist redacted `shadow` & `on` LLM understanding traces in PostgreSQL (`0` worker text/PII) and display exact "why card chosen / blocked" traces in Staff Desk `/conversations/:id` and read-only `/admin`.
 
 ### RED Tests (Write & Verify FAIL First)
-- [ ] **T3B-01** `[RED]` Add PostgreSQL integration test in `src/integration/wo6-classifier-wiring.integration.test.ts` proving `migrations/0011` up/down reversibility, persisted `llm_understanding_traces` rows in both `shadow` (zero change to worker reply) and `on` modes, zero raw worker text in DB trace columns, and timeout/malformed fail-closed trace recording.
-- [ ] **T3B-02** `[RED]` Add PostgreSQL & UI tests in `src/desk/admin-health.integration.test.ts` and `src/desk/slice4-all-conversations-ui.test.ts` verifying `GET /api/conversations/:id` and read-only `GET /api/admin/conversations/:id` return structured `understanding` trace + `intake_summary` while enforcing `I7`/`I8` restricted queue isolation and `/admin` `405` on mutations.
+- [X] **T3B-01** `[RED]` Add PostgreSQL integration test in `src/integration/wo6-classifier-wiring.integration.test.ts` proving `migrations/0011` up/down reversibility, persisted `llm_understanding_traces` rows in both `shadow` (zero change to worker reply) and `on` modes, zero raw worker text in DB trace columns, and timeout/malformed fail-closed trace recording.
+- [X] **T3B-02** `[RED]` Add PostgreSQL & UI tests in `src/desk/admin-health.integration.test.ts` and `src/core/ai/understanding-trace.test.ts` verifying `GET /api/conversations/:id` and read-only `GET /api/admin/conversations/:id` return structured `understanding` trace while enforcing `I7`/`I8` restricted queue isolation and `/admin` `405` on mutations.
 
 ### Implementation
-- [ ] **T3B-03** Add reversible `migrations/0011_llm_understanding_and_suggestions.{up,down}.sql` (creating `llm_understanding_traces`, `faq_card_suggestions`, and additive `case_intake_sessions` columns per `data-model.md`; zero edits to `0001`–`0010`) and wire into `src/core/persistence/database.ts` + `src/desk/admin-health.ts` migration probe (`0001`–`0011`).
-- [ ] **T3B-04** Persist redacted `llm_understanding_traces` inside `src/integration/stage1-pipeline.ts` for `shadow` and `on` calls (recording `error_code` on timeout/bad JSON/offline).
-- [ ] **T3B-05** Expose `understanding` trace and `intake_summary` in `src/desk/desk-store.ts` and render localized EN/NL "why card chosen / blocked" badges + intake Q&A in `desk/desk.js` (`/conversations/:id`) and read-only `desk/admin/admin.js` (`/admin` Chat Mirror).
+- [X] **T3B-03** Add reversible `migrations/0011_llm_understanding_traces.{up,down}.sql` (strictly scoped to `llm_understanding_traces` so Slice 3D suggestions stay deferred without dead tables; zero edits to `0001`–`0010`) and wire into `src/core/persistence/database.ts`, `src/vps-start.ts`, and `src/desk/admin-health.ts` migration probe (`0001`–`0011`).
+- [X] **T3B-04** Persist redacted `llm_understanding_traces` inside `src/integration/stage1-pipeline.ts` for `shadow` and `on` calls (recording `error_code` on timeout/bad JSON/offline).
+- [X] **T3B-05** Expose `understanding` trace in `src/desk/desk-store.ts` and render localized EN/NL "why card chosen / blocked" badges in `desk/desk.js` (`/conversations/:id`) and read-only `desk/admin/admin.js` (`/admin` Chat Mirror).
 
 ### Verification Gate (Slice 3B)
-- [ ] **T3B-06** Run `npm run check`, `npm test`, CI 4/4, and real browser (`1440×900` + `390×844` phone) Playwright/CDP verification against a **live HTTP + PostgreSQL server** (no mock HTTP server) proving Conversations trace and read-only Admin Mirror render cleanly.
+- [X] **T3B-06** Run `npm run check`, `npm test`, CI 4/4, 142-row 3-run `qwen3:8b` eval (`PS-10` fix + all `MG-1`..`MG-8` GREEN), and real browser (`1440×900` + `390×844` phone) CDP verification proving Conversations trace and read-only Admin Mirror render cleanly.
 
 ---
 

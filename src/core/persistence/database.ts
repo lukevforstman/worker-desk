@@ -256,6 +256,30 @@ export interface PersistenceDatabase {
     source_event_id: string;
     created_at: Date | string;
   };
+  llm_understanding_traces: {
+    trace_id: string;
+    event_id: string;
+    conversation_id: string;
+    case_id: string | null;
+    environment: Environment;
+    mode: "shadow" | "on";
+    stage: "initial" | "post_intake_recheck";
+    provider: string;
+    model: string;
+    msg_type: string | null;
+    topic: string | null;
+    card_id: string | null;
+    needs_intake: boolean;
+    intake_question_id: string | null;
+    language: string | null;
+    risk_flags: string[];
+    reason_code: string | null;
+    applied: boolean;
+    final_outcome: string;
+    error_code: string | null;
+    latency_ms: number;
+    created_at: Date | string;
+  };
 }
 
 export function openPersistenceDatabase(config: PoolConfig): Kysely<PersistenceDatabase> {
@@ -350,5 +374,16 @@ export async function migrateCaseIntakeSessions(
     direction === "up"
       ? "0010_case_intake_sessions.up.sql"
       : "0010_case_intake_sessions.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateLlmUnderstandingTraces(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0011_llm_understanding_traces.up.sql"
+      : "0011_llm_understanding_traces.down.sql";
   await runMigrationFile(db, file);
 }

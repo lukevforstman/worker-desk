@@ -22,6 +22,23 @@
       convOpenCase: "Open case", convTraceTitle: "Bot / LLM decision trace", convTraceEmpty: "No automated decisions recorded yet.",
       convNoCases: "No cases opened yet (bot-only conversation).",
       convSourceRules: "Rules", convSourceModel: "Model", convSourceUnknown: "System",
+      llmModeShadow: "Shadow", llmModeOn: "Model",
+      llmApplied: "Applied", llmNotApplied: "Shadow only", llmNeedsIntake: "Needs intake",
+      llmReasonLabels: {
+        matched_approved_card: "Matched approved card",
+        no_matching_card: "No matching card",
+        ambiguous_intent_needs_intake: "Needs clarification",
+        personal_dispute_or_request: "Personal case / dispute",
+        safety_escalation: "Safety escalation (112)",
+        sick_privacy_escalation: "Sick / welfare privacy",
+        human_requested: "Worker asked for human",
+        non_english_escalation: "Non-English escalation",
+        attachment_escalation: "Attachment escalation",
+        pii_escalation: "Sensitive data (PII)",
+        greeting_only: "Greeting only",
+        prompt_injection_blocked: "Prompt injection blocked",
+        out_of_scope_topic: "Out-of-scope topic",
+      },
       errOpenCaseExists: "An open case already exists for this conversation. Open it from the board.",
       colUnassigned: "New", colMine: "Mine", colClaimedByOthers: "Others have it", colWaiting: "Waiting", colResolved: "Done",
       showAll: "All", takenBy: "With {name}",
@@ -333,6 +350,23 @@
       convOpenCase: "Open zaak", convTraceTitle: "Bot / LLM-besluitspoor", convTraceEmpty: "Nog geen geautomatiseerde besluiten vastgelegd.",
       convNoCases: "Nog geen zaken geopend (alleen-bot gesprek).",
       convSourceRules: "Regels", convSourceModel: "Model", convSourceUnknown: "Systeem",
+      llmModeShadow: "Schaduw", llmModeOn: "Model",
+      llmApplied: "Toegepast", llmNotApplied: "Alleen schaduw", llmNeedsIntake: "Intake nodig",
+      llmReasonLabels: {
+        matched_approved_card: "Goedgekeurde kaart gevonden",
+        no_matching_card: "Geen passende kaart",
+        ambiguous_intent_needs_intake: "Verduidelijking nodig",
+        personal_dispute_or_request: "Persoonlijke zaak / geschil",
+        safety_escalation: "Veiligheidsmelding (112)",
+        sick_privacy_escalation: "Ziekte / privacy-escalatie",
+        human_requested: "Medewerker vraagt om medewerker",
+        non_english_escalation: "Niet-Engels doorgestuurd",
+        attachment_escalation: "Bijlage doorgestuurd",
+        pii_escalation: "Gevoelige gegevens (PII)",
+        greeting_only: "Alleen begroeting",
+        prompt_injection_blocked: "Prompt-injectie geblokkeerd",
+        out_of_scope_topic: "Onderwerp buiten bereik",
+      },
       errOpenCaseExists: "Er is al een open zaak voor dit gesprek. Open deze op het bord.",
       colUnassigned: "Nieuw", colMine: "Van mij", colClaimedByOthers: "Bij collega", colWaiting: "Wacht", colResolved: "Klaar",
       showAll: "Alles", takenBy: "Bij {name}",
@@ -2067,6 +2101,32 @@
     const traceHtml = trace.length
       ? trace.map((tr) => {
           const srcTxt = tr.source === "model" ? L().convSourceModel : tr.source === "rules" ? L().convSourceRules : L().convSourceUnknown;
+          const u = tr.understanding || null;
+          let understandingHtml = "";
+          if (u) {
+            const modeLbl = u.mode === "shadow" ? L().llmModeShadow : L().llmModeOn;
+            const reasonLbl = u.reason_code ? (L().llmReasonLabels?.[u.reason_code] || u.reason_code) : "";
+            const riskBadges = Array.isArray(u.risk_flags) && u.risk_flags.length
+              ? u.risk_flags.map((rf) => `<span class="dk-pill p-urgent">${esc(rf)}</span>`).join("")
+              : "";
+            const modelInfo = [u.model, u.latency_ms != null ? `${u.latency_ms} ms` : ""].filter(Boolean).join(" · ");
+            understandingHtml = `
+              <div class="dk-llm-trace" data-llm-mode="${esc(u.mode)}">
+                <div class="dk-pills">
+                  <span class="dk-pill ${u.mode === "shadow" ? "p-shadow" : "p-src"}">${esc(modeLbl)}</span>
+                  ${u.msg_type ? `<span class="dk-pill">${esc(u.msg_type)}</span>` : ""}
+                  ${u.topic ? `<span class="dk-pill">${esc(u.topic)}</span>` : ""}
+                  ${u.language ? `<span class="dk-pill">${esc(u.language)}</span>` : ""}
+                  ${u.card_id ? `<span class="dk-pill p-faq-id">${esc(u.card_id)}</span>` : ""}
+                  ${u.needs_intake ? `<span class="dk-pill">${esc(L().llmNeedsIntake)}</span>` : ""}
+                  ${u.mode === "on" && u.applied ? `<span class="dk-pill p-open">${esc(L().llmApplied)}</span>` : ""}
+                  ${u.error_code ? `<span class="dk-pill p-urgent">${esc(fmt(L().errorCodePrefix, { code: u.error_code }))}</span>` : ""}
+                  ${riskBadges}
+                </div>
+                ${reasonLbl ? `<div class="dk-llm-reason">${esc(reasonLbl)}</div>` : ""}
+                ${modelInfo ? `<small class="dk-note">${esc(modelInfo)}</small>` : ""}
+              </div>`;
+          }
           return `
             <div class="dk-trace-item">
               <div class="dk-pills">
@@ -2079,6 +2139,7 @@
                 ${tr.reply_state ? `<span class="dk-pill ${tr.reply_state === "failed" ? "p-urgent" : ""}">${esc(L().replyStateLabels[tr.reply_state] || tr.reply_state)}</span>` : ""}
                 ${tr.error_code ? `<span class="dk-pill p-urgent">${esc(fmt(L().errorCodePrefix, { code: tr.error_code }))}</span>` : ""}
               </div>
+              ${understandingHtml}
               <small class="dk-note">${esc(dayTimeOf(tr.at))}</small>
             </div>`;
         }).join("")

@@ -9,6 +9,10 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { TELEGRAM_DISCLOSURE_TEXT, TELEGRAM_OPTOUT_TEXT } from "../adapter/telegram/telegram-ingress.ts";
 import {
+  listLlmUnderstandingTracesForConversation,
+  type LlmUnderstandingTraceRecord,
+} from "../core/ai/understanding-trace-store.ts";
+import {
   getAutomationControl,
   isWithin24hReplyWindow,
   setAutomationEnabled,
@@ -1908,6 +1912,27 @@ export async function loadScopedCaseDetail(
   };
 }
 
+export type ConversationUnderstandingTrace = Pick<
+  LlmUnderstandingTraceRecord,
+  | "trace_id"
+  | "mode"
+  | "stage"
+  | "provider"
+  | "model"
+  | "msg_type"
+  | "topic"
+  | "card_id"
+  | "needs_intake"
+  | "intake_question_id"
+  | "language"
+  | "risk_flags"
+  | "reason_code"
+  | "applied"
+  | "final_outcome"
+  | "error_code"
+  | "latency_ms"
+>;
+
 export interface ConversationDecisionTraceItem {
   action_id: string;
   event_id: string;
@@ -1921,6 +1946,7 @@ export interface ConversationDecisionTraceItem {
   reply_state: string | null;
   error_code: string | null;
   case_id: string | null;
+  understanding?: ConversationUnderstandingTrace | null;
 }
 
 export interface ConversationSummaryItem {
@@ -2075,7 +2101,7 @@ async function buildConversationMirrorData(
     }
   }
 
-  const [sysRepliesRaw, decisionRowsRaw, staffRepliesRaw, tgTableProbe] = await Promise.all([
+  const [sysRepliesRaw, decisionRowsRaw, staffRepliesRaw, tgTableProbe, understandingTracesRaw] = await Promise.all([
     sql<{
       effect_id: string;
       event_id: string;
@@ -2152,7 +2178,34 @@ async function buildConversationMirrorData(
         to_regclass('public.desk_telegram_routes') IS NOT NULL AS has_routes,
         to_regclass('public.desk_telegram_updates') IS NOT NULL AS has_updates
     `.execute(db),
+    listLlmUnderstandingTracesForConversation(db, conv.conversation_id),
   ]);
+
+  const understandingByEventId = new Map<string, ConversationUnderstandingTrace>();
+  for (const tr of understandingTracesRaw) {
+    if (tr.environment !== opts.environment) continue;
+    if (unauthorizedEventIds.has(tr.event_id)) continue;
+    if (tr.case_id && unauthorizedCaseIds.has(tr.case_id)) continue;
+    understandingByEventId.set(tr.event_id, {
+      trace_id: tr.trace_id,
+      mode: tr.mode,
+      stage: tr.stage,
+      provider: tr.provider,
+      model: tr.model,
+      msg_type: tr.msg_type,
+      topic: tr.topic,
+      card_id: tr.card_id,
+      needs_intake: tr.needs_intake,
+      intake_question_id: tr.intake_question_id,
+      language: tr.language,
+      risk_flags: tr.risk_flags,
+      reason_code: tr.reason_code,
+      applied: tr.applied,
+      final_outcome: tr.final_outcome,
+      error_code: tr.error_code,
+      latency_ms: tr.latency_ms,
+    });
+  }
 
   const sysReplies = sysRepliesRaw.rows.filter((r) => {
     const rawCaseId = typeof r.envelope.case_id === "string" ? r.envelope.case_id : null;
@@ -2390,6 +2443,7 @@ async function buildConversationMirrorData(
       reply_state: row.reply_state ?? null,
       error_code: row.reply_error_code ?? null,
       case_id: linkedCaseId,
+      understanding: understandingByEventId.get(row.event_id) ?? null,
     });
   }
 

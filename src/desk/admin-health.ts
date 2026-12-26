@@ -198,6 +198,7 @@ const MIGRATION_TABLE_CHECKS: readonly MigrationCheckSpec[] = [
   { id: "0008_faq_cards_staging_approved_seed", tables: ["public.faq_cards"], faqSeedUpdatedBy: "seed:migration-0008-staging" },
   { id: "0009_faq_cards_v2", tables: ["public.faq_cards"], faqSeedUpdatedBy: "seed:migration-0009-staging" },
   { id: "0010_case_intake_sessions", tables: ["public.case_intake_sessions", "public.case_intake_answers"] },
+  { id: "0011_llm_understanding_traces", tables: ["public.llm_understanding_traces"] },
 ];
 
 export const KNOWN_MIGRATION_IDS: readonly string[] = MIGRATION_TABLE_CHECKS.map((m) => m.id);
