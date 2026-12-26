@@ -80,7 +80,8 @@ export interface Stage1CaseIntakeInput {
     action_id: string;
     event_id: string;
     conversation_id: string;
-    source: "rules";
+    source: "rules" | "model";
+    model?: { provider: string; name: string; version?: string };
     kind: "create_case" | "safety_route" | "handoff_human";
     text?: string;
     case: { sup_id: string; queue: CaseQueue; severity: CaseSeverity; summary: string };
@@ -193,12 +194,21 @@ function assertIntakeReferences(input: Stage1CaseIntakeInput): void {
       decision.case.queue === "intake" &&
       decision.case.severity === "routine");
 
+  const validSource =
+    decision.source === "rules" ||
+    (decision.source === "model" &&
+      decision.kind === "create_case" &&
+      typeof decision.model?.provider === "string" &&
+      decision.model.provider.trim().length > 0 &&
+      typeof decision.model?.name === "string" &&
+      decision.model.name.trim().length > 0);
+
   if (
     !allowedDecisionKind ||
+    !validSource ||
     decision.event_id !== event.event_id ||
     decision.conversation_id !== event.conversation_id ||
     caseRecord.conversation_id !== event.conversation_id ||
-    decision.source !== "rules" ||
     decision.validation.result !== "accepted" ||
     decision.case.sup_id !== caseRecord.sup_id ||
     decision.case.queue !== caseRecord.queue ||

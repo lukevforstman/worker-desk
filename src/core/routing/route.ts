@@ -14,6 +14,7 @@ import {
   evaluatePreRoutingPolicy,
   FIXED_SICK_CASE_SUMMARY,
   isCanonicalSickProcedureQuestion,
+  isLikelyNonEnglishMessage,
   isSickLeaveConcern,
   matchesPolicyPhrases,
   normalizePolicyText,
@@ -50,7 +51,7 @@ interface RoutingInput {
 type DecisionOnlyKind = "safety_route" | "handoff_human";
 type Decision = PersistInput["decision"];
 export type RoutingResult =
-  | { kind: "persistable"; input: PersistInput }
+  | { kind: "persistable"; input: PersistInput; unmatchedGenericIntake?: boolean }
   | { kind: "decision_only"; decision: Decision & { kind: DecisionOnlyKind } };
 
 interface CaseCandidate {
@@ -232,7 +233,20 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   }
 
   const intents = new Set(matchedCards.map((card) => card.intent));
-  if (intents.size !== 1) return makeCase(intake);
+  if (intents.size !== 1) {
+    const res = makeCase(intake);
+    const isGenericUnmatchedEnglishText =
+      intents.size === 0 &&
+      event.message_type === "text" &&
+      event.attachment_present !== true &&
+      context?.automation === "auto" &&
+      context.locale === "en" &&
+      !isLikelyNonEnglishMessage(transcript);
+    if (res.kind === "persistable" && isGenericUnmatchedEnglishText) {
+      return { ...res, unmatchedGenericIntake: true };
+    }
+    return res;
+  }
 
   const [intent] = intents;
   const fallback =

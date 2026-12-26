@@ -20,11 +20,14 @@ export type NormalizedEvent = Envelope & {
   signature_verified: true;
 };
 
+type ModelIdentity = { provider: string; name: string; version?: string };
+
 type AcceptedDecision = Envelope & {
   action_id: string;
   event_id: string;
   conversation_id: string;
-  source: "rules";
+  source: "rules" | "model";
+  model?: ModelIdentity;
   kind: string;
   faq_ref?: FaqReference;
   case?: CaseDetails & { summary: string };
@@ -73,12 +76,29 @@ export type PersistenceCheckpoint = "before_event" | "after_event" | "after_deci
 type Checkpoint = (stage: PersistenceCheckpoint) => void | Promise<void>;
 type Tx = Transaction<PersistenceDatabase>;
 
+function isValidDecisionSource(decision: AcceptedDecision): boolean {
+  if (decision.source === "rules") return true;
+  if (decision.source === "model") {
+    const m = decision.model;
+    const validModel =
+      Boolean(m) &&
+      typeof m?.provider === "string" &&
+      m.provider.trim().length > 0 &&
+      typeof m.name === "string" &&
+      m.name.trim().length > 0;
+    // Frozen contracts/action.schema.json & ADR-002: model may propose answer_faq or create_case only;
+    // safety_route and handoff_human remain rules-only.
+    return validModel && (decision.kind === "answer_faq" || decision.kind === "create_case");
+  }
+  return false;
+}
+
 function assertReferences({ event, decision, effect }: PersistInput): void {
   if (
     decision.event_id !== event.event_id ||
     decision.conversation_id !== event.conversation_id ||
     effect.value.conversation_id !== event.conversation_id ||
-    decision.source !== "rules" ||
+    !isValidDecisionSource(decision) ||
     decision.validation.result !== "accepted"
   ) throw new PersistenceRejected("references");
 
