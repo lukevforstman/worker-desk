@@ -55,6 +55,7 @@ function loadDeskHarness(opts: {
           } else if (force) classes.add(cls);
           else classes.delete(cls);
         },
+        contains(cls: string) { return classes.has(cls); },
         add(cls: string) { classes.add(cls); },
         remove(cls: string) { classes.delete(cls); },
       },
@@ -330,9 +331,11 @@ test("P0-5: Unconfirmed-reply Mark as sent requires provider_message_id input an
       await flush();
     }
 
-    // Open reconcile view
+    // Open reconcile view (even with no case selected, #dkApp must get has-case so #dkCase is visible)
     (ui.elements.get("#dkReconBtn")!.onclick as () => void)();
     await flush();
+    const appCls = ui.elements.get("#dkApp")!.classList as { contains(c: string): boolean };
+    assert.equal(appCls.contains("has-case"), true, `[${lang}] Opening Unconfirmed messages with no case selected must reveal #dkCase`);
 
     const html = String(ui.elements.get("#dkCase")!.innerHTML);
     assert.match(html, new RegExp(`data-recon-pmid="${replyId}"`), `[${lang}] Reconcile view must render provider_message_id input`);

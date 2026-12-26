@@ -1000,7 +1000,7 @@
       }
     }
     app.dataset.mode = state.mode;
-    app.classList.toggle("has-case", state.mode === "board" && Boolean(currentDetail()));
+    app.classList.toggle("has-case", state.mode === "board" && Boolean(currentDetail() || (state.showReconcile && state.data?.unknown_replies?.length)));
     app.classList.toggle("menu-open", state.menuOpen);
     const menuBtn = $("#dkMenuBtn");
     if (menuBtn) {
@@ -1027,7 +1027,7 @@
       todayBar.hidden = false;
       todayBar.innerHTML = `<button type="button" class="btn btn-danger" id="dkReconBtn">${esc(L().unconfirmedAlert)} (${unknownCount})</button>`;
       if ($("#dkReconBtn")) {
-        $("#dkReconBtn").onclick = () => { state.showReconcile = !state.showReconcile; renderCase(); };
+        $("#dkReconBtn").onclick = () => { state.showReconcile = !state.showReconcile; render(); };
       }
     } else {
       todayBar.innerHTML = "";
