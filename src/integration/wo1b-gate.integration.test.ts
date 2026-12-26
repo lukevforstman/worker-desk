@@ -384,6 +384,17 @@ test("WO-1b PG 3: WO-1a foundation proven on real PostgreSQL (transcript redacti
   await resetSchema();
   const fixedNow = () => new Date("2026-12-26T12:00:00.000Z");
 
+  // Seed parent persistence_conversations row required by desk_transcripts FK.
+  await db
+    .insertInto("persistence_conversations")
+    .values({
+      conversation_id: "conv_wo1b_tr",
+      environment: "local",
+      inbox_id: "inbox-wo1b-local",
+      worker_ref: "worker:wo1b_tr",
+    })
+    .execute();
+
   // 1. Transcript redaction in desk_transcripts
   const samples: Array<{ ref: string; raw: string; expected: string }> = [
     { ref: "tr-cold-1", raw: "the heating is broken and our house is cold", expected: "the heating is broken and our house is cold" },
