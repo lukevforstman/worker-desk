@@ -29,6 +29,17 @@ import {
   recordTelegramUpdateReceipt,
   saveTelegramRoute,
 } from "../adapter/telegram/telegram-store.ts";
+import {
+  parseModelIdentity,
+  type ClassifierErrorCode,
+  type ClassifierLogEvent,
+  type ClassifierMode,
+  type ClassifierTelemetry,
+} from "../core/ai/classifier-runtime.ts";
+import {
+  evaluateWithModelGuardrails,
+  type ModelProvider,
+} from "../core/ai/model-provider.ts";
 import { isAutomationEnabled } from "../core/cases/controls.ts";
 import {
   persistStage1CaseIntake,
@@ -57,12 +68,23 @@ export { SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT, SYNTHETIC_PAYROLL_ACK_TEXT };
 
 export type FaqIntakeCheckpoint = (stage: "after_faq_effect" | "after_timestamp") => void | Promise<void>;
 
+export interface Stage1ClassifierOption {
+  mode: ClassifierMode;
+  provider?: ModelProvider | null;
+  telemetry?: ClassifierTelemetry;
+  onClassifierEvent?: (event: ClassifierLogEvent) => void;
+  /** Optional test hook invoked immediately after classifier evaluation and before DB persistence. */
+  afterClassify?: () => void | Promise<void>;
+}
+
 export interface Stage1InboundSinkDeps {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
   /** Optional dynamic environment-scoped FAQ loader (e.g. PostgreSQL faq_cards). */
   loadCards?: (environment: Environment) => Promise<readonly RoutingCard[]>;
   resolveContext: (event: InboundEvent) => RoutingContext | Promise<RoutingContext | undefined> | undefined;
+  /** Optional Stage 2 classifier configuration (WO-6). Strictly OFF unless mode is "shadow" or "on" with a provider. */
+  classifier?: Stage1ClassifierOption;
   /** Optional approved first-contact disclosure text (FR-01). When set, prepended once atomically on first reply. */
   firstContactDisclosureText?: string;
   now?: () => Date;
@@ -445,9 +467,243 @@ export function createStage1InboundSink(
       return null;
     }
 
-    if (routed.input.effect.kind === "case") {
-      const caseEnv = routed.input.effect.value as unknown as CaseEnvelopeRecord;
-      const decision = routed.input.decision;
+    // WO-6: Gated Stage 2 classifier (default OFF). Runs ONLY when:
+    //   - fixed rules fell through to generic unmatched English text (unmatchedGenericIntake === true),
+    //   - global kill switch AND conversation automation are both ON/auto,
+    //   - classifier mode is explicitly "shadow" or "on" with a configured provider.
+    // Runs strictly BEFORE any PostgreSQL write transaction, with zero retry loop.
+    let activeRoutedInput = routed.input;
+    let freshGlobalAutomationEnabled = globalAutomationEnabled;
+    let freshConversationAutomationState = existingConv?.automation_state ?? null;
+
+    const cls = deps.classifier;
+    if (
+      routed.unmatchedGenericIntake === true &&
+      globalAutomationEnabled &&
+      effectiveContext?.automation === "auto" &&
+      cls &&
+      cls.mode !== "off" &&
+      cls.provider
+    ) {
+      const startedAtMs = Date.now();
+      const guarded = await evaluateWithModelGuardrails(
+        {
+          raw_worker_text: transcript?.body ?? "",
+          automation: "auto",
+          kill_switch_enabled: true,
+          environment: event.environment,
+          attachment_present: event.attachment_present === true,
+          message_type: event.message_type,
+          locale_hint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+          approved_english_cards: activeCards,
+          now: currentNow,
+        },
+        cls.provider,
+      );
+      const latencyMs = Math.max(0, Date.now() - startedAtMs);
+      const providerErr = cls.telemetry?.consumeLastProviderError() ?? null;
+      const modelId = parseModelIdentity(cls.provider.name);
+
+      let errorCode: ClassifierErrorCode | null = null;
+      if (guarded.outcome === "fallback_intake") {
+        errorCode = providerErr ?? guarded.reason;
+      }
+
+      const rawOutcomeLabel =
+        guarded.outcome === "accepted_faq"
+          ? "accepted_faq"
+          : guarded.outcome === "classified_case"
+            ? `classified_case:${guarded.classification.type}`
+            : guarded.outcome === "fallback_intake"
+              ? `fallback_intake:${errorCode ?? guarded.reason}`
+              : guarded.outcome;
+      const outcomeLabel = cls.mode === "shadow" ? `shadow:${rawOutcomeLabel}` : rawOutcomeLabel;
+
+      if (cls.afterClassify) {
+        await cls.afterClassify();
+      }
+
+      // Re-check durable kill switch & conversation takeover right after the async model call (I4 + kill-switch race).
+      freshGlobalAutomationEnabled = await isAutomationEnabled(deps.db, event.environment);
+      const latestConv = await deps.db
+        .selectFrom("persistence_conversations")
+        .select(["automation_state"])
+        .where("conversation_id", "=", event.conversation_id)
+        .executeTakeFirst();
+      freshConversationAutomationState = latestConv?.automation_state ?? null;
+
+      let appliedFaq = false;
+      let applied = false;
+
+      if (cls.mode === "on") {
+        const allowModelAction = freshGlobalAutomationEnabled && freshConversationAutomationState !== "human";
+        if (guarded.outcome === "accepted_faq") {
+          if (allowModelAction) {
+            const faqRef = { card_id: guarded.card_id, version: guarded.card_version, locale: "en" };
+            const createdAt = currentNow.toISOString();
+            const actionId = nextId();
+            const modelFaqInput: PersistInput = {
+              event: routed.input.event,
+              decision: {
+                schema_version: "1.0",
+                action_id: actionId,
+                event_id: event.event_id,
+                conversation_id: event.conversation_id,
+                source: "model",
+                model: modelId,
+                kind: "answer_faq",
+                faq_ref: faqRef,
+                text: guarded.send_text,
+                validation: { result: "accepted", reasons: [] },
+                created_at: createdAt,
+              },
+              effect: {
+                kind: "reply",
+                value: {
+                  schema_version: "1.0",
+                  reply_id: nextId(),
+                  conversation_id: event.conversation_id,
+                  source_event_id: event.event_id,
+                  action_id: actionId,
+                  idempotency_key: `${event.dedupe_key}:faq`,
+                  kind: "faq",
+                  faq: faqRef,
+                  actor: "system",
+                  state: "pending",
+                  provider_message_id: null,
+                  history: [{ state: "pending", source: "core", at: createdAt }],
+                  created_at: createdAt,
+                },
+              },
+            };
+            try {
+              const persisted = await persistStage1FaqAtomic(deps.db, modelFaqInput, {
+                checkpoint: deps.faqCheckpoint,
+                firstContactDisclosureText: deps.firstContactDisclosureText,
+                onBeforeCommit: deps.onBeforeCommit
+                  ? async (trx, committed) => {
+                      const txReceipt: DurableReceipt = {
+                        status: committed.status,
+                        dedupe_key: event.dedupe_key,
+                        environment: event.environment,
+                        inbox_id: event.inbox_id,
+                        worker_ref: event.worker_ref,
+                        conversation_id: event.conversation_id,
+                        event_id: committed.event_id,
+                        action_id: committed.action_id,
+                        effect: committed.effect,
+                      };
+                      await deps.onBeforeCommit!(trx, { event, receipt: txReceipt, input: sinkInput });
+                    }
+                  : undefined,
+              });
+              appliedFaq = true;
+              applied = true;
+              cls.telemetry?.record({
+                mode: "on",
+                outcome: outcomeLabel,
+                latencyMs,
+                errorCode: null,
+                at: currentNow,
+                appliedFaq: true,
+                fallback: false,
+              });
+              cls.onClassifierEvent?.({
+                mode: "on",
+                provider: modelId.provider,
+                model: modelId.name,
+                outcome: outcomeLabel,
+                latency_ms: latencyMs,
+                error_code: null,
+                card_id: guarded.card_id,
+                applied: true,
+                at: currentNow.toISOString(),
+              });
+              const receipt: DurableReceipt = {
+                status: persisted.status,
+                dedupe_key: event.dedupe_key,
+                environment: event.environment,
+                inbox_id: event.inbox_id,
+                worker_ref: event.worker_ref,
+                conversation_id: event.conversation_id,
+                event_id: persisted.event_id,
+                action_id: persisted.action_id,
+                effect: persisted.effect,
+              };
+              deps.onReceipt?.(receipt);
+              return receipt;
+            } catch (err) {
+              // Concurrent human takeover (I4) or kill-switch-off under FOR UPDATE -> fall back to case intake cleanly.
+              if (!(err instanceof PersistenceRejected)) throw err;
+              freshGlobalAutomationEnabled = await isAutomationEnabled(deps.db, event.environment);
+              const recheckConv = await deps.db
+                .selectFrom("persistence_conversations")
+                .select(["automation_state"])
+                .where("conversation_id", "=", event.conversation_id)
+                .executeTakeFirst();
+              freshConversationAutomationState = recheckConv?.automation_state ?? null;
+              errorCode = "takeover_or_killswitch";
+            }
+          } else {
+            errorCode = "takeover_or_killswitch";
+          }
+        } else if (guarded.outcome === "classified_case" && routed.input.effect.kind === "case") {
+          const baseCase = routed.input.effect.value as unknown as CaseEnvelopeRecord;
+          const updatedCase: CaseEnvelopeRecord = {
+            ...baseCase,
+            sup_id: guarded.sup_id,
+            queue: guarded.queue,
+            severity: guarded.severity,
+            visibility: guarded.queue === "restricted_welfare" ? "restricted" : "queue",
+          };
+          activeRoutedInput = {
+            event: routed.input.event,
+            decision: {
+              ...routed.input.decision,
+              source: "model",
+              model: modelId,
+              kind: "create_case",
+              case: {
+                sup_id: guarded.sup_id,
+                queue: guarded.queue,
+                severity: guarded.severity,
+                summary: guarded.summary,
+              },
+            },
+            effect: {
+              kind: "case",
+              value: updatedCase as unknown as Extract<PersistInput["effect"], { kind: "case" }>["value"],
+            },
+          };
+          applied = true;
+        }
+      }
+
+      cls.telemetry?.record({
+        mode: cls.mode,
+        outcome: errorCode === "takeover_or_killswitch" ? `${cls.mode}:takeover_or_killswitch` : outcomeLabel,
+        latencyMs,
+        errorCode,
+        at: currentNow,
+        appliedFaq,
+        fallback: guarded.outcome === "fallback_intake" || errorCode === "takeover_or_killswitch",
+      });
+      cls.onClassifierEvent?.({
+        mode: cls.mode,
+        provider: modelId.provider,
+        model: modelId.name,
+        outcome: errorCode === "takeover_or_killswitch" ? `${cls.mode}:takeover_or_killswitch` : outcomeLabel,
+        latency_ms: latencyMs,
+        error_code: errorCode,
+        card_id: guarded.outcome === "accepted_faq" ? guarded.card_id : null,
+        applied,
+        at: currentNow.toISOString(),
+      });
+    }
+
+    if (activeRoutedInput.effect.kind === "case") {
+      const caseEnv = activeRoutedInput.effect.value as unknown as CaseEnvelopeRecord;
+      const decision = activeRoutedInput.decision;
       const decisionKind = decision.kind as "create_case" | "safety_route" | "handoff_human";
       const caseDetails = decision.case as {
         sup_id: string;
@@ -461,8 +717,8 @@ export function createStage1InboundSink(
       // When a human operator has already taken over the conversation (automation_state === 'human'),
       // only urgent SUP-12 safety ("Call 112") still queues an automatic reply (never routine notices).
       const shouldQueueNotice =
-        globalAutomationEnabled &&
-        (existingConv?.automation_state !== "human" || caseEnv.sup_id === "SUP-12");
+        freshGlobalAutomationEnabled &&
+        (freshConversationAutomationState !== "human" || caseEnv.sup_id === "SUP-12");
       const selectedNotice = shouldQueueNotice
         ? selectCaseWorkerNotice({
             supId: caseEnv.sup_id,
@@ -492,7 +748,7 @@ export function createStage1InboundSink(
         : undefined;
 
       const intakeInput: Stage1CaseIntakeInput = {
-        event: routed.input.event,
+        event: activeRoutedInput.event,
         decision: {
           ...decision,
           kind: decisionKind,
@@ -604,6 +860,7 @@ export function createStage1TelegramIngress(
     db: deps.db,
     cards: deps.cards,
     loadCards: deps.loadCards,
+    classifier: deps.classifier,
     now: deps.now,
     nextId: deps.nextId,
     caseCheckpoint: deps.caseCheckpoint,

@@ -9,6 +9,11 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sql, type Kysely } from "kysely";
+import {
+  resolveClassifierHealthFromEnv,
+  type ClassifierHealthState,
+  type ClassifierTelemetry,
+} from "../core/ai/classifier-runtime.ts";
 import { evaluateFaqCardEligibility, getFaqExpiryStatus } from "../core/faq/faq-resolver.ts";
 import type { Environment, PersistenceDatabase } from "../core/persistence/database.ts";
 
@@ -72,6 +77,7 @@ export interface AdminHealthSnapshot {
     automation_enabled: boolean | null;
     updated_at: string | null;
   };
+  classifier: ClassifierHealthState;
   faq_sync: {
     table_present: boolean;
     environment: Environment;
@@ -111,6 +117,7 @@ export interface AdminHealthConfig {
   startedAt?: Date;
   probeLocalHealth?: (url: string) => Promise<LocalServiceProbeResult>;
   probeTelegramWebhook?: (botToken: string) => Promise<TelegramWebhookProbeResult>;
+  classifierTelemetry?: ClassifierTelemetry;
 }
 
 const MIGRATION_TABLE_CHECKS: ReadonlyArray<{ id: string; tables: readonly string[] }> = [
@@ -712,6 +719,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       pending,
     },
     bot,
+    classifier: cfg.classifierTelemetry ? cfg.classifierTelemetry.snapshot() : resolveClassifierHealthFromEnv(env),
     faq_sync: faqSync,
     recent_errors: {
       status: outboxErrorsStatus,

@@ -51,6 +51,15 @@
       cardBot: "Automatic Replies (Bot)",
       botState: "Bot status",
       lastUpdated: "Last updated",
+      cardClassifier: "Classifier (Stage 2)",
+      clsMode: "Mode",
+      clsModeOff: "Off",
+      clsModeShadow: "Shadow",
+      clsModeOn: "On",
+      clsModel: "Model",
+      clsLatency: "Last latency",
+      clsLastError: "Last error",
+      clsCalls: "Calls",
       cardFaq: "FAQ Sync State",
       faqTable: "FAQ store",
       faqCurrentEnv: "Cards in this environment",
@@ -122,6 +131,15 @@
       cardBot: "Automatische Antwoorden (Bot)",
       botState: "Bot-status",
       lastUpdated: "Laatst bijgewerkt",
+      cardClassifier: "Classificatie (Fase 2)",
+      clsMode: "Modus",
+      clsModeOff: "Uit",
+      clsModeShadow: "Schaduw",
+      clsModeOn: "Aan",
+      clsModel: "Model",
+      clsLatency: "Laatste reactietijd",
+      clsLastError: "Laatste fout",
+      clsCalls: "Aanroepen",
       cardFaq: "FAQ-synchronisatie",
       faqTable: "FAQ-opslag",
       faqCurrentEnv: "Kaarten in deze omgeving",
@@ -228,6 +246,27 @@
           ? badge("warn", t.statusPaused)
           : badge("err", t.statusUnavailable);
 
+    const cls = data.classifier || {
+      mode: "off",
+      provider: "none",
+      model: null,
+      timeout_ms: 8000,
+      calls_total: 0,
+      shadow_calls_total: 0,
+      applied_faq_total: 0,
+      fallback_total: 0,
+      last_outcome: null,
+      last_latency_ms: null,
+      last_error: null,
+      last_called_at: null,
+    };
+    const clsModeText = cls.mode === "on" ? t.clsModeOn : cls.mode === "shadow" ? t.clsModeShadow : t.clsModeOff;
+    const clsBadge = cls.last_error
+      ? badge("warn", clsModeText)
+      : cls.mode === "on"
+        ? badge("ok", clsModeText)
+        : badge("muted", clsModeText);
+
     const faq = data.faq_sync;
     const faqExpired = Number(faq.expired_cards_count ?? 0);
     const faqExpiringSoon = Number(faq.expiring_within_30d_count ?? 0);
@@ -329,6 +368,20 @@
         <dl class="adm-kv">
           <dt>${esc(t.botState)}</dt><dd>${esc(bot.status === "on" ? t.statusOn : bot.status === "paused" ? t.statusPaused : t.statusUnavailable)}</dd>
           <dt>${esc(t.lastUpdated)}</dt><dd>${esc(formatTime(bot.updated_at))}</dd>
+        </dl>
+      </section>
+
+      <section class="adm-card" data-card="classifier">
+        <div class="adm-card-hdr">
+          <h2>${esc(t.cardClassifier)}</h2>
+          ${clsBadge}
+        </div>
+        <dl class="adm-kv">
+          <dt>${esc(t.clsMode)}</dt><dd>${esc(clsModeText)}</dd>
+          <dt>${esc(t.clsModel)}</dt><dd>${esc(cls.model || t.notConfigured)}</dd>
+          <dt>${esc(t.clsLatency)}</dt><dd>${esc(cls.last_latency_ms != null ? `${cls.last_latency_ms} ms` : t.none)}</dd>
+          <dt>${esc(t.clsLastError)}</dt><dd>${esc(cls.last_error || t.none)}</dd>
+          <dt>${esc(t.clsCalls)}</dt><dd>${esc(cls.calls_total)}</dd>
         </dl>
       </section>
 

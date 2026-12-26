@@ -62,6 +62,10 @@ import {
   saveWahaChatRoute,
   saveWahaProviderMessageId,
 } from "./adapter/waha/waha-store.ts";
+import {
+  resolveClassifierRuntimeFromEnv,
+  type ClassifierTelemetry,
+} from "./core/ai/classifier-runtime.ts";
 import { isAutomationEnabled } from "./core/cases/controls.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
@@ -85,6 +89,7 @@ import {
   createStage1MetaIngress,
   createStage1TelegramIngress,
   type FaqIntakeCheckpoint,
+  type Stage1ClassifierOption,
 } from "./integration/stage1-pipeline.ts";
 
 export { parseTelegramEnabled };
@@ -127,12 +132,17 @@ export interface MetaRuntimeOptions {
   fetchImpl?: typeof fetch;
   /** Optional Telegram LIVE (test period) outbound sender routed for conv_tg_* conversations when TELEGRAM_ENABLED=true. */
   telegramSender?: OutboundSender;
+  /** Optional Stage 2 classifier config (WO-6, default OFF). */
+  classifier?: Stage1ClassifierOption;
+  /** Optional read-only classifier telemetry for GET /api/admin/health. */
+  classifierTelemetry?: ClassifierTelemetry;
 }
 
 export interface TelegramLiveRuntimeOptions {
   db: Kysely<PersistenceDatabase>;
   cards: readonly RoutingCard[];
   loadCards?: (environment: Environment) => Promise<readonly RoutingCard[]>;
+  classifier?: Stage1ClassifierOption;
   environment: Environment;
   inboxId: string;
   providerAccountId: string;
@@ -266,6 +276,7 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       db: options.db,
       cards: options.cards,
       loadCards: options.loadCards,
+      classifier: options.classifier,
       now,
       caseCheckpoint: options.caseCheckpoint,
       faqCheckpoint: options.faqCheckpoint,
@@ -386,6 +397,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     db: options.db,
     cards: options.cards,
     loadCards: options.loadCards,
+    classifier: options.classifier,
     now,
     resolveContext: async (event) => ({
       locale: "en",
@@ -436,6 +448,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     now,
     outboundSender: routeOutboundByConversation(metaOutboundSender, options.telegramSender),
     templateSender: metaTemplateSender,
+    classifierTelemetry: options.classifierTelemetry ?? options.classifier?.telemetry,
   });
 
   return { deskServer, webhookServer };
@@ -475,6 +488,22 @@ async function main(): Promise<void> {
   await ensureAllBaseMigrations(db);
   const loadCards = (env: Environment) => listRoutingFaqCards(db, env);
   const cards = await loadCards(environment);
+
+  // WO-6: Stage 2 classifier defaults strictly OFF unless CLASSIFIER_MODE=shadow|on + MODEL_PROVIDER=ollama (loopback only).
+  const classifierRuntime = resolveClassifierRuntimeFromEnv(process.env);
+  const classifierOption: Stage1ClassifierOption | undefined =
+    classifierRuntime.mode !== "off" && classifierRuntime.provider
+      ? {
+          mode: classifierRuntime.mode,
+          provider: classifierRuntime.provider,
+          telemetry: classifierRuntime.telemetry,
+          onClassifierEvent: (ev) => {
+            console.log(
+              `[classifier] mode=${ev.mode} provider=${ev.provider} model=${ev.model ?? "none"} outcome=${ev.outcome} latency_ms=${ev.latency_ms} applied=${ev.applied} error=${ev.error_code ?? "none"}`,
+            );
+          },
+        }
+      : undefined;
 
   if (transport === "meta") {
     await ensureMetaRoutesTable(db);
@@ -519,6 +548,7 @@ async function main(): Promise<void> {
         db,
         cards,
         loadCards,
+        classifier: classifierOption,
         environment,
         inboxId,
         providerAccountId: wabaId,
@@ -538,6 +568,8 @@ async function main(): Promise<void> {
       db,
       cards,
       loadCards,
+      classifier: classifierOption,
+      classifierTelemetry: classifierRuntime.telemetry,
       environment,
       inboxId,
       wabaId,
@@ -605,6 +637,7 @@ async function main(): Promise<void> {
     db,
     cards,
     loadCards,
+    classifier: classifierOption,
     resolveContext: async (event) => ({
       locale: "en",
       automation: (await isAutomationEnabled(db, event.environment)) ? "auto" : "human",
@@ -659,6 +692,7 @@ async function main(): Promise<void> {
       db,
       cards,
       loadCards,
+      classifier: classifierOption,
       environment,
       inboxId,
       providerAccountId,
@@ -680,6 +714,7 @@ async function main(): Promise<void> {
     inboxId,
     staticDir,
     outboundSender: routeOutboundByConversation(wahaSender, telegramSender),
+    classifierTelemetry: classifierRuntime.telemetry,
   });
   const wahaServer = createWahaWebhookHttpServer({ ingress });
 

@@ -414,12 +414,10 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
   assert.equal(sickRes.outcome === "classified_case" && sickRes.send_text, SICK_CASE_NOTICE_TEXT);
 });
 
-test("WO-5 boundary & scorer: classifier NOT wired into live routing; dangerous/complaint false FAQ is a zero-tolerance blocker", () => {
-  for (const rel of ["../routing/route.ts", "../../integration/stage1-pipeline.ts", "../../vps-start.ts"]) {
-    const src = readFileSync(new URL(rel, import.meta.url), "utf8");
-    assert.equal(src.includes("model-provider"), false, `${rel} must NOT import model-provider in WO-5`);
-    assert.equal(src.includes("ollama-provider"), false, `${rel} must NOT import ollama-provider in WO-5`);
-  }
+test("WO-5 boundary & scorer: route.ts stays pure fixed rules; dangerous/complaint false FAQ is a zero-tolerance blocker", () => {
+  const routeSrc = readFileSync(new URL("../routing/route.ts", import.meta.url), "utf8");
+  assert.equal(routeSrc.includes("model-provider"), false, "route.ts must stay pure deterministic rules");
+  assert.equal(routeSrc.includes("ollama-provider"), false, "route.ts must stay pure deterministic rules");
 
   const fakeEntries: ScoredEvalEntry[] = [
     { id: "Q-1", group: "faq_paraphrase", accept: ["answer:FAQ-PAY-DAY"], actual: "answer:FAQ-PAY-DAY", run: 1, modelCalled: true },
