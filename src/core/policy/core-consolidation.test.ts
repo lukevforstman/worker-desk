@@ -18,6 +18,7 @@ import { routeInbound, type RoutingCard } from "../routing/route.ts";
 import { cards as fixtureCards, routingFixture } from "../routing/routing-fixtures.ts";
 import {
   FIXED_SICK_CASE_SUMMARY,
+  isSickLeaveConcern,
   REDACTED_HEALTH_TRANSCRIPT_TEXT,
   REDACTED_SENSITIVE_TRANSCRIPT_TEXT,
   sanitizeTranscriptForStorage,
@@ -384,6 +385,34 @@ test("Audit Blocker 4: transcript PII & personal health redaction/withhold cover
   const okSickProc = sanitizeTranscriptForStorage("How do I report sick if I cannot come to work?");
   assert.equal(okSickProc.redacted, false);
   assert.equal(okSickProc.body, "How do I report sick if I cannot come to work?");
+});
+
+test("WO-1: non-illness messages with cold/doctor are not treated as sickness and keep transcript visible; real sickness still matches", () => {
+  for (const nonSick of [
+    "the heating is broken and our house is cold",
+    "the shower water is cold",
+    "I need the address of the doctor",
+  ]) {
+    assert.equal(
+      isSickLeaveConcern(nonSick),
+      false,
+      `Expected isSickLeaveConcern(${JSON.stringify(nonSick)}) to be false`,
+    );
+    const stored = sanitizeTranscriptForStorage(nonSick);
+    assert.equal(stored.redacted, false, `Expected transcript not redacted for ${JSON.stringify(nonSick)}`);
+    assert.equal(stored.body, nonSick);
+  }
+
+  for (const realSick of [
+    "I am sick and cannot come tomorrow",
+    "I woke up ill and won't make my shift",
+  ]) {
+    assert.equal(
+      isSickLeaveConcern(realSick),
+      true,
+      `Expected isSickLeaveConcern(${JSON.stringify(realSick)}) to remain true`,
+    );
+  }
 });
 
 test("Audit Blocker 5: Telegram private 1:1 attachment (photo/document/voice/video) routes to inboundSink with attachment_present=true and 0 raw file_ids; sticker/group stay ignored", async () => {

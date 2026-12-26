@@ -127,7 +127,7 @@ export function isCanonicalSickProcedureQuestion(rawText: string): boolean {
 }
 
 const SICK_CONCERN_PATTERN =
-  /\b(sick|ill|illness|unwell|fever|vomit(?:ing)?|nausea|cough(?:ing)?|flu|influenza|covid|migraine|headache|stomachache|diarrhea|cold|doctor|hospital|gp|huisarts|ziek|ziekmelden|ziekte|koorts|misselijk|griep|verkouden|chory|chora|choroba|goraczka|bolnav|bolnava|febra|absent|absence|cant\s+come|cannot\s+come|wont\s+make\s+(?:my\s+)?shift|cannot\s+make\s+(?:my\s+)?shift|unable\s+to\s+work|not\s+feeling\s+well|feeling\s+unwell)\b/i;
+  /\b(sick|ill|illness|unwell|fever|vomit(?:ing)?|nausea|cough(?:ing)?|flu|influenza|covid|migraine|headache|stomachache|diarrhea|hospital|ziek|ziekmelden|ziekte|koorts|misselijk|griep|verkouden|chory|chora|choroba|goraczka|bolnav|bolnava|febra|cant\s+come|cannot\s+come|wont\s+make\s+(?:my\s+)?shift|cannot\s+make\s+(?:my\s+)?shift|unable\s+to\s+work|not\s+feeling\s+well|feeling\s+unwell)\b/i;
 
 export function isSickLeaveConcern(rawText: string): boolean {
   const norm = normalizePolicyText(rawText);
