@@ -442,6 +442,7 @@ test("WO-1b PG 3: WO-1a foundation proven on real PostgreSQL (transcript redacti
     environment: "staging",
     inboxId: "inbox-wo1b-staging",
     now: fixedNow,
+    env: { DESK_STAFF_PASSWORD_JOOST: "synth-wo1b-joost-pass" },
   });
   await new Promise<void>((resolve) => deskServer.listen(0, "127.0.0.1", () => resolve()));
   const port = (deskServer.address() as AddressInfo).port;
@@ -450,7 +451,7 @@ test("WO-1b PG 3: WO-1a foundation proven on real PostgreSQL (transcript redacti
     const login = await fetch(`${baseUrl}/api/auth/login`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "joost", password: "joost" }),
+      body: JSON.stringify({ username: "joost", password: "synth-wo1b-joost-pass" }),
     });
     assert.equal(login.status, 200);
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;

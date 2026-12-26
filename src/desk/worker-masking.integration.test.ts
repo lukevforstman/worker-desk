@@ -48,11 +48,13 @@ class MaskingPostgres extends PostgreSqlContainer {
   }
 }
 
+const TEST_STAGING_JOOST_PASS = "synth-masking-joost-pass";
+
 async function loginAsJoost(baseUrl: string): Promise<string> {
   const res = await fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "joost", password: "joost" }),
+    body: JSON.stringify({ username: "joost", password: TEST_STAGING_JOOST_PASS }),
   });
   assert.equal(res.status, 200);
   return (res.headers.get("set-cookie") ?? "").split(";")[0]!;
@@ -374,7 +376,12 @@ test("Backend masking: fallback profile and legacy DB rows never emit 'Worker wo
     profile: { displayName: "Worker", maskedPhone: "+31 6 **** 4821" },
   });
 
-  const server = createDeskServer({ db, environment: "staging", inboxId });
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId,
+    env: { DESK_STAFF_PASSWORD_JOOST: TEST_STAGING_JOOST_PASS },
+  });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 

@@ -624,6 +624,8 @@ test("7. Staff Desk I7 RBAC for intake_summary & Admin Health read-only intake c
     env: {
       DESK_ADMIN_USERNAME: "synthadmin",
       DESK_ADMIN_PASSWORD: "synthadmin-pass",
+      DESK_STAFF_PASSWORD_JOOST: "synth-intake-joost-pass",
+      DESK_STAFF_PASSWORD_ELVIJS: "synth-intake-elvijs-pass",
       INTAKE_CONVERSATION_ENABLED: "false",
       CLASSIFIER_MODE: "off",
     },
@@ -648,7 +650,7 @@ test("7. Staff Desk I7 RBAC for intake_summary & Admin Health read-only intake c
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
     // I7 RBAC: elvijs does NOT have payroll queue -> 403 on payroll case & zero leak in /api/cases
-    const elvijsCookie = await loginCookie(baseUrl, "elvijs", "elvijs");
+    const elvijsCookie = await loginCookie(baseUrl, "elvijs", "synth-intake-elvijs-pass");
     const forbiddenRes = await fetch(`${baseUrl}/api/cases/${completedPaySession.case_id}`, {
       headers: { cookie: elvijsCookie },
     });
@@ -658,7 +660,7 @@ test("7. Staff Desk I7 RBAC for intake_summary & Admin Health read-only intake c
     assert.ok(!elvijsListText.includes("6 hours are missing"), "Payroll intake answer must never leak to elvijs");
 
     // Authorized staff (joost) gets 200 with structured intake_summary + board intake_badge
-    const joostCookie = await loginCookie(baseUrl, "joost", "joost");
+    const joostCookie = await loginCookie(baseUrl, "joost", "synth-intake-joost-pass");
     const detailRes = await fetch(`${baseUrl}/api/cases/${completedPaySession.case_id}`, {
       headers: { cookie: joostCookie },
     });

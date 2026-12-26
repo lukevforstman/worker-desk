@@ -498,11 +498,17 @@ test("WO-4 PG 4, 5, 6, 7: FAQ-WELCOME serves EN greeting, non-EN opens human + E
   assert.equal(casesAfterConflict.length, 2, "Conflicting approved cards must fail closed to human case (1 NL + 1 conflict)");
 
   // 4. Desk HTTP /api/faqs exposes synthetic=true + expiry_status on every card
-  const deskServer = createDeskServer({ db, environment: "staging", inboxId: "inbox-wo4-staging", now: fixedNow });
+  const deskServer = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: "inbox-wo4-staging",
+    now: fixedNow,
+    env: { DESK_STAFF_PASSWORD_JOOST: "synth-wo4-joost-pass" },
+  });
   await new Promise<void>((r) => deskServer.listen(0, "127.0.0.1", r));
   const deskUrl = `http://127.0.0.1:${(deskServer.address() as AddressInfo).port}`;
   try {
-    const cookie = await loginAs(deskUrl, "joost", "joost");
+    const cookie = await loginAs(deskUrl, "joost", "synth-wo4-joost-pass");
     const res = await fetch(`${deskUrl}/api/faqs`, { headers: { cookie } });
     assert.equal(res.status, 200);
     const body = (await res.json()) as {

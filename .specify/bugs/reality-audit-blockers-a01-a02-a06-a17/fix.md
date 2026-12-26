@@ -26,7 +26,8 @@ Closed the critical and high reality-audit blockers before any further staging d
 | `src/desk/desk.integration.test.ts` | modified | Added PostgreSQL HTTP integration test verifying staging fail-closed auth, env password login, and `429` backoff. |
 | `src/core/policy/wo3-always-reply.test.ts` | modified | Added A02 assertions verifying zero `[SYNTHETIC]` prefix and zero SLA promise across all `selectCaseWorkerNotice()` paths. |
 | `src/core/ai/ollama-provider.test.ts`, `src/core/ai/wo6-classifier-wiring.test.ts` | modified | Replaced real VPS IP with RFC 5737 `203.0.113.10`. |
-| `src/desk/admin-health.integration.test.ts`, `.specify/bugs/*/assessment.md` | modified | Replaced live staging hostname with `staging.example.invalid`. |
+| `src/desk/admin-health.integration.test.ts`, `.specify/bugs/*/assessment.md` | modified | Replaced live staging hostname with `staging.example.invalid`; updated staging auth test fixtures to pass synthetic env passwords. |
+| `src/integration/wo1b-gate.integration.test.ts`, `src/core/cases/faq-staging-serving.integration.test.ts`, `src/core/cases/wo4-faq-cards-v2.integration.test.ts`, `src/desk/worker-masking.integration.test.ts`, `src/integration/intake-conversation.integration.test.ts` | modified | Passed explicit synthetic `DESK_STAFF_PASSWORD_*` env vars to staging `createDeskServer` test fixtures so fail-closed staging auth is respected across all PG integration suites. |
 | `STATE.md`, `README.md`, `AGENTS.md`, `.env.example` | modified | Synced truth docs to post-PR #67 `e8d31ba`, `0001`–`0010` migrations, and complete variable names list (zero values). |
 | `specs/002-desk-nav-controls-foundation/**` | added | Committed clean Spec 002 Slice 1 specification, plan, data model, contracts, quickstart, checklist, and tasks. |
 

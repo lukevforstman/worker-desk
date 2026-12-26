@@ -42,6 +42,16 @@ let db: ReturnType<typeof openPersistenceDatabase> | undefined;
 
 const TEST_ADMIN_USER = "ops-admin-test";
 const TEST_ADMIN_PASS = "SynthAdminPass-99!";
+const TEST_STAGING_STAFF_PASSWORDS = {
+  joost: "SynthStaffJoost-42!",
+  elvijs: "SynthStaffElvijs-42!",
+  dorine: "SynthStaffDorine-42!",
+} as const;
+const TEST_STAGING_STAFF_ENV = {
+  DESK_STAFF_PASSWORD_JOOST: TEST_STAGING_STAFF_PASSWORDS.joost,
+  DESK_STAFF_PASSWORD_ELVIJS: TEST_STAGING_STAFF_PASSWORDS.elvijs,
+  DESK_STAFF_PASSWORD_DORINE: TEST_STAGING_STAFF_PASSWORDS.dorine,
+} as const;
 const TEST_BOT_TOKEN_SENTINEL = "123456:SYNTH_BOT_TOKEN_NEVER_LEAK";
 const REPO_ROOT = resolve(new URL("../..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 
@@ -113,7 +123,7 @@ test("No admin access when env credentials are unset: admin login denied and /ad
     inboxId: "synthetic-inbox-admin-off",
     staticDir: join(REPO_ROOT, "desk"),
     appRoot: REPO_ROOT,
-    env: {}, // Explicitly unset
+    env: { ...TEST_STAGING_STAFF_ENV }, // Admin env vars explicitly unset
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -136,7 +146,7 @@ test("No admin access when env credentials are unset: admin login denied and /ad
     assert.equal(unauthApi.status, 403);
 
     // Staff joost also blocked 403
-    const joost = await loginCookie(baseUrl, "joost", "joost");
+    const joost = await loginCookie(baseUrl, "joost", TEST_STAGING_STAFF_PASSWORDS.joost);
     assert.equal(joost.status, 200);
     assert.equal((joost.json.staff as { role: string }).role, "staff");
 
@@ -162,6 +172,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     staticDir: join(REPO_ROOT, "desk"),
     appRoot: fakeAppRoot,
     env: {
+      ...TEST_STAGING_STAFF_ENV,
       DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
       DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
       TELEGRAM_ENABLED: "true",
@@ -206,7 +217,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(unauthAdminHtml.includes("/admin/admin.js"), false);
 
     // 2. Staff-blocked proof: joost (even with canManageKillSwitch: true) gets 403 everywhere on /admin* and /api/admin/*
-    const joost = await loginCookie(baseUrl, "joost", "joost");
+    const joost = await loginCookie(baseUrl, "joost", TEST_STAGING_STAFF_PASSWORDS.joost);
     assert.equal(joost.status, 200);
     assert.equal((joost.json.staff as { role: string; canManageKillSwitch: boolean }).role, "staff");
     assert.equal((joost.json.staff as { canManageKillSwitch: boolean }).canManageKillSwitch, true);
@@ -833,6 +844,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
     staticDir: join(REPO_ROOT, "desk"),
     appRoot: REPO_ROOT,
     env: {
+      ...TEST_STAGING_STAFF_ENV,
       DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
       DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
       CLASSIFIER_MODE: "shadow",
@@ -861,7 +873,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
-    const joost = await loginCookie(baseUrl, "joost", "joost");
+    const joost = await loginCookie(baseUrl, "joost", TEST_STAGING_STAFF_PASSWORDS.joost);
     assert.equal(joost.status, 200);
     const casesRes1 = await fetch(`${baseUrl}/api/cases`, { headers: { cookie: joost.cookie } });
     assert.equal(casesRes1.status, 200);
@@ -1129,6 +1141,7 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
     staticDir: join(REPO_ROOT, "desk"),
     appRoot: REPO_ROOT,
     env: {
+      ...TEST_STAGING_STAFF_ENV,
       DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
       DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
       TELEGRAM_ENABLED: "true",
@@ -1154,9 +1167,9 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
 
   try {
     const admin = await loginCookie(baseUrl, TEST_ADMIN_USER, TEST_ADMIN_PASS);
-    const joost = await loginCookie(baseUrl, "joost", "joost");
-    const elvijs = await loginCookie(baseUrl, "elvijs", "elvijs");
-    const dorine = await loginCookie(baseUrl, "dorine", "dorine");
+    const joost = await loginCookie(baseUrl, "joost", TEST_STAGING_STAFF_PASSWORDS.joost);
+    const elvijs = await loginCookie(baseUrl, "elvijs", TEST_STAGING_STAFF_PASSWORDS.elvijs);
+    const dorine = await loginCookie(baseUrl, "dorine", TEST_STAGING_STAFF_PASSWORDS.dorine);
     assert.equal(admin.status, 200);
     assert.equal(joost.status, 200);
     assert.equal(elvijs.status, 200);
