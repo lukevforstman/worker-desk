@@ -51,9 +51,11 @@ import {
   loadScopedConversationDetail,
   loadScopedConversations,
   loadScopedDeskState,
+  loadStaffDutyMap,
   reconcileUnknownReply,
   sendTemplateReplyGuarded,
   setAutomationEnabled,
+  setStaffDuty,
   transitionCase,
   updateCaseTask,
   updateCaseTriageMeta,
@@ -309,8 +311,10 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const nowIso = currentNow.toISOString();
 
         if (req.method === "GET" && path === "/api/cases") {
+          const dutyMap = await loadStaffDutyMap(db, environment);
+          for (const [actor, onDuty] of dutyMap.entries()) staffDuty.set(actor, onDuty);
           const [state, runtime_status] = await Promise.all([
-            loadScopedDeskState(db, staff, environment, inboxId, currentNow, staffDuty),
+            loadScopedDeskState(db, staff, environment, inboxId, currentNow, dutyMap),
             collectDeskRuntimeStatus({
               db,
               environment,
@@ -320,7 +324,12 @@ export function createDeskServer(config: DeskServerConfig): Server {
               probeTelegramWebhook: cachedProbeTelegramWebhook,
             }),
           ]);
-          sendJson(res, 200, { staff, runtime_status, ...state });
+          sendJson(res, 200, {
+            staff,
+            staff_on_duty: dutyMap.get(staff.actor) ?? true,
+            runtime_status,
+            ...state,
+          });
           return;
         }
 
@@ -367,6 +376,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
         if (req.method === "POST" && path === "/api/staff/duty") {
           const body = await readJson(req);
           const onDuty = body.on_duty === true;
+          await setStaffDuty(db, environment, staff.actor, onDuty, nowIso);
           staffDuty.set(staff.actor, onDuty);
           sendJson(res, 200, { ok: true, actor: staff.actor, on_duty: onDuty });
           return;
@@ -374,6 +384,8 @@ export function createDeskServer(config: DeskServerConfig): Server {
 
         const detailMatch = path.match(/^\/api\/cases\/([^/]+)$/);
         if (req.method === "GET" && detailMatch) {
+          const dutyMap = await loadStaffDutyMap(db, environment);
+          for (const [actor, onDuty] of dutyMap.entries()) staffDuty.set(actor, onDuty);
           const detail = await loadScopedCaseDetail(
             db,
             decodeURIComponent(detailMatch[1]!),
@@ -381,7 +393,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             environment,
             inboxId,
             currentNow,
-            staffDuty,
+            dutyMap,
           );
           sendJson(res, 200, detail);
           return;
@@ -533,19 +545,34 @@ export function createDeskServer(config: DeskServerConfig): Server {
         const waitMatch = path.match(/^\/api\/cases\/([^/]+)\/wait$/);
         if (req.method === "POST" && waitMatch) {
           const body = await readJson(req);
+          const caseId = decodeURIComponent(waitMatch[1]!);
+          let waitingOn: "worker" | "internal" = "worker";
+          if (body.waiting_on !== undefined) {
+            if (body.waiting_on !== "worker" && body.waiting_on !== "internal") {
+              sendJson(res, 400, { error: "invalid_input" });
+              return;
+            }
+            waitingOn = body.waiting_on;
+          }
           const due =
             typeof body.next_update_due === "string" && body.next_update_due.trim()
               ? body.next_update_due
               : new Date(currentNow.getTime() + 2 * 3600_000).toISOString();
           const result = await transitionCase(db, {
             kind: "wait",
-            case_id: decodeURIComponent(waitMatch[1]!),
+            case_id: caseId,
             expected_version: Number(body.expected_version),
             next_update_due: due,
             scope,
             at: nowIso,
           });
-          sendJson(res, 200, { ok: true, result });
+          await updateCaseTriageMeta(db, {
+            case_id: caseId,
+            scope,
+            at: nowIso,
+            patch: { waiting_on: waitingOn, due_at: due },
+          });
+          sendJson(res, 200, { ok: true, result, waiting_on: waitingOn });
           return;
         }
 
@@ -908,11 +935,23 @@ export function createDeskServer(config: DeskServerConfig): Server {
           res.end(readFileSync(safePath));
           return;
         }
-        const indexPath = join(staticDir, "index.html");
-        if (existsSync(indexPath)) {
-          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-          res.end(readFileSync(indexPath));
-          return;
+        // Explicit Staff Desk SPA route allowlist (contracts/desk-slice1-routes-and-api.md).
+        // Missing static assets (.js/.css/.png/.map) and unknown paths return 404; /admin* is handled above.
+        const isDeskSpaRoute =
+          req.method === "GET" &&
+          (path === "/" ||
+            path === "/board" ||
+            /^\/cases\/[^/]+\/?$/.test(path) ||
+            path === "/conversations" ||
+            /^\/conversations\/[^/]+\/?$/.test(path) ||
+            path === "/faqs" ||
+            /^\/faqs\/[^/]+\/[^/]+\/?$/.test(path));
+        if (isDeskSpaRoute) {
+          const indexPath = join(staticDir, "index.html");
+          if (existsSync(indexPath)) {
+            sendHtml(res, 200, readFileSync(indexPath, "utf8"));
+            return;
+          }
         }
       }
 

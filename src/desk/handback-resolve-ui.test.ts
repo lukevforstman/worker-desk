@@ -60,7 +60,8 @@ function loadDeskUi(opts: {
 
   for (const id of [
     "dkLogin", "dkApp", "dkLoginForm", "dkUser", "dkPass", "dkLoginErr",
-    "dkBanner", "dkBannerClose", "dkKillSwitch", "dkDuty", "dkDutyLbl",
+    "dkBanner", "dkBannerClose", "dkKillSwitch", "dkControlsBtn", "dkControlsDrawer",
+    "dkCloseModal", "dkReasonModal", "dkDuty", "dkDutyLbl",
     "dkMe", "dkToday", "dkSide", "dkList", "dkCase", "dkMenuBtn",
     "dkThemeBtn", "dkLogout", "dkPal", "dkPalIn", "dkPalList", "dkCmdBtn",
     "dkPhoneTabs", "dkAutosaveLbl",
@@ -319,27 +320,25 @@ test("Back to bot is disabled with EN/NL tooltip while open_case_count > 0, and 
     await flushMicrotasks();
 
     const htmlOpen = String(uiOpen.elements.get("#dkCase")!.innerHTML);
-    assert.match(htmlOpen, /data-act="handback"[^>]*disabled/, `[${lang}] Back to bot must be disabled while open_case_count > 0`);
-    assert.match(htmlOpen, /aria-disabled="true"/, `[${lang}] Back to bot must carry aria-disabled="true"`);
-    if (lang === "en") {
-      assert.match(htmlOpen, /Close all open cases in this conversation first/i);
-    } else {
-      assert.match(htmlOpen, /Sluit eerst alle open meldingen in dit gesprek/i);
-    }
+    // FR-006: Disabled standalone Back to bot is hidden while open_case_count > 0
+    assert.doesNotMatch(htmlOpen, /data-act="handback"/, `[${lang}] Standalone Back to bot must be hidden while open_case_count > 0`);
 
-    // Clicking disabled Back to bot must NOT invoke POST /handback
+    // FR-007: Opening Close case modal offers unchecked-by-default handback opt-in when open_case_count === 1
     const dkCase = uiOpen.elements.get("#dkCase")!;
     (dkCase.onclick as (e: unknown) => void)({
       target: {
         closest: (sel: string) =>
-          sel === "[data-act]" ? { dataset: { act: "handback" }, disabled: true } : null,
+          sel === "[data-act]" ? { dataset: { act: "toggleResolve" } } : null,
       },
     });
     await flushMicrotasks();
+    const closeModalHtml = String(uiOpen.elements.get("#dkCloseModal")!.innerHTML);
+    assert.match(closeModalHtml, /id="dkCloseHandback"/, `[${lang}] Close modal must offer opt-in handback checkbox when open_case_count === 1`);
+    assert.doesNotMatch(closeModalHtml, /id="dkCloseHandback"[^>]*checked/, `[${lang}] Handback checkbox must default unchecked`);
     assert.equal(
       uiOpen.calls.filter((c) => c.url.endsWith("/handback")).length,
       0,
-      `[${lang}] Disabled Back to bot must not fire POST /handback`,
+      `[${lang}] Opening Close modal must not fire POST /handback`,
     );
 
     // Once resolved with open_case_count === 0, Back to bot is enabled and fires POST /handback
@@ -443,9 +442,10 @@ test("unsaved category shows placeholder option + missing Category warning in Cl
     assert.ok(html.includes(`<option value="" selected disabled>${placeholder}</option>`), `[${lang}] Must render unsaved category placeholder`);
     assert.doesNotMatch(html, /<option value="intake"\s+selected>/, `[${lang}] Must NOT pre-select inferred intake when category_saved is false`);
 
-    // 2. Close case drawer lists Topic / Onderwerp as a missing required field
+    // 2. Close case modal lists Topic / Onderwerp as a missing required field
     const missingLabel = lang === "en" ? "Topic" : "Onderwerp";
-    assert.match(html, new RegExp(`dk-privacy-note[^>]*>[^<]*<b>[^<]*${missingLabel}`, "i"), `[${lang}] Close drawer must warn Topic/Onderwerp is missing`);
+    const closeModalHtml = String(ui.elements.get("#dkCloseModal")!.innerHTML);
+    assert.match(closeModalHtml, new RegExp(`dk-privacy-note[^>]*>[^<]*<b>[^<]*${missingLabel}`, "i"), `[${lang}] Close modal must warn Topic/Onderwerp is missing`);
 
     // 3. Selecting "intake" triggers PATCH /api/cases/:id/triage with { category: "intake" }
     (dkCase.onchange as (e: unknown) => void)({

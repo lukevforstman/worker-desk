@@ -40,7 +40,7 @@
       </div>
       <button type="button" class="dk-icon-btn dk-menu-btn" id="dkMenuBtn" aria-expanded="false" aria-controls="dkTopR" aria-label="Menu">☰</button>
       <div class="dk-top-r" id="dkTopR">
-        <button type="button" class="dk-ks" id="dkKillSwitch" title="Automatic answers from the bot"></button>
+        <button type="button" class="dk-ks dk-controls-btn" id="dkControlsBtn" aria-expanded="false" aria-controls="dkControlsDrawer"></button>
         <button type="button" class="dk-duty" id="dkDuty" role="switch" aria-checked="true">
           <i aria-hidden="true"></i><span id="dkDutyLbl">On duty</span>
         </button>
@@ -77,6 +77,10 @@
       <p class="dk-palhint"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> run · <kbd>Esc</kbd> close</p>
     </div>
   </div>
+
+  <div class="dk-drawer-backdrop" id="dkControlsDrawer" hidden></div>
+  <div class="dk-modal-backdrop" id="dkCloseModal" hidden></div>
+  <div class="dk-modal-backdrop" id="dkReasonModal" hidden></div>
 
   <script src="/faq-gdpr-rules.js"></script>
   <script src="/desk.js"></script>

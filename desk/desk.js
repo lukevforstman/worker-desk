@@ -246,6 +246,63 @@
       promptReassign: "Why are you reassigning this case?",
       promptRelease: "Why are you letting go of this case?",
       promptReopen: "Why are you reopening this case?",
+      controlsBtn: "Controls",
+      controlsTitle: "Desk controls",
+      controlsBotSection: "Automatic bot replies (all workers)",
+      controlsBotOnDesc: "The bot is currently replying automatically to eligible worker questions.",
+      controlsBotOffDesc: "Automatic bot replies are paused for all workers. Messages go to staff.",
+      controlsPauseBtn: "Pause bot globally…",
+      controlsResumeBtn: "Resume bot globally…",
+      controlsConfirmPauseTitle: "Pause automatic bot replies for all workers?",
+      controlsConfirmResumeTitle: "Resume automatic bot replies for all workers?",
+      controlsConfirmImpact: "This affects every worker conversation immediately across all channels.",
+      controlsConfirmPauseGo: "Confirm pause bot",
+      controlsConfirmResumeGo: "Confirm resume bot",
+      controlsReadOnlyNote: "Only a team lead can change global bot replies.",
+      controlsAlertsSection: "Browser alerts",
+      controlsChimeLabel: "Urgent safety alert chime",
+      controlsChimeDesc: "Play a short chime in this browser tab when a new urgent case arrives.",
+      controlsDutySection: "Your availability",
+      cancel: "Cancel",
+      closeModalTitle: "Close case",
+      closeOutcomeLabel: "Choose an outcome",
+      closeHandbackOpt: "Also hand back to bot after closing",
+      closeHandbackNote: "Only check this if the worker can now be answered by the bot again.",
+      closeHandbackBlockedNote: "Another open case exists in this conversation, so it will stay with staff after closing.",
+      closePartialNotice: "Case closed, but another open case remains in this conversation — it stayed with staff.",
+      reasonReleaseTitle: "Let go of case",
+      reasonReassignTitle: "Reassign case",
+      reasonReopenTitle: "Reopen case",
+      reasonLabel: "Short reason (required)",
+      reasonPlaceholder: "Write a short reason for the team log…",
+      reasonRequired: "Enter a short reason before continuing.",
+      reasonSubmitBtn: "Confirm",
+      secNow: "Now",
+      secWorker: "Worker",
+      secHistory: "History",
+      addTagBtn: "+ Tag",
+      closeTagsBtn: "Done",
+      noTagsYet: "No tags",
+      waitBtn: "Wait ▾",
+      waitTitle: "Set case to waiting",
+      waitWhoLabel: "Waiting on",
+      waitWhenLabel: "Follow-up time",
+      waitPreset2h: "+2h",
+      waitPresetTomorrow9: "Tomorrow 09:00",
+      waitPresetCustom: "Custom",
+      waitConfirmBtn: "Set waiting",
+      taskPreset2h: "+2h",
+      taskPresetToday17: "Today 17:00",
+      taskPresetTomorrow9: "Tomorrow 09:00",
+      taskPresetCustom: "Custom",
+      taskOverdue: "Overdue",
+      taskDueToday: "Due today",
+      routeNotFoundTitle: "Case not found",
+      routeNotFoundBody: "This case does not exist or is no longer available.",
+      routeNoAccessTitle: "No access to this case",
+      routeNoAccessBody: "This case belongs to a restricted queue outside your permissions.",
+      backToBoardBtn: "Back to board",
+      titleBase: "Worker Desk · Flextalent4U",
       outcomes: [
         ["answered", "Answered the question"],
         ["action_completed", "Fixed by our team"],
@@ -498,6 +555,63 @@
       promptReassign: "Waarom wijs je deze melding opnieuw toe?",
       promptRelease: "Waarom geef je deze melding vrij?",
       promptReopen: "Waarom heropen je deze melding?",
+      controlsBtn: "Beheer",
+      controlsTitle: "Desk-beheer",
+      controlsBotSection: "Automatische bot-antwoorden (alle medewerkers)",
+      controlsBotOnDesc: "De bot beantwoordt op dit moment automatisch geschikte vragen van medewerkers.",
+      controlsBotOffDesc: "Automatische bot-antwoorden zijn gepauzeerd voor alle medewerkers. Berichten gaan naar het team.",
+      controlsPauseBtn: "Bot overal pauzeren…",
+      controlsResumeBtn: "Bot overal hervatten…",
+      controlsConfirmPauseTitle: "Automatische bot-antwoorden voor alle medewerkers pauzeren?",
+      controlsConfirmResumeTitle: "Automatische bot-antwoorden voor alle medewerkers hervatten?",
+      controlsConfirmImpact: "Dit geldt direct voor alle gesprekken met alle medewerkers op elk kanaal.",
+      controlsConfirmPauseGo: "Bevestig pauzeren",
+      controlsConfirmResumeGo: "Bevestig hervatten",
+      controlsReadOnlyNote: "Alleen een teamleider kan automatische bot-antwoorden wijzigen.",
+      controlsAlertsSection: "Browsermeldingen",
+      controlsChimeLabel: "Geluidssignaal bij urgente veiligheid",
+      controlsChimeDesc: "Speel een kort signaal af in dit tabblad zodra een nieuwe urgente melding binnenkomt.",
+      controlsDutySection: "Jouw beschikbaarheid",
+      cancel: "Annuleren",
+      closeModalTitle: "Melding afsluiten",
+      closeOutcomeLabel: "Kies een uitkomst",
+      closeHandbackOpt: "Na afsluiten ook teruggeven aan de bot",
+      closeHandbackNote: "Vink dit alleen aan als de bot dit gesprek weer mag overnemen.",
+      closeHandbackBlockedNote: "Er is nog een andere open melding in dit gesprek, dus het gesprek blijft bij het team.",
+      closePartialNotice: "Melding afgesloten, maar er is nog een andere open melding in dit gesprek — het gesprek bleef bij het team.",
+      reasonReleaseTitle: "Melding vrijgeven",
+      reasonReassignTitle: "Melding opnieuw toewijzen",
+      reasonReopenTitle: "Melding heropenen",
+      reasonLabel: "Korte reden (verplicht)",
+      reasonPlaceholder: "Schrijf een korte reden voor het teamlogboek…",
+      reasonRequired: "Vul eerst een korte reden in om door te gaan.",
+      reasonSubmitBtn: "Bevestigen",
+      secNow: "Nu",
+      secWorker: "Medewerker",
+      secHistory: "Geschiedenis",
+      addTagBtn: "+ Label",
+      closeTagsBtn: "Klaar",
+      noTagsYet: "Geen labels",
+      waitBtn: "Wacht ▾",
+      waitTitle: "Op wachten zetten",
+      waitWhoLabel: "Wacht op",
+      waitWhenLabel: "Opvolgmoment",
+      waitPreset2h: "+2u",
+      waitPresetTomorrow9: "Morgen 09:00",
+      waitPresetCustom: "Zelf kiezen",
+      waitConfirmBtn: "Op wachten zetten",
+      taskPreset2h: "+2u",
+      taskPresetToday17: "Vandaag 17:00",
+      taskPresetTomorrow9: "Morgen 09:00",
+      taskPresetCustom: "Zelf kiezen",
+      taskOverdue: "Te laat",
+      taskDueToday: "Vandaag",
+      routeNotFoundTitle: "Melding niet gevonden",
+      routeNotFoundBody: "Deze melding bestaat niet of is niet meer beschikbaar.",
+      routeNoAccessTitle: "Geen toegang tot deze melding",
+      routeNoAccessBody: "Deze melding staat in een beperkte wachtrij buiten jouw rechten.",
+      backToBoardBtn: "Terug naar bord",
+      titleBase: "Worker Desk · Flextalent4U",
       outcomes: [
         ["answered", "Vraag beantwoord"],
         ["action_completed", "Opgelost door ons team"],
@@ -517,6 +631,50 @@
   const RAW_ID_RE = /^(?:worker:[a-z0-9_-]+|wk_[a-z0-9_-]+|conv_[a-z0-9_-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
   const DEFAULT_REF_NAME_RE = /^(?:worker|medewerker)(?:\s+(?:worker|(?:wk|tg|waha)_[a-z0-9_-]*|#[0-9a-f]{4,}|[0-9a-f]{6,}|··[a-z0-9]+))?$/i;
 
+  function parseDeskRoute(pathname, hash) {
+    const clean = String(pathname || "/").replace(/\/+$/, "") || "/";
+    if (clean === "/board") return { kind: "board", caseId: null, convId: null, cardId: null, locale: null };
+    const caseMatch = clean.match(/^\/cases\/([^/]+)$/);
+    if (caseMatch) return { kind: "case", caseId: decodeURIComponent(caseMatch[1]), convId: null, cardId: null, locale: null };
+    const convDetailMatch = clean.match(/^\/conversations\/([^/]+)$/);
+    if (convDetailMatch) return { kind: "conversations", caseId: null, convId: decodeURIComponent(convDetailMatch[1]), cardId: null, locale: null };
+    if (clean === "/conversations") return { kind: "conversations", caseId: null, convId: null, cardId: null, locale: null };
+    const faqCardMatch = clean.match(/^\/faqs\/([^/]+)\/([^/]+)$/);
+    if (faqCardMatch) {
+      return {
+        kind: "faqs",
+        caseId: null,
+        convId: null,
+        cardId: decodeURIComponent(faqCardMatch[1]),
+        locale: decodeURIComponent(faqCardMatch[2]),
+      };
+    }
+    if (clean === "/faqs") return { kind: "faqs", caseId: null, convId: null, cardId: null, locale: null };
+    if (clean === "/" && hash === "#faqs") return { kind: "faqs", caseId: null, convId: null, cardId: null, locale: null };
+    if (clean === "/" && hash === "#conversations") return { kind: "conversations", caseId: null, convId: null, cardId: null, locale: null };
+    return { kind: "board", caseId: null, convId: null, cardId: null, locale: null };
+  }
+
+  function buildDeskPath(route) {
+    if (!route || route.kind === "board") return "/";
+    if (route.kind === "case" && route.caseId) return `/cases/${encodeURIComponent(route.caseId)}`;
+    if (route.kind === "conversations") {
+      return route.convId ? `/conversations/${encodeURIComponent(route.convId)}` : "/conversations";
+    }
+    if (route.kind === "faqs") {
+      return route.cardId && route.locale
+        ? `/faqs/${encodeURIComponent(route.cardId)}/${encodeURIComponent(route.locale)}`
+        : "/faqs";
+    }
+    return "/";
+  }
+
+  const initialRoute = parseDeskRoute(window.location?.pathname, window.location?.hash);
+  let storedChime = true;
+  try {
+    if (typeof localStorage !== "undefined" && localStorage.getItem("wd_alert_chime") === "false") storedChime = false;
+  } catch { /* ignore storage errors */ }
+
   const state = {
     lang: "en",
     theme: window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light",
@@ -524,13 +682,13 @@
     staff: null,
     data: null,
     detail: null,
-    mode: window.location.pathname === "/faqs" || window.location.hash === "#faqs" ? "faqs" : window.location.hash === "#conversations" ? "conversations" : "board", // "board" | "conversations" | "faqs"
+    mode: initialRoute.kind === "faqs" ? "faqs" : initialRoute.kind === "conversations" ? "conversations" : "board", // "board" | "conversations" | "faqs"
     search: "",
     boardFilter: "all",
-    selectedId: null,
+    selectedId: initialRoute.kind === "case" ? initialRoute.caseId : null,
     convData: null,
     convDetail: null,
-    selectedConvId: null,
+    selectedConvId: initialRoute.kind === "conversations" ? initialRoute.convId : null,
     convFilter: "all",
     convSearch: "",
     caseTab: "chat", // "chat" | "details" (used below 1360px and on phone)
@@ -541,7 +699,7 @@
     faqReview: null, // { key, body, before } while the moderator checks a change before saving
     faqEdit: null, // { key, vals } keeps typed values when going back from the check step
     faqNoChange: null, // key of the answer where "Check change" found nothing to save
-    selectedFaqKey: null,
+    selectedFaqKey: initialRoute.kind === "faqs" && initialRoute.cardId && initialRoute.locale ? `${initialRoute.cardId}::${initialRoute.locale}` : null,
     faqHistory: [],
     faqError: "",
     showFaqImport: false,
@@ -553,6 +711,19 @@
     showReconcile: false,
     autosaveMsg: "",
     lastScrolledKey: "",
+    // Slice 1 ControlsAndModalState (preserved across 8s background polls, FR-017)
+    controlsOpen: false,
+    killSwitchConfirm: false,
+    alertChime: storedChime,
+    closeModal: null, // { caseId, outcome, handback } | null
+    waitPopover: null, // { caseId, waitingOn, preset, customDue } | null
+    reasonModal: null, // { kind, caseId, targetActor?, reason, err? } | null
+    panelOpen: null, // { caseId, now, worker, history } | null
+    tagPopOpen: false,
+    taskDrafts: new Map(), // Map<caseId, { title, preset, customDue }>
+    seenUrgentCaseIds: new Set(),
+    urgentSeeded: false,
+    routeError: null, // { kind: "not_found" | "forbidden", caseId } | null
   };
 
   const $ = (s) => document.querySelector(s);
@@ -781,12 +952,105 @@
     state.showResolve = false;
     state.showReconcile = false;
     state.menuOpen = false;
+    state.controlsOpen = false;
+    state.killSwitchConfirm = false;
+    state.closeModal = null;
+    state.waitPopover = null;
+    state.reasonModal = null;
+    state.routeError = null;
+    document.title = L().titleBase;
     render();
     const loginErr = $("#dkLoginErr");
     if (loginErr && message) {
       loginErr.textContent = message;
       loginErr.hidden = false;
     }
+  }
+
+  function updateBrowserAlerts(cases) {
+    const list = Array.isArray(cases) ? cases : [];
+    const attentionCount = list.filter((c) => c.state !== "resolved" && (!c.assignee || c.priority === "urgent")).length;
+    document.title = attentionCount > 0 ? `(${attentionCount}) ${L().titleBase}` : L().titleBase;
+
+    const urgentOpenIds = list
+      .filter((c) => c.state !== "resolved" && c.priority === "urgent")
+      .map((c) => c.case_id);
+    if (!state.urgentSeeded) {
+      for (const id of urgentOpenIds) state.seenUrgentCaseIds.add(id);
+      state.urgentSeeded = true;
+      return;
+    }
+    let hasNewUrgent = false;
+    for (const id of urgentOpenIds) {
+      if (!state.seenUrgentCaseIds.has(id)) {
+        state.seenUrgentCaseIds.add(id);
+        hasNewUrgent = true;
+      }
+    }
+    if (hasNewUrgent && state.alertChime) {
+      playUrgentChime();
+    }
+  }
+
+  function playUrgentChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext || globalThis.AudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.26);
+      setTimeout(() => { try { ctx.close?.(); } catch { /* ignore */ } }, 350);
+    } catch {
+      // Autoplay restriction or unsupported browser: fail silently while keeping visual indicators
+    }
+  }
+
+  function computePresetDueIso(preset, customDue) {
+    const now = new Date();
+    if (preset === "custom" && customDue) {
+      const parsed = new Date(customDue);
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+    }
+    if (preset === "today_17") {
+      const d = new Date(now.getTime());
+      d.setHours(17, 0, 0, 0);
+      if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+      return d.toISOString();
+    }
+    if (preset === "tomorrow_9") {
+      const d = new Date(now.getTime());
+      d.setDate(d.getDate() + 1);
+      d.setHours(9, 0, 0, 0);
+      return d.toISOString();
+    }
+    return new Date(now.getTime() + 2 * 3600_000).toISOString();
+  }
+
+  function taskDraftFor(caseId) {
+    let d = state.taskDrafts.get(caseId);
+    if (!d) {
+      d = { title: "", preset: "+2h", customDue: "" };
+      state.taskDrafts.set(caseId, d);
+    }
+    return d;
+  }
+
+  function pushRoutePath(route, replace = false) {
+    try {
+      const target = buildDeskPath(route);
+      const cur = String(window.location?.pathname || "/");
+      if (cur === target) return;
+      if (replace) window.history?.replaceState?.(null, "", target);
+      else window.history?.pushState?.(null, "", target);
+    } catch { /* ignore history errors */ }
   }
 
   function friendlyError(err, fallbackKey = "errGeneric") {
@@ -1097,11 +1361,26 @@
     const data = await api("/api/cases");
     if (seq !== refreshSeq) return;
     state.data = data;
-    if (state.selectedId && !state.data.cases.some((c) => c.case_id === state.selectedId)) {
-      state.selectedId = null;
-    }
+    if (typeof data.staff_on_duty === "boolean") state.duty = data.staff_on_duty;
+    updateBrowserAlerts(data.cases);
+
     const wantId = state.selectedId;
-    const detail = wantId ? await api(`/api/cases/${encodeURIComponent(wantId)}`) : null;
+    let detail = null;
+    if (wantId) {
+      try {
+        detail = await api(`/api/cases/${encodeURIComponent(wantId)}`);
+        state.routeError = null;
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 403) {
+          state.routeError = { kind: err.status === 403 ? "forbidden" : "not_found", caseId: wantId };
+          detail = null;
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      state.routeError = null;
+    }
     if (seq !== refreshSeq || state.selectedId !== wantId) return;
     if (detail && detail.case?.case_id !== wantId) return;
     pendingPreservedUi = isBg ? captureUiPreservation() : null;
@@ -1118,11 +1397,17 @@
     pendingPreservedUi = null;
   }
 
-  function closeCase() {
+  function closeCase(opts = {}) {
     state.selectedId = null;
     state.detail = null;
+    state.routeError = null;
     state.showResolve = false;
     state.showReconcile = false;
+    state.closeModal = null;
+    state.waitPopover = null;
+    state.reasonModal = null;
+    state.tagPopOpen = false;
+    if (!opts.fromPopstate) pushRoutePath({ kind: "board" });
     render();
   }
 
@@ -1137,6 +1422,9 @@
     const owner = col === "claimed_by_others" && c.assignee ? fmt(L().takenBy, { name: actorDisplayName(c.assignee, [], "") }) : "";
     const previewText = cardPreviewText(c);
     const winCls = windowClass(channel, c.window_status);
+    const winBadgeHtml = channel !== "Telegram"
+      ? `<span class="dk-pill ${winCls}">${esc(windowLabel(channel, c.window_status, c.window_remaining_minutes))}</span>`
+      : "";
 
     return `
       <div role="listitem" class="dk-board-card" data-id="${esc(c.case_id)}" aria-current="${c.case_id === state.selectedId}" tabindex="0">
@@ -1145,7 +1433,7 @@
             <span class="dk-pill p-ch-${channel.toLowerCase()}">${esc(channel)}</span>
             <span class="dk-pill p-${esc(c.priority)}">${esc(prioLbl)}</span>
           </span>
-          <span class="dk-pill ${winCls}">${esc(windowLabel(channel, c.window_status, c.window_remaining_minutes))}</span>
+          ${winBadgeHtml}
         </div>
         <b class="dk-card-name">${esc(name)}</b>
         ${previewText ? `<span class="dk-prev">${esc(previewText)}</span>` : ""}
@@ -1198,25 +1486,34 @@
       if (b.dataset?.ptab === state.mode) b.setAttribute("aria-current", "page");
       else b.removeAttribute?.("aria-current");
     });
-    app.classList.toggle("has-case", state.mode === "board" && Boolean(currentDetail() || (state.showReconcile && state.data?.unknown_replies?.length)));
+    app.classList.toggle(
+      "has-case",
+      state.mode === "board" && Boolean(currentDetail() || state.routeError || (state.showReconcile && state.data?.unknown_replies?.length)),
+    );
     app.classList.toggle("menu-open", state.menuOpen);
     const menuBtn = $("#dkMenuBtn");
     if (menuBtn) {
       menuBtn.setAttribute("aria-expanded", String(state.menuOpen));
       menuBtn.setAttribute("aria-label", L().menu);
     }
-    if (!hasStaffSession || !state.data) return;
+    if (!hasStaffSession || !state.data) {
+      renderOverlays();
+      return;
+    }
 
     const ctrl = state.data.automation_control;
-    const ksBtn = $("#dkKillSwitch");
-    ksBtn.textContent = ctrl.automation_enabled ? L().autoOn : L().autoPaused;
-    ksBtn.title = L().autoTitle;
-    ksBtn.className = "dk-ks" + (ctrl.automation_enabled ? "" : " off");
-    ksBtn.disabled = !state.staff.canManageKillSwitch;
+    const ctrlBtn = $("#dkControlsBtn");
+    if (ctrlBtn) {
+      ctrlBtn.textContent = `${L().controlsBtn} · ${ctrl.automation_enabled ? L().autoOn : L().autoPaused}`;
+      ctrlBtn.title = L().autoTitle;
+      ctrlBtn.className = "dk-ks dk-controls-btn" + (ctrl.automation_enabled ? "" : " off");
+      ctrlBtn.setAttribute("aria-expanded", String(state.controlsOpen));
+    }
 
     $("#dkDuty").setAttribute("aria-checked", String(state.duty));
     $("#dkDutyLbl").textContent = state.duty ? L().dutyOn : L().dutyOff;
     $("#dkMe").innerHTML = `<b>${esc(state.staff.displayName)}</b><small>${esc(state.lang === "nl" ? state.staff.roleNl : state.staff.roleEn)}</small>`;
+    renderOverlays();
 
     // Only show an alert bar if unconfirmed sends require manual review (no duplicated counts).
     const unknownCount = state.data.unknown_replies?.length || state.data.counts?.unknown_outbox || 0;
@@ -2198,136 +2495,314 @@
       </form>`;
   }
 
+  function renderOverlays() {
+    const drawer = $("#dkControlsDrawer");
+    const closeEl = $("#dkCloseModal");
+    const reasonEl = $("#dkReasonModal");
+    const hasStaff = Boolean(state.staff) && !isAdminRole(state.staff) && Boolean(state.data);
+
+    // 1. Controls slide-over drawer (lead-only 2-step global Bot confirm, duty switch, chime toggle)
+    if (drawer) {
+      drawer.hidden = !hasStaff || !state.controlsOpen;
+      if (!drawer.hidden) {
+        const ctrl = state.data.automation_control;
+        const botOn = Boolean(ctrl.automation_enabled);
+        const canLead = Boolean(state.staff.canManageKillSwitch);
+        const botActionHtml = !canLead
+          ? `<p class="dk-note">${esc(L().controlsReadOnlyNote)}</p>`
+          : state.killSwitchConfirm
+            ? `<div class="dk-ctrl-confirm" role="alert">
+                <b>${esc(botOn ? L().controlsConfirmPauseTitle : L().controlsConfirmResumeTitle)}</b>
+                <p class="dk-note">${esc(L().controlsConfirmImpact)}</p>
+                <div class="dk-ctrl-row">
+                  <button type="button" class="btn" data-ctrl-act="ks-cancel">${esc(L().cancel)}</button>
+                  <button type="button" class="btn ${botOn ? "btn-danger" : "btn-p"}" data-ctrl-act="ks-confirm">${esc(botOn ? L().controlsConfirmPauseGo : L().controlsConfirmResumeGo)}</button>
+                </div>
+              </div>`
+            : `<button type="button" class="btn ${botOn ? "btn-warn" : "btn-p"}" data-ctrl-act="ks-step1">${esc(botOn ? L().controlsPauseBtn : L().controlsResumeBtn)}</button>`;
+
+        drawer.innerHTML = `
+          <div class="dk-drawer-panel" role="dialog" aria-modal="true" aria-label="${esc(L().controlsTitle)}">
+            <div class="dk-modal-head">
+              <h3>${esc(L().controlsTitle)}</h3>
+              <button type="button" class="btn btn-sm" data-ctrl-act="close">${esc(L().close)}</button>
+            </div>
+            <section class="dk-ctrl-block">
+              <h4>${esc(L().controlsBotSection)}</h4>
+              <div class="dk-ctrl-row">
+                <span class="dk-pill ${botOn ? "p-open" : "p-urgent"}">${esc(botOn ? L().autoOn : L().autoPaused)}</span>
+              </div>
+              <p class="dk-note">${esc(botOn ? L().controlsBotOnDesc : L().controlsBotOffDesc)}</p>
+              ${botActionHtml}
+            </section>
+            <section class="dk-ctrl-block">
+              <h4>${esc(L().controlsDutySection)}</h4>
+              <div class="dk-ctrl-row">
+                <span>${esc(state.duty ? L().dutyOn : L().dutyOff)}</span>
+                <button type="button" class="btn btn-sm" data-ctrl-act="toggle-duty">${esc(state.duty ? L().dutyOff : L().dutyOn)}</button>
+              </div>
+            </section>
+            <section class="dk-ctrl-block">
+              <h4>${esc(L().controlsAlertsSection)}</h4>
+              <label class="dk-chk">
+                <input type="checkbox" id="dkAlertChimeChk" data-ctrl-act="toggle-chime" ${state.alertChime ? "checked" : ""} />
+                <span><b>${esc(L().controlsChimeLabel)}</b><br/><small class="dk-note">${esc(L().controlsChimeDesc)}</small></span>
+              </label>
+            </section>
+          </div>`;
+      } else {
+        drawer.innerHTML = "";
+      }
+    }
+
+    // 2. Close case confirmation modal with unchecked-by-default opt-in handback (FR-007)
+    if (closeEl) {
+      const detail = currentDetail();
+      const cm = state.closeModal && detail && state.closeModal.caseId === detail.case.case_id ? state.closeModal : null;
+      closeEl.hidden = !hasStaff || !cm;
+      if (!closeEl.hidden && detail) {
+        const conv = detail.conversation;
+        const missFields = missingResolveFields(detail.triage);
+        const openCount = typeof conv.open_case_count === "number" ? conv.open_case_count : 1;
+        const canOfferHandback = conv.automation_state === "human" && openCount === 1;
+        const handbackHtml = canOfferHandback
+          ? `<label class="dk-close-handback">
+              <input type="checkbox" id="dkCloseHandback" ${cm.handback ? "checked" : ""} />
+              <span><b>${esc(L().closeHandbackOpt)}</b><br/><small class="dk-note">${esc(L().closeHandbackNote)}</small></span>
+            </label>`
+          : conv.automation_state === "human" && openCount > 1
+            ? `<p class="dk-note">${esc(L().closeHandbackBlockedNote)}</p>`
+            : "";
+
+        closeEl.innerHTML = `
+          <div class="dk-modal-box" role="dialog" aria-modal="true" aria-label="${esc(L().closeModalTitle)}">
+            <div class="dk-modal-head">
+              <h3>${esc(L().closeModalTitle)}</h3>
+              <button type="button" class="btn btn-sm" data-close-cancel="1">${esc(L().cancel)}</button>
+            </div>
+            ${missFields.length ? `<div class="dk-privacy-note">${esc(L().resolveNeedFields)} <b>${esc(missFields.join(", "))}</b></div>` : ""}
+            ${handbackHtml}
+            <p class="dk-note">${esc(L().closeOutcomeLabel)}</p>
+            <div class="dk-close-outcomes">
+              ${L().outcomes.map(([code, lbl]) => `<button type="button" class="btn btn-p" data-resolve="${esc(code)}">${esc(lbl)}</button>`).join("")}
+            </div>
+          </div>`;
+      } else {
+        closeEl.innerHTML = "";
+      }
+    }
+
+    // 3. Inline Reason modal replacing native browser prompt dialogs (FR-008)
+    if (reasonEl) {
+      const rm = state.reasonModal;
+      reasonEl.hidden = !hasStaff || !rm;
+      if (!reasonEl.hidden && rm) {
+        const title = rm.kind === "reassign" ? L().reasonReassignTitle : rm.kind === "reopen" ? L().reasonReopenTitle : L().reasonReleaseTitle;
+        reasonEl.innerHTML = `
+          <div class="dk-modal-box" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+            <div class="dk-modal-head">
+              <h3>${esc(title)}</h3>
+              <button type="button" class="btn btn-sm" data-reason-cancel="1">${esc(L().cancel)}</button>
+            </div>
+            <label class="dk-form-col">
+              <span>${esc(L().reasonLabel)}</span>
+              <textarea id="dkReasonInput" class="dk-reason-ta" placeholder="${esc(L().reasonPlaceholder)}">${esc(rm.reason || "")}</textarea>
+            </label>
+            ${rm.err ? `<p class="dk-err" role="alert">${esc(rm.err)}</p>` : ""}
+            <div class="dk-ctrl-row">
+              <button type="button" class="btn" data-reason-cancel="1">${esc(L().cancel)}</button>
+              <button type="button" class="btn btn-p" data-reason-submit="1">${esc(L().reasonSubmitBtn)}</button>
+            </div>
+          </div>`;
+      } else {
+        reasonEl.innerHTML = "";
+      }
+    }
+  }
+
   function renderDetailsPane(ctx) {
-    const { k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary } = ctx;
+    const { k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary, siblingCases = [] } = ctx;
     const kv = L().kv;
     const fl = L().fields;
     const outcomeEntry = k.outcome ? L().outcomes.find(([code]) => code === k.outcome.code) : null;
     const openTasks = (tasks || []).filter((t) => t.status !== "done").length;
 
+    const isPhone = typeof window !== "undefined" && Number(window.innerWidth || 1440) < 768;
+    const savedPanel = state.panelOpen && state.panelOpen.caseId === k.case_id ? state.panelOpen : null;
+    const openNow = savedPanel ? savedPanel.now : true;
+    const openWorker = savedPanel ? savedPanel.worker : !isPhone;
+    const openHistory = savedPanel ? savedPanel.history : k.state === "resolved";
+
     const cleanPhone = genuineMaskedPhone(wp.masked_phone, { ...k, worker_profile: wp });
     const contactLabel = cleanPhone ? kv.phone : kv.channel;
     const contactValue = cleanPhone || opaqueContactLabel(channelOf(k));
     const intakeSummaryHtml = intakeSummary
-      ? `<section class="dk-card dk-intake-summary" data-card="intake-summary">
-          <h3><span>${esc(L().intakeSummaryCard)}</span><span class="dk-pill p-intake p-intake-${esc(intakeSummary.status)}">${esc(L().intakeStatusLabels[intakeSummary.status] || intakeSummary.status)}</span></h3>
+      ? `<div class="dk-sec-sub dk-intake-summary" data-card="intake-summary">
+          <h4><span>${esc(L().intakeSummaryCard)}</span><span class="dk-pill p-intake p-intake-${esc(intakeSummary.status)}">${esc(L().intakeStatusLabels[intakeSummary.status] || intakeSummary.status)}</span></h4>
           ${(intakeSummary.answers || []).length
             ? `<dl class="dk-kv">
                 ${intakeSummary.answers.map((a) => `<dt>${esc(state.lang === "nl" ? a.label_nl : a.label_en)}</dt><dd>${esc(a.answer)}</dd>`).join("")}
               </dl>`
             : `<p class="dk-note">${esc(L().intakeNoAnswers)}</p>`}
           ${intakeSummary.missing_count > 0 ? `<small class="dk-note">${esc(fmt(L().intakeMissing, { n: intakeSummary.missing_count }))}</small>` : ""}
-        </section>`
+        </div>`
+      : "";
+
+    const activeTags = Array.isArray(triage.tags) ? triage.tags : [];
+    const tagsHtml = (allTags || []).length
+      ? `<div class="dk-sec-sub">
+          <div class="dk-tags-row">
+            ${activeTags.length
+              ? activeTags.map((tag) => `<button type="button" class="dk-tag-btn on" aria-pressed="true" data-toggle-tag="${esc(tag)}">${esc(labelOf(L().tags, tag))} ×</button>`).join("")
+              : `<small class="dk-note">${esc(L().noTagsYet)}</small>`}
+            <button type="button" class="btn btn-sm" data-act="toggle-tag-pop">${esc(state.tagPopOpen ? L().closeTagsBtn : L().addTagBtn)}</button>
+          </div>
+          ${state.tagPopOpen
+            ? `<div class="dk-tag-pop" role="group" aria-label="${esc(fl.labels)}">
+                ${allTags.map((tag) => `<button type="button" class="dk-tag-btn ${activeTags.includes(tag) ? "on" : ""}" aria-pressed="${activeTags.includes(tag)}" data-toggle-tag="${esc(tag)}">${esc(labelOf(L().tags, tag))}</button>`).join("")}
+              </div>`
+            : ""}
+        </div>`
+      : "";
+
+    const td = taskDraftFor(k.case_id);
+    const nowMs = Date.now();
+    const todayKey = dayKeyOf(new Date(nowMs).toISOString());
+    const taskPresets = [
+      ["+2h", L().taskPreset2h],
+      ["today_17", L().taskPresetToday17],
+      ["tomorrow_9", L().taskPresetTomorrow9],
+      ["custom", L().taskPresetCustom],
+    ];
+
+    const linkedSibsHtml = siblingCases.length > 1
+      ? `<div class="dk-sec-sub">
+          <h4>${esc(L().siblingCasesLabel)}</h4>
+          <div class="dk-tags-row">
+            ${siblingCases.map((sc, idx) => `<button type="button" class="btn btn-sm" data-open-case="${esc(sc.case_id)}">${esc(fmt(L().caseNumberPrefix, { n: idx + 1 }))} · ${esc(L().stateLabels[sc.state] || sc.state)}</button>`).join("")}
+          </div>
+        </div>`
       : "";
 
     return `
       <aside class="dk-dpane" id="dkDetails" aria-label="${esc(L().details)}">
-        <section class="dk-card">
-          <h3>${esc(L().workerCard)}</h3>
-          <dl class="dk-kv">
-            <dt>${esc(kv.name)}</dt><dd>${esc(wName)}</dd>
-            <dt>${esc(contactLabel)}</dt><dd>${esc(contactValue)}</dd>
-            <dt>${esc(kv.language)}</dt><dd>${esc(labelOf(L().languages, wp.language))}</dd>
-            ${wp.site_code ? `<dt>${esc(kv.site)}</dt><dd>${esc(wp.site_code)}</dd>` : ""}
-            ${wp.pickup_code ? `<dt>${esc(kv.pickup)}</dt><dd>${esc(wp.pickup_code)}</dd>` : ""}
-            ${wp.housing_code ? `<dt>${esc(kv.housing)}</dt><dd>${esc(wp.housing_code)}</dd>` : ""}
-            <dt>${esc(kv.messages)}</dt><dd>${esc(wp.opt_in_status === "opted_out" ? L().optedOut : L().optedIn)}</dd>
-            <dt>${esc(kv.intro)}</dt><dd>${esc(conv.first_contact_disclosed_at ? L().disclosureSent : L().disclosurePending)}</dd>
-          </dl>
-          <div class="dk-assign-bar">
-            <label>${esc(L().assigneeLabel)}
-              <select id="dkAssignSel" ${k.state === "resolved" ? "disabled" : ""}>
-                <option value="">${esc(L().unassignedOpt)}</option>
-                ${eligibleStaff.map((s) => `<option value="${esc(s.actor)}" ${k.assignee === s.actor ? "selected" : ""}>${esc(s.display_name)}</option>`).join("")}
-              </select>
-            </label>
-            ${suggested && k.state !== "resolved" && k.assignee !== suggested.actor ? `<span class="dk-suggest">${esc(L().suggestedLabel)}: <b>${esc(suggested.display_name)}</b> <button type="button" class="btn btn-sm" data-suggest="${esc(suggested.actor)}">${esc(L().applyBtn)}</button></span>` : ""}
-          </div>
-        </section>
-
-        ${intakeSummaryHtml}
-
-        <section class="dk-card">
-          <h3><span>${esc(L().triageCard)}</span><span class="dk-autosave" id="dkAutosaveLbl">${esc(state.autosaveMsg)}</span></h3>
-          <div class="dk-form-grid">
-            <label>${esc(fl.category)}
-              <select data-triage="category">
-                ${triage.category_saved === false ? `<option value="" selected disabled>${esc(L().chooseCategory)}</option>` : ""}
-                ${CATEGORY_CODES.map((cat) => `<option value="${cat}" ${triage.category_saved !== false && triage.category === cat ? "selected" : ""}>${esc(labelOf(L().categories, cat))}</option>`).join("")}
-              </select>
-            </label>
-            <label>${esc(fl.priority)}
-              <select data-triage="priority">
-                ${PRIORITY_CODES.map((p) => `<option value="${p}" ${triage.priority === p ? "selected" : ""}>${esc(L().priorityLabels[p] || p)}</option>`).join("")}
-              </select>
-            </label>
-            <label>${esc(fl.due)}<input type="datetime-local" data-triage="due_at" value="${esc(toDatetimeLocal(triage.due_at))}" /></label>
-            <label>${esc(fl.language)}
-              <select data-triage="language">
-                ${LANGUAGE_CODES.map((lg) => `<option value="${lg}" ${triage.language === lg ? "selected" : ""}>${esc(labelOf(L().languages, lg))}</option>`).join("")}
-              </select>
-            </label>
-            <label>${esc(fl.nextAction)}
-              <select data-triage="next_action_type">
-                ${NEXT_ACTION_CODES.map((at) => `<option value="${at}" ${triage.next_action_type === at ? "selected" : ""}>${esc(labelOf(L().nextActions, at))}</option>`).join("")}
-              </select>
-            </label>
-            <label>${esc(fl.waitingOn)}
-              <select data-triage="waiting_on">
-                ${["none", "worker", "internal"].map((w) => `<option value="${w}" ${triage.waiting_on === w ? "selected" : ""}>${esc(w === "none" ? L().waitingNone : (L().waitingReasons[w] || humanize(w)))}</option>`).join("")}
-              </select>
-            </label>
-          </div>
-          <div class="dk-form-col">
-            <label>${esc(fl.nextStep)}<input data-triage="next_action_text" value="${esc(triage.next_action_text || "")}" placeholder="${esc(fl.nextStepPh)}" /></label>
-            <label>${esc(fl.summary)}<input data-triage="summary" value="${esc(triage.summary || "")}" placeholder="${esc(fl.summaryPh)}" /></label>
-            ${triage.waiting_since ? `<small class="dk-note">${esc(fmt(fl.waitingSince, { t: new Date(triage.waiting_since).toLocaleString() }))}</small>` : ""}
-          </div>
-          ${(allTags || []).length ? `
-            <div class="dk-tag-picker" role="group" aria-label="${esc(fl.labels)}">
-              ${allTags.map((tag) => `<button type="button" class="dk-tag-btn ${(triage.tags || []).includes(tag) ? "on" : ""}" aria-pressed="${(triage.tags || []).includes(tag)}" data-toggle-tag="${esc(tag)}">${esc(labelOf(L().tags, tag))}</button>`).join("")}
-            </div>` : ""}
-        </section>
-
-        <section class="dk-card">
-          <h3>${esc(L().intakeCard)}: ${esc(labelOf(L().categories, triage.category))}</h3>
-          ${renderIntakeFormFields(triage.category, triage.intake_form)}
-        </section>
-
-        <section class="dk-card">
-          <h3><span>${esc(L().tasksCard)}</span><span class="dk-count">${openTasks}</span></h3>
-          ${(tasks || []).length
-            ? tasks.map((t) => `
-                <div class="dk-task-item ${t.status === "done" ? "done" : ""}">
-                  <div>
-                    <div><b>${esc(t.title)}</b></div>
-                    <small class="dk-note">${esc(L().duePrefix)} ${esc(dayTimeOf(t.due_at))}</small>
-                  </div>
-                  ${t.status !== "done" ? `
-                    <div class="dk-task-acts">
-                      <button type="button" class="btn btn-sm" data-task-snooze="${esc(t.task_id)}" title="${esc(L().snoozeTitle)}">${esc(L().snooze)}</button>
-                      <button type="button" class="btn btn-sm btn-p" data-task-done="${esc(t.task_id)}" title="${esc(L().doneTitle)}">${esc(L().done)}</button>
-                    </div>` : ""}
-                </div>`).join("")
-            : `<small class="dk-note">${esc(L().noFollowUps)}</small>`}
-          <form id="dkTaskForm" class="dk-form-col">
-            <input id="dkTaskTitle" placeholder="${esc(L().taskPh)}" required />
-            <div class="dk-task-new">
-              <input id="dkTaskDue" type="datetime-local" required />
-              <button type="submit" class="btn btn-p btn-sm">${esc(L().addBtn)}</button>
+        <details class="dk-sec" data-section="now" ${openNow ? "open" : ""}>
+          <summary><span>${esc(L().secNow)}</span><span class="dk-autosave" id="dkAutosaveLbl">${esc(state.autosaveMsg)}</span></summary>
+          <div class="dk-sec-body">
+            <div class="dk-assign-bar">
+              <label>${esc(L().assigneeLabel)}
+                <select id="dkAssignSel" ${k.state === "resolved" ? "disabled" : ""}>
+                  <option value="">${esc(L().unassignedOpt)}</option>
+                  ${eligibleStaff.map((s) => `<option value="${esc(s.actor)}" ${k.assignee === s.actor ? "selected" : ""}>${esc(s.display_name)}</option>`).join("")}
+                </select>
+              </label>
+              ${suggested && k.state !== "resolved" && k.assignee !== suggested.actor ? `<span class="dk-suggest">${esc(L().suggestedLabel)}: <b>${esc(suggested.display_name)}</b> <button type="button" class="btn btn-sm" data-suggest="${esc(suggested.actor)}">${esc(L().applyBtn)}</button></span>` : ""}
             </div>
-          </form>
-        </section>
 
-        <section class="dk-card dk-hist">
-          <h3>${esc(L().outcome)}</h3>
-          <p class="dk-note">${k.outcome ? `${esc(outcomeEntry ? outcomeEntry[1] : k.outcome.code)} · ${esc(actorDisplayName(k.outcome.confirmed_by, staffDir, wName))}` : esc(L().notResolved)}</p>
-          <h3>${esc(L().history)}</h3>
-          <ol>
-            ${(k.history || []).map((h) => `<li><b>${esc(timeOf(h.at))} · ${esc(actorDisplayName(h.actor, staffDir, wName))}</b>${esc(L().stateLabels[h.from] || h.from)} → ${esc(L().stateLabels[h.to] || h.to)}${h.reason ? ` (${esc(h.reason)})` : ""}</li>`).join("")}
-            ${(caseEvents || []).slice(-8).map((ev) => `<li><b>${esc(timeOf(ev.created_at))} · ${esc(actorDisplayName(ev.actor, staffDir, wName))}</b>${esc(labelOf(L().events, ev.event_type))}${ev.reason ? ` (${esc(ev.reason)})` : ""}</li>`).join("")}
-          </ol>
-        </section>
+            <div class="dk-form-grid">
+              <label>${esc(fl.category)}
+                <select data-triage="category">
+                  ${triage.category_saved === false ? `<option value="" selected disabled>${esc(L().chooseCategory)}</option>` : ""}
+                  ${CATEGORY_CODES.map((cat) => `<option value="${cat}" ${triage.category_saved !== false && triage.category === cat ? "selected" : ""}>${esc(labelOf(L().categories, cat))}</option>`).join("")}
+                </select>
+              </label>
+              <label>${esc(fl.priority)}
+                <select data-triage="priority">
+                  ${PRIORITY_CODES.map((p) => `<option value="${p}" ${triage.priority === p ? "selected" : ""}>${esc(L().priorityLabels[p] || p)}</option>`).join("")}
+                </select>
+              </label>
+              <label>${esc(fl.language)}
+                <select data-triage="language">
+                  ${LANGUAGE_CODES.map((lg) => `<option value="${lg}" ${triage.language === lg ? "selected" : ""}>${esc(labelOf(L().languages, lg))}</option>`).join("")}
+                </select>
+              </label>
+            </div>
+
+            <div class="dk-form-col">
+              <label>${esc(fl.summary)}<input data-triage="summary" value="${esc(triage.summary || "")}" placeholder="${esc(fl.summaryPh)}" /></label>
+              ${triage.waiting_since ? `<small class="dk-note">${esc(fmt(fl.waitingSince, { t: new Date(triage.waiting_since).toLocaleString() }))}</small>` : ""}
+            </div>
+
+            <div class="dk-sec-sub">
+              <h4>${esc(L().intakeCard)}: ${esc(labelOf(L().categories, triage.category))}</h4>
+              ${renderIntakeFormFields(triage.category, triage.intake_form)}
+            </div>
+
+            ${intakeSummaryHtml}
+            ${tagsHtml}
+
+            <div class="dk-sec-sub">
+              <h4><span>${esc(L().tasksCard)}</span><span class="dk-count">${openTasks}</span></h4>
+              ${(tasks || []).length
+                ? tasks.map((t) => {
+                    const dueMs = Date.parse(t.due_at);
+                    const isOverdue = t.status !== "done" && Number.isFinite(dueMs) && dueMs < nowMs;
+                    const isToday = t.status !== "done" && !isOverdue && dayKeyOf(t.due_at) === todayKey;
+                    const duePill = isOverdue
+                      ? `<span class="dk-pill p-urgent">${esc(L().taskOverdue)}</span>`
+                      : isToday
+                        ? `<span class="dk-pill p-high">${esc(L().taskDueToday)}</span>`
+                        : "";
+                    return `
+                      <div class="dk-task-card ${t.status === "done" ? "done" : ""}">
+                        <div class="dk-task-card-main">
+                          <b>${esc(t.title)}</b>
+                          <div class="dk-pills">
+                            ${duePill}
+                            <small class="dk-note">${esc(L().duePrefix)} ${esc(dayTimeOf(t.due_at))}</small>
+                          </div>
+                        </div>
+                        ${t.status !== "done" ? `
+                          <div class="dk-task-acts">
+                            <button type="button" class="btn btn-sm" data-task-snooze="${esc(t.task_id)}" title="${esc(L().snoozeTitle)}">${esc(L().snooze)}</button>
+                            <button type="button" class="btn btn-sm btn-p" data-task-done="${esc(t.task_id)}" title="${esc(L().doneTitle)}">${esc(L().done)}</button>
+                          </div>` : ""}
+                      </div>`;
+                  }).join("")
+                : `<small class="dk-note">${esc(L().noFollowUps)}</small>`}
+              <form id="dkTaskForm" class="dk-form-col">
+                <input id="dkTaskTitle" value="${esc(td.title)}" placeholder="${esc(L().taskPh)}" required />
+                <div class="dk-task-presets" role="group" aria-label="${esc(L().waitWhenLabel)}">
+                  ${taskPresets.map(([key, lbl]) => `<button type="button" class="dk-chip" data-task-preset="${esc(key)}" aria-pressed="${td.preset === key}">${esc(lbl)}</button>`).join("")}
+                </div>
+                <div class="dk-task-new">
+                  ${td.preset === "custom" ? `<input id="dkTaskDue" type="datetime-local" value="${esc(td.customDue)}" required />` : ""}
+                  <button type="submit" class="btn btn-p btn-sm">${esc(L().addBtn)}</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </details>
+
+        <details class="dk-sec" data-section="worker" ${openWorker ? "open" : ""}>
+          <summary><span>${esc(L().secWorker)}</span><span class="dk-note">${esc(wName)}</span></summary>
+          <div class="dk-sec-body">
+            <dl class="dk-kv">
+              <dt>${esc(kv.name)}</dt><dd>${esc(wName)}</dd>
+              <dt>${esc(contactLabel)}</dt><dd>${esc(contactValue)}</dd>
+              <dt>${esc(kv.language)}</dt><dd>${esc(labelOf(L().languages, wp.language))}</dd>
+              ${wp.site_code ? `<dt>${esc(kv.site)}</dt><dd>${esc(wp.site_code)}</dd>` : ""}
+              ${wp.pickup_code ? `<dt>${esc(kv.pickup)}</dt><dd>${esc(wp.pickup_code)}</dd>` : ""}
+              ${wp.housing_code ? `<dt>${esc(kv.housing)}</dt><dd>${esc(wp.housing_code)}</dd>` : ""}
+              <dt>${esc(kv.messages)}</dt><dd>${esc(wp.opt_in_status === "opted_out" ? L().optedOut : L().optedIn)}</dd>
+            </dl>
+            ${linkedSibsHtml}
+          </div>
+        </details>
+
+        <details class="dk-sec dk-hist" data-section="history" ${openHistory ? "open" : ""}>
+          <summary><span>${esc(L().secHistory)}</span><span class="dk-note">${esc(k.outcome ? (outcomeEntry ? outcomeEntry[1] : k.outcome.code) : L().notResolved)}</span></summary>
+          <div class="dk-sec-body">
+            <div class="dk-sec-sub">
+              <h4>${esc(L().outcome)}</h4>
+              <p class="dk-note">${k.outcome ? `${esc(outcomeEntry ? outcomeEntry[1] : k.outcome.code)} · ${esc(actorDisplayName(k.outcome.confirmed_by, staffDir, wName))}` : esc(L().notResolved)}</p>
+            </div>
+            <ol>
+              ${(k.history || []).map((h) => `<li><b>${esc(timeOf(h.at))} · ${esc(actorDisplayName(h.actor, staffDir, wName))}</b>${esc(L().stateLabels[h.from] || h.from)} → ${esc(L().stateLabels[h.to] || h.to)}${h.reason ? ` (${esc(h.reason)})` : ""}</li>`).join("")}
+              ${(caseEvents || []).slice(-8).map((ev) => `<li><b>${esc(timeOf(ev.created_at))} · ${esc(actorDisplayName(ev.actor, staffDir, wName))}</b>${esc(labelOf(L().events, ev.event_type))}${ev.reason ? ` (${esc(ev.reason)})` : ""}</li>`).join("")}
+            </ol>
+          </div>
+        </details>
       </aside>`;
   }
 
@@ -2349,6 +2824,21 @@
               <button type="button" class="btn btn-danger" data-recon="${esc(r.reply_id)}" data-res="failed">${esc(L().markFailed)}</button>
             </div>
           </div>`).join("") + `</div></div>`;
+      return;
+    }
+
+    if (state.routeError) {
+      const isForb = state.routeError.kind === "forbidden";
+      box.innerHTML = `
+        <div class="dk-cmain">
+          <div class="dk-route-err" role="alert">
+            <h2>${esc(isForb ? L().routeNoAccessTitle : L().routeNotFoundTitle)}</h2>
+            <p class="dk-note">${esc(isForb ? L().routeNoAccessBody : L().routeNotFoundBody)}</p>
+            <div>
+              <button type="button" class="btn btn-p" data-act="back-to-board">← ${esc(L().backToBoardBtn)}</button>
+            </div>
+          </div>
+        </div>`;
       return;
     }
 
@@ -2382,7 +2872,7 @@
     const actions = [];
     if (k.state === "open") actions.push(`<button type="button" class="btn btn-p" data-act="claim">${esc(L().claim)}</button>`);
     if (isMine && k.state === "claimed") {
-      actions.push(`<button type="button" class="btn" data-act="wait">${esc(L().wait)}</button>`);
+      actions.push(`<button type="button" class="btn" data-act="wait">${esc(L().waitBtn)}</button>`);
       actions.push(`<button type="button" class="btn" data-act="release">${esc(L().release)}</button>`);
       actions.push(`<button type="button" class="btn btn-p" data-act="toggleResolve">${esc(L().resolve)}</button>`);
     }
@@ -2391,11 +2881,12 @@
       actions.push(`<button type="button" class="btn btn-p" data-act="toggleResolve">${esc(L().resolve)}</button>`);
     }
     if (k.state === "resolved") actions.push(`<button type="button" class="btn" data-act="reopen">${esc(L().reopen)}</button>`);
+    // FR-006: Hide disabled standalone Back to bot while any case in the conversation remains open.
     if (conv.automation_state === "human") {
       const hasOpenCases = typeof conv.open_case_count === "number" ? conv.open_case_count > 0 : k.state !== "resolved";
-      actions.push(
-        `<button type="button" class="btn btn-warn" data-act="handback"${hasOpenCases ? ` disabled aria-disabled="true" title="${esc(L().handbackNeedClose)}"` : ""}>${esc(L().handback)}</button>`,
-      );
+      if (!hasOpenCases) {
+        actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
+      }
     }
 
     const eligibleStaff = (staffDir || []).filter((s) => s.allowed_queues.includes(k.queue));
@@ -2485,6 +2976,30 @@
       return parts.join("");
     }).join("");
 
+    const wpPop = state.waitPopover && state.waitPopover.caseId === k.case_id ? state.waitPopover : null;
+    const waitPopoverHtml = wpPop
+      ? `<div class="dk-wait-pop" data-wait-popover="1" role="region" aria-label="${esc(L().waitTitle)}">
+          <div class="dk-ctrl-row">
+            <b>${esc(L().waitTitle)}</b>
+            <button type="button" class="btn btn-sm" data-wait-cancel="1">${esc(L().cancel)}</button>
+          </div>
+          <div class="dk-wait-row" role="group" aria-label="${esc(L().waitWhoLabel)}">
+            <button type="button" class="dk-chip" data-wait-who="worker" aria-pressed="${wpPop.waitingOn === "worker"}">${esc(L().waitingReasons.worker)}</button>
+            <button type="button" class="dk-chip" data-wait-who="internal" aria-pressed="${wpPop.waitingOn === "internal"}">${esc(L().waitingReasons.internal)}</button>
+          </div>
+          <div class="dk-wait-row" role="group" aria-label="${esc(L().waitWhenLabel)}">
+            <button type="button" class="dk-chip" data-wait-preset="+2h" aria-pressed="${wpPop.preset === "+2h"}">${esc(L().waitPreset2h)}</button>
+            <button type="button" class="dk-chip" data-wait-preset="tomorrow_9" aria-pressed="${wpPop.preset === "tomorrow_9"}">${esc(L().waitPresetTomorrow9)}</button>
+            <button type="button" class="dk-chip" data-wait-preset="custom" aria-pressed="${wpPop.preset === "custom"}">${esc(L().waitPresetCustom)}</button>
+          </div>
+          ${wpPop.preset === "custom" ? `<input id="dkWaitCustomDue" type="datetime-local" value="${esc(wpPop.customDue || "")}" />` : ""}
+          <div class="dk-ctrl-row">
+            <span></span>
+            <button type="button" class="btn btn-p btn-sm" data-wait-submit="1">${esc(L().waitConfirmBtn)}</button>
+          </div>
+        </div>`
+      : "";
+
     box.innerHTML = `
       <div class="dk-cmain">
         <div class="dk-collision" id="dkCollision" ${activeViewers?.length ? "" : "hidden"}>${activeViewers?.length ? esc(collisionText(activeViewers)) : ""}</div>
@@ -2501,18 +3016,12 @@
             <span class="dk-pill p-${esc(triage.priority)}">${esc(prioLbl)}</span>
             <span class="dk-pill">${esc(stateLbl)}</span>
             <span class="dk-pill p-${esc(conv.automation_state)}">${esc(autoLbl)}</span>
-            <span class="dk-pill ${windowClass(channel, conv.window_status)}">${esc(windowLabel(channel, conv.window_status, conv.window_remaining_minutes))}</span>
+            ${channel !== "Telegram" ? `<span class="dk-pill ${windowClass(channel, conv.window_status)}">${esc(windowLabel(channel, conv.window_status, conv.window_remaining_minutes))}</span>` : ""}
             ${wp.opt_in_status === "opted_out" ? `<span class="dk-pill p-urgent">${esc(L().optedOut)}</span>` : ""}
             ${k.reopen_count ? `<span class="dk-pill">${esc(L().reopenedPrefix)} ${k.reopen_count}×</span>` : ""}
           </div>
           ${siblingStripHtml}
-          ${state.showResolve ? `
-            <div class="dk-resolve">
-              ${missFields.length ? `<div class="dk-privacy-note">${esc(L().resolveNeedFields)} <b>${esc(missFields.join(", "))}</b></div>` : ""}
-              <div class="dk-cacts">
-                ${L().outcomes.map(([code, lbl]) => `<button type="button" class="btn btn-p" data-resolve="${code}">${esc(lbl)}</button>`).join("")}
-              </div>
-            </div>` : ""}
+          ${waitPopoverHtml}
         </div>
         <div class="dk-ctabs" role="tablist">
           <button type="button" role="tab" data-ctab="chat" aria-selected="${state.caseTab === "chat"}">${esc(L().tabChat)}</button>
@@ -2525,7 +3034,7 @@
           ${renderComposer(k, composerChannel, isMine, isWindowClosed, canFreeReply, approvedTemplates)}
         </div>
       </div>
-      ${renderDetailsPane({ k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary })}`;
+      ${renderDetailsPane({ k, conv, triage, wp, wName, tasks, suggested, staffDir, allTags, caseEvents, eligibleStaff, intakeSummary, siblingCases })}`;
 
     const lastMsgId = timeline.length ? timeline[timeline.length - 1].id : "";
     const scrollKey = `${k.case_id}:${lastMsgId}:${timeline.length}`;
@@ -2582,19 +3091,39 @@
     if (assignSel) {
       assignSel.onchange = async () => {
         const target = assignSel.value;
-        if (!target || target === k.assignee) return;
+        if (target === (k.assignee || "")) return;
         if (currentDetail()?.case.case_id !== k.case_id) return;
-        let reason;
-        if (k.assignee) {
-          reason = prompt(L().promptReassign);
-          if (!reason || !reason.trim()) {
-            assignSel.value = k.assignee || "";
-            return;
-          }
+        if (!target && k.assignee) {
+          assignSel.value = k.assignee;
+          state.reasonModal = { kind: "release", caseId: k.case_id, reason: "", err: "" };
+          renderOverlays();
+          $("#dkReasonInput")?.focus?.();
+          return;
         }
-        await runAction(() => api(`/api/cases/${k.case_id}/assign`, "POST", { target_actor: target, expected_version: k.version, reason }));
+        if (k.assignee) {
+          assignSel.value = k.assignee;
+          state.reasonModal = { kind: "reassign", caseId: k.case_id, targetActor: target, reason: "", err: "" };
+          renderOverlays();
+          $("#dkReasonInput")?.focus?.();
+          return;
+        }
+        await runAction(() => api(`/api/cases/${k.case_id}/assign`, "POST", { target_actor: target, expected_version: k.version }));
       };
     }
+
+    document.querySelectorAll?.("#dkDetails details[data-section]")?.forEach?.((sec) => {
+      sec.ontoggle = () => {
+        const isPhone = typeof window !== "undefined" && Number(window.innerWidth || 1440) < 768;
+        const cur = state.panelOpen && state.panelOpen.caseId === k.case_id
+          ? { ...state.panelOpen }
+          : { caseId: k.case_id, now: true, worker: !isPhone, history: k.state === "resolved" };
+        const key = sec.dataset?.section;
+        if (key === "now" || key === "worker" || key === "history") {
+          cur[key] = Boolean(sec.open);
+          state.panelOpen = cur;
+        }
+      };
+    });
   }
 
   // Sends the current case's draft in its own mode. The case and mode are read once, at the start,
@@ -2688,24 +3217,79 @@
     }
   }
 
-  function openCase(caseId) {
+  function openCase(caseId, opts = {}) {
+    state.mode = "board";
     state.showReconcile = false;
     state.showResolve = false;
+    state.closeModal = null;
+    state.waitPopover = null;
+    state.reasonModal = null;
+    state.tagPopOpen = false;
+    state.routeError = null;
     state.autosaveMsg = "";
+    if (!opts.fromPopstate) pushRoutePath({ kind: "case", caseId });
     void refreshAll(caseId);
   }
 
-  function setMode(mode) {
+  function setMode(mode, opts = {}) {
     state.mode = mode === "faqs" ? "faqs" : mode === "conversations" ? "conversations" : "board";
     state.showReconcile = false;
     state.faqError = "";
     state.menuOpen = false;
+    state.routeError = null;
     $("#dkApp").classList.remove("open-case");
-    if (state.mode === "faqs") { window.location.hash = "faqs"; void refreshFaqs(); return; }
-    if (state.mode === "conversations") { window.location.hash = "conversations"; void refreshConversations(state.selectedConvId ?? undefined); return; }
-    window.location.hash = "";
+    if (state.mode === "faqs") {
+      if (!opts.fromPopstate) {
+        const parts = state.selectedFaqKey ? state.selectedFaqKey.split("::") : [];
+        pushRoutePath({ kind: "faqs", cardId: parts[0] || null, locale: parts[1] || null });
+      }
+      void refreshFaqs();
+      return;
+    }
+    if (state.mode === "conversations") {
+      if (!opts.fromPopstate) pushRoutePath({ kind: "conversations", convId: state.selectedConvId || null });
+      void refreshConversations(state.selectedConvId ?? undefined);
+      return;
+    }
+    // FR-002: Board route (/ or /board) always displays full Board with no open case.
+    state.selectedId = null;
+    state.detail = null;
+    state.closeModal = null;
+    state.waitPopover = null;
+    state.reasonModal = null;
+    if (!opts.fromPopstate) pushRoutePath({ kind: "board" });
     render();
   }
+
+  window.addEventListener?.("popstate", () => {
+    if (!state.staff || isAdminRole(state.staff)) return;
+    const route = parseDeskRoute(window.location?.pathname, window.location?.hash);
+    state.showReconcile = false;
+    state.closeModal = null;
+    state.waitPopover = null;
+    state.reasonModal = null;
+    state.routeError = null;
+    if (route.kind === "board") {
+      state.mode = "board";
+      closeCase({ fromPopstate: true });
+      return;
+    }
+    if (route.kind === "case" && route.caseId) {
+      openCase(route.caseId, { fromPopstate: true });
+      return;
+    }
+    if (route.kind === "conversations") {
+      state.mode = "conversations";
+      state.selectedConvId = route.convId;
+      void refreshConversations(route.convId);
+      return;
+    }
+    if (route.kind === "faqs") {
+      state.mode = "faqs";
+      const key = route.cardId && route.locale ? `${route.cardId}::${route.locale}` : undefined;
+      void refreshFaqs(key);
+    }
+  });
 
   // Event listeners
   $("#dkLoginForm").onsubmit = async (e) => {
@@ -2747,10 +3331,166 @@
     state.menuOpen = false;
     render();
   };
-  $("#dkKillSwitch").onclick = () => runAction(async () => {
-    const ctrl = state.data.automation_control;
-    await api("/api/controls/automation", "POST", { automation_enabled: !ctrl.automation_enabled, expected_version: ctrl.version });
-  });
+  const controlsBtnEl = $("#dkControlsBtn");
+  if (controlsBtnEl) {
+    controlsBtnEl.onclick = () => {
+      state.controlsOpen = !state.controlsOpen;
+      state.killSwitchConfirm = false;
+      render();
+    };
+  }
+  const controlsDrawerEl = $("#dkControlsDrawer");
+  if (controlsDrawerEl) {
+    controlsDrawerEl.onclick = (e) => {
+      if (e.target?.id === "dkControlsDrawer") {
+        state.controlsOpen = false;
+        state.killSwitchConfirm = false;
+        render();
+        return;
+      }
+      const btn = e.target?.closest?.("[data-ctrl-act]");
+      if (!btn) return;
+      const act = btn.dataset?.ctrlAct;
+      if (act === "close") {
+        state.controlsOpen = false;
+        state.killSwitchConfirm = false;
+        render();
+        return;
+      }
+      if (act === "ks-step1" && state.staff?.canManageKillSwitch) {
+        state.killSwitchConfirm = true;
+        renderOverlays();
+        return;
+      }
+      if (act === "ks-cancel") {
+        state.killSwitchConfirm = false;
+        renderOverlays();
+        return;
+      }
+      if (act === "ks-confirm" && state.staff?.canManageKillSwitch) {
+        state.killSwitchConfirm = false;
+        void runAction(async () => {
+          const ctrl = state.data.automation_control;
+          await api("/api/controls/automation", "POST", {
+            automation_enabled: !ctrl.automation_enabled,
+            expected_version: ctrl.version,
+          });
+        });
+        return;
+      }
+      if (act === "toggle-duty") {
+        void runAction(async () => {
+          state.duty = !state.duty;
+          await api("/api/staff/duty", "POST", { on_duty: state.duty });
+        });
+        return;
+      }
+      if (act === "toggle-chime") {
+        state.alertChime = !state.alertChime;
+        try { localStorage?.setItem?.("wd_alert_chime", String(state.alertChime)); } catch { /* ignore */ }
+        renderOverlays();
+      }
+    };
+  }
+
+  const closeModalEl = $("#dkCloseModal");
+  if (closeModalEl) {
+    closeModalEl.onchange = (e) => {
+      if (e.target?.id === "dkCloseHandback" && state.closeModal) {
+        state.closeModal.handback = Boolean(e.target.checked);
+        renderOverlays();
+      }
+    };
+    closeModalEl.onclick = (e) => {
+      if (e.target?.id === "dkCloseModal" || e.target?.closest?.("[data-close-cancel]")) {
+        state.closeModal = null;
+        renderOverlays();
+        return;
+      }
+      const resBtn = e.target?.closest?.("[data-resolve]");
+      if (!resBtn) return;
+      const detail = currentDetail();
+      if (!detail) return;
+      const wantHandback = Boolean(state.closeModal?.handback);
+      const outcomeCode = resBtn.dataset.resolve;
+      const k = detail.case;
+      const conv = detail.conversation;
+      state.closeModal = null;
+      state.showResolve = false;
+      void (async () => {
+        try {
+          await api(`/api/cases/${encodeURIComponent(k.case_id)}/resolve`, "POST", {
+            expected_version: k.version,
+            outcome_code: outcomeCode,
+          });
+        } catch (err) {
+          showBanner(friendlyError(err), true);
+          await refreshAll(state.selectedId);
+          return;
+        }
+        if (wantHandback) {
+          try {
+            await api(`/api/conversations/${encodeURIComponent(conv.conversation_id)}/handback`, "POST", {
+              expected_automation_version: conv.automation_version,
+            });
+          } catch (err) {
+            const errCode = String(err?.payload?.error || "").toLowerCase();
+            if (err?.status === 409 && (errCode === "unresolved_cases_exist" || errCode === "unresolved_cases_remain" || errCode === "conflict")) {
+              showBanner(L().closePartialNotice, false);
+            } else {
+              showBanner(friendlyError(err), true);
+            }
+          }
+        }
+        await refreshAll(state.selectedId);
+      })();
+    };
+  }
+
+  const reasonModalEl = $("#dkReasonModal");
+  if (reasonModalEl) {
+    reasonModalEl.oninput = (e) => {
+      if (e.target?.id === "dkReasonInput" && state.reasonModal) {
+        state.reasonModal.reason = String(e.target.value ?? "");
+        state.reasonModal.err = "";
+      }
+    };
+    reasonModalEl.onclick = (e) => {
+      if (e.target?.id === "dkReasonModal" || e.target?.closest?.("[data-reason-cancel]")) {
+        state.reasonModal = null;
+        renderOverlays();
+        return;
+      }
+      const submitBtn = e.target?.closest?.("[data-reason-submit]");
+      if (!submitBtn || !state.reasonModal) return;
+      const inputEl = $("#dkReasonInput");
+      if (inputEl && typeof inputEl.value === "string") state.reasonModal.reason = inputEl.value;
+      const reason = String(state.reasonModal.reason || "").trim();
+      if (!reason) {
+        state.reasonModal.err = L().reasonRequired;
+        renderOverlays();
+        return;
+      }
+      const rm = state.reasonModal;
+      const detail = currentDetail();
+      if (!detail || detail.case.case_id !== rm.caseId) {
+        state.reasonModal = null;
+        renderOverlays();
+        return;
+      }
+      const k = detail.case;
+      state.reasonModal = null;
+      renderOverlays();
+      if (rm.kind === "release") {
+        void runAction(() => api(`/api/cases/${encodeURIComponent(k.case_id)}/release`, "POST", { expected_version: k.version, reason }));
+      } else if (rm.kind === "reopen") {
+        void runAction(() => api(`/api/cases/${encodeURIComponent(k.case_id)}/reopen`, "POST", { expected_version: k.version, reason }));
+      } else if (rm.kind === "reassign" && rm.targetActor) {
+        void runAction(() => api(`/api/cases/${encodeURIComponent(k.case_id)}/assign`, "POST", { target_actor: rm.targetActor, expected_version: k.version, reason }));
+      }
+    };
+  }
+
   $("#dkDuty").onclick = () => runAction(async () => {
     state.duty = !state.duty;
     await api("/api/staff/duty", "POST", { on_duty: state.duty });
@@ -2781,10 +3521,7 @@
     }
     const backBoard = e.target.closest('[data-act="back-to-board"]');
     if (backBoard) {
-      state.mode = "board";
-      state.faqError = "";
-      window.location.hash = "";
-      render();
+      setMode("board");
       return;
     }
     const chip = e.target.closest("[data-filter]");
@@ -2820,7 +3557,10 @@
       state.faqError = "";
       state.faqNoChange = null;
       $("#dkApp").classList.add("open-case");
-      void refreshFaqs(faqRow.dataset.faqKey || faqRow.dataset.faqOpen);
+      const nextKey = faqRow.dataset.faqKey || faqRow.dataset.faqOpen;
+      const parts = String(nextKey || "").split("::");
+      if (parts[0] && parts[1]) pushRoutePath({ kind: "faqs", cardId: parts[0], locale: parts[1] });
+      void refreshFaqs(nextKey);
       return;
     }
     const row = e.target.closest("[data-id]");
@@ -2832,6 +3572,22 @@
     if (!card) return;
     e.preventDefault?.();
     openCase(card.dataset.id);
+  };
+
+  $("#dkCase").oninput = (e) => {
+    const detail = currentDetail();
+    if (!detail) return;
+    if (e.target?.id === "dkTaskTitle") {
+      taskDraftFor(detail.case.case_id).title = String(e.target.value ?? "");
+      return;
+    }
+    if (e.target?.id === "dkTaskDue") {
+      taskDraftFor(detail.case.case_id).customDue = String(e.target.value ?? "");
+      return;
+    }
+    if (e.target?.id === "dkWaitCustomDue" && state.waitPopover) {
+      state.waitPopover.customDue = String(e.target.value ?? "");
+    }
   };
 
   $("#dkCase").onchange = (e) => {
@@ -2860,23 +3616,67 @@
       if (langChip) {
         state.faqError = "";
         state.faqNoChange = null;
-        void refreshFaqs(langChip.dataset.faqKey);
+        const nextKey = langChip.dataset.faqKey;
+        const parts = String(nextKey || "").split("::");
+        if (parts[0] && parts[1]) pushRoutePath({ kind: "faqs", cardId: parts[0], locale: parts[1] });
+        void refreshFaqs(nextKey);
         return;
       }
+    }
+    const backBoardBtn = e.target.closest('[data-act="back-to-board"]');
+    if (backBoardBtn) {
+      setMode("board");
+      return;
     }
     const openSib = e.target.closest("[data-open-case]");
     if (openSib) {
       const targetId = openSib.dataset.openCase;
       if (targetId) {
-        if (state.mode !== "board") {
-          state.mode = "board";
-          window.location.hash = "";
-        }
         openCase(targetId);
       }
       return;
     }
     const detail = currentDetail();
+    const waitWho = e.target.closest("[data-wait-who]");
+    if (waitWho && state.waitPopover) {
+      state.waitPopover.waitingOn = waitWho.dataset.waitWho === "internal" ? "internal" : "worker";
+      renderCase();
+      return;
+    }
+    const waitPreset = e.target.closest("[data-wait-preset]");
+    if (waitPreset && state.waitPopover) {
+      state.waitPopover.preset = waitPreset.dataset.waitPreset || "+2h";
+      renderCase();
+      return;
+    }
+    if (e.target.closest("[data-wait-cancel]")) {
+      state.waitPopover = null;
+      renderCase();
+      return;
+    }
+    if (e.target.closest("[data-wait-submit]") && state.waitPopover && detail) {
+      const wp = state.waitPopover;
+      const customEl = $("#dkWaitCustomDue");
+      if (customEl && typeof customEl.value === "string") wp.customDue = customEl.value;
+      const nextDue = computePresetDueIso(wp.preset, wp.customDue);
+      const waitingOn = wp.waitingOn === "internal" ? "internal" : "worker";
+      state.waitPopover = null;
+      void runAction(() => api(`/api/cases/${encodeURIComponent(detail.case.case_id)}/wait`, "POST", {
+        expected_version: detail.case.version,
+        waiting_on: waitingOn,
+        next_update_due: nextDue,
+      }));
+      return;
+    }
+    const taskPreset = e.target.closest("[data-task-preset]");
+    if (taskPreset && detail) {
+      const td = taskDraftFor(detail.case.case_id);
+      const titleEl = $("#dkTaskTitle");
+      if (titleEl && typeof titleEl.value === "string") td.title = titleEl.value;
+      td.preset = taskPreset.dataset.taskPreset || "+2h";
+      renderCase();
+      return;
+    }
     const tagBtn = e.target.closest("[data-toggle-tag]");
     if (tagBtn && detail) {
       const tag = tagBtn.dataset.toggleTag;
@@ -2888,12 +3688,13 @@
     const sug = e.target.closest("[data-suggest]");
     if (sug && detail) {
       const k = detail.case;
-      let reason;
       if (k.assignee) {
-        reason = prompt(L().promptReassign);
-        if (!reason || !reason.trim()) return;
+        state.reasonModal = { kind: "reassign", caseId: k.case_id, targetActor: sug.dataset.suggest, reason: "", err: "" };
+        renderOverlays();
+        $("#dkReasonInput")?.focus?.();
+        return;
       }
-      void runAction(() => api(`/api/cases/${k.case_id}/assign`, "POST", { target_actor: sug.dataset.suggest, expected_version: k.version, reason }));
+      void runAction(() => api(`/api/cases/${k.case_id}/assign`, "POST", { target_actor: sug.dataset.suggest, expected_version: k.version }));
       return;
     }
     const td = e.target.closest("[data-task-done]");
@@ -2968,7 +3769,11 @@
     const act = e.target.closest("[data-act]");
     if (!act) return;
     if (act.dataset.act === "back") {
-      if (state.mode === "faqs") { $("#dkApp").classList.remove("open-case"); return; }
+      if (state.mode === "faqs") {
+        $("#dkApp").classList.remove("open-case");
+        pushRoutePath({ kind: "faqs", cardId: null, locale: null });
+        return;
+      }
       closeCase();
       return;
     }
@@ -2976,22 +3781,39 @@
       state.selectedConvId = null;
       state.convDetail = null;
       $("#dkApp").classList.remove("open-case");
+      pushRoutePath({ kind: "conversations", convId: null });
       renderConversationsListAndDetail();
       return;
     }
     if (!detail) return;
     const k = detail.case, conv = detail.conversation;
-    if (act.dataset.act === "toggleResolve") { state.showResolve = !state.showResolve; renderCase(); return; }
+    if (act.dataset.act === "toggle-tag-pop") { state.tagPopOpen = !state.tagPopOpen; renderCase(); return; }
+    if (act.dataset.act === "toggleResolve") {
+      state.closeModal = { caseId: k.case_id, outcome: null, handback: false };
+      state.showResolve = true;
+      renderOverlays();
+      return;
+    }
     if (act.dataset.act === "claim") return void runAction(() => api(`/api/cases/${k.case_id}/claim`, "POST", { expected_version: k.version }));
-    if (act.dataset.act === "wait") return void runAction(() => api(`/api/cases/${k.case_id}/wait`, "POST", { expected_version: k.version }));
+    if (act.dataset.act === "wait") {
+      state.waitPopover = state.waitPopover && state.waitPopover.caseId === k.case_id
+        ? null
+        : { caseId: k.case_id, waitingOn: "worker", preset: "+2h", customDue: "" };
+      renderCase();
+      return;
+    }
     if (act.dataset.act === "resume") return void runAction(() => api(`/api/cases/${k.case_id}/resume`, "POST", { expected_version: k.version }));
     if (act.dataset.act === "release") {
-      const reason = prompt(L().promptRelease);
-      if (reason) void runAction(() => api(`/api/cases/${k.case_id}/release`, "POST", { expected_version: k.version, reason }));
+      state.reasonModal = { kind: "release", caseId: k.case_id, reason: "", err: "" };
+      renderOverlays();
+      $("#dkReasonInput")?.focus?.();
+      return;
     }
     if (act.dataset.act === "reopen") {
-      const reason = prompt(L().promptReopen);
-      if (reason) void runAction(() => api(`/api/cases/${k.case_id}/reopen`, "POST", { expected_version: k.version, reason }));
+      state.reasonModal = { kind: "reopen", caseId: k.case_id, reason: "", err: "" };
+      renderOverlays();
+      $("#dkReasonInput")?.focus?.();
+      return;
     }
     if (act.dataset.act === "handback") {
       if (act.disabled) return;
@@ -3042,12 +3864,18 @@
     }
     if (e.target.id === "dkTaskForm") {
       e.preventDefault();
-      const title = $("#dkTaskTitle")?.value?.trim() || "";
-      const dueRaw = $("#dkTaskDue")?.value || "";
       const detail = currentDetail();
-      if (!title || !dueRaw || !detail) return;
+      if (!detail) return;
+      const td = taskDraftFor(detail.case.case_id);
+      const titleInput = $("#dkTaskTitle");
+      const title = (typeof titleInput?.value === "string" ? titleInput.value : td.title || "").trim();
+      const dueInput = $("#dkTaskDue");
+      if (dueInput && typeof dueInput.value === "string") td.customDue = dueInput.value;
+      const dueIso = computePresetDueIso(td.preset, td.customDue);
+      if (!title || !dueIso) return;
       if (!piiAllowed(title)) return;
-      await runAction(() => api(`/api/cases/${detail.case.case_id}/tasks`, "POST", { title, due_at: new Date(dueRaw).toISOString() }));
+      state.taskDrafts.delete(detail.case.case_id);
+      await runAction(() => api(`/api/cases/${detail.case.case_id}/tasks`, "POST", { title, due_at: dueIso }));
       return;
     }
     if (e.target.id !== "dkComp") return;
@@ -3101,7 +3929,10 @@
     const convCard = target.closest("[data-conv-id]");
     if (convCard) {
       const convId = convCard.dataset.convId;
-      if (convId) void refreshConversations(convId);
+      if (convId) {
+        pushRoutePath({ kind: "conversations", convId });
+        void refreshConversations(convId);
+      }
     }
   });
 
@@ -3136,7 +3967,13 @@
   };
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && state.staff) { e.preventDefault(); openPal(); }
-    if (e.key === "Escape" && state.menuOpen) { state.menuOpen = false; render(); }
+    if (e.key === "Escape") {
+      if (state.reasonModal) { state.reasonModal = null; renderOverlays(); return; }
+      if (state.closeModal) { state.closeModal = null; renderOverlays(); return; }
+      if (state.controlsOpen) { state.controlsOpen = false; state.killSwitchConfirm = false; render(); return; }
+      if (state.waitPopover) { state.waitPopover = null; renderCase(); return; }
+      if (state.menuOpen) { state.menuOpen = false; render(); }
+    }
   });
 
   // Boot: restore existing session if cookie is valid

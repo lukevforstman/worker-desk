@@ -71,7 +71,8 @@ function loadDeskHarness(opts: {
 
   for (const id of [
     "dkLogin", "dkApp", "dkLoginForm", "dkUser", "dkPass", "dkLoginErr",
-    "dkBanner", "dkBannerClose", "dkKillSwitch", "dkDuty", "dkDutyLbl",
+    "dkBanner", "dkBannerClose", "dkKillSwitch", "dkControlsBtn", "dkControlsDrawer",
+    "dkCloseModal", "dkReasonModal", "dkDuty", "dkDutyLbl",
     "dkMe", "dkToday", "dkSide", "dkList", "dkCase", "dkMenuBtn",
     "dkThemeBtn", "dkLogout", "dkPal", "dkPalIn", "dkPalList", "dkCmdBtn",
     "dkPhoneTabs", "dkAutosaveLbl", "dkAdminGuard",
@@ -282,8 +283,13 @@ test("P0-4: 401 unauthenticated after server restart clears session, returns to 
 
     assert.equal(ui.elements.get("#dkApp")!.hidden, false, `[${lang}] Staff should start logged in`);
 
-    // Trigger an action that gets 401 unauthenticated (e.g., server restarted)
-    (ui.elements.get("#dkKillSwitch")!.onclick as () => void)();
+    // Trigger an action via the 2-step Controls drawer flow that gets 401 unauthenticated (e.g., server restarted)
+    (ui.elements.get("#dkControlsBtn")!.onclick as () => void)();
+    await flush();
+    const drawer = ui.elements.get("#dkControlsDrawer")!;
+    (drawer.onclick as (e: unknown) => void)({ target: { closest: (sel: string) => (sel === "[data-ctrl-act]" ? { dataset: { ctrlAct: "ks-step1" } } : null) } });
+    await flush();
+    (drawer.onclick as (e: unknown) => void)({ target: { closest: (sel: string) => (sel === "[data-ctrl-act]" ? { dataset: { ctrlAct: "ks-confirm" } } : null) } });
     await flush();
 
     assert.equal(ui.elements.get("#dkApp")!.hidden, true, `[${lang}] 401 must hide #dkApp`);
@@ -389,7 +395,12 @@ test("P2-1: friendlyError maps all backend error codes cleanly in EN and NL (nev
         ui.langButtons[1]!.onclick?.();
         await flush();
       }
-      (ui.elements.get("#dkKillSwitch")!.onclick as () => void)();
+      (ui.elements.get("#dkControlsBtn")!.onclick as () => void)();
+      await flush();
+      const drawer = ui.elements.get("#dkControlsDrawer")!;
+      (drawer.onclick as (e: unknown) => void)({ target: { closest: (sel: string) => (sel === "[data-ctrl-act]" ? { dataset: { ctrlAct: "ks-step1" } } : null) } });
+      await flush();
+      (drawer.onclick as (e: unknown) => void)({ target: { closest: (sel: string) => (sel === "[data-ctrl-act]" ? { dataset: { ctrlAct: "ks-confirm" } } : null) } });
       await flush();
       const bannerHtml = String(ui.elements.get("#dkBanner")!.innerHTML);
       assert.doesNotMatch(bannerHtml, /Something went wrong|Er ging iets mis/i, `[${lang}/${code}] Must not fall back to generic error`);

@@ -334,6 +334,16 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
       WHERE client_idempotency_key IS NOT NULL;
   `.execute(db);
 
+  await sql`
+    CREATE TABLE IF NOT EXISTS desk_staff_duty (
+      environment text NOT NULL CHECK (environment IN ('local', 'staging')),
+      actor text NOT NULL,
+      on_duty boolean NOT NULL DEFAULT true,
+      updated_at timestamptz NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (environment, actor)
+    );
+  `.execute(db);
+
   // Ensure Migration 0003 (Triage & Task Desk v1) tables exist idempotently.
   const triageExists = await sql<{ exists: boolean }>`
     SELECT to_regclass('public.case_triage_meta') IS NOT NULL AS exists
@@ -345,6 +355,57 @@ export async function ensureDeskTables(db: Kysely<PersistenceDatabase>): Promise
   // Idempotent backfill for existing worker_profiles rows carrying legacy broken masks
   // ("+31 6 **** rker", "Telegram (opaque)", "Worker worker", or raw phone digits).
   await backfillWorkerProfileMasks(db);
+}
+
+/**
+ * Loads persisted operator On-Duty status from desk_staff_duty for an environment,
+ * defaulting any unrecorded STAFF_DIRECTORY actor to true (FR-014, zero manual migration).
+ */
+export async function loadStaffDutyMap(
+  db: Kysely<PersistenceDatabase>,
+  environment: Environment,
+): Promise<Map<string, boolean>> {
+  const dutyMap = new Map<string, boolean>(Object.values(STAFF_DIRECTORY).map((s) => [s.actor, true]));
+  const existsRes = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.desk_staff_duty') IS NOT NULL AS exists
+  `.execute(db);
+  if (!existsRes.rows[0]?.exists) return dutyMap;
+  const rowsRes = await sql<{ actor: string; on_duty: boolean }>`
+    SELECT actor, on_duty
+    FROM desk_staff_duty
+    WHERE environment = ${environment}
+  `.execute(db);
+  for (const row of rowsRes.rows) {
+    dutyMap.set(row.actor, Boolean(row.on_duty));
+  }
+  return dutyMap;
+}
+
+/**
+ * Persists operator On-Duty status in desk_staff_duty so availability survives refreshes and restarts.
+ */
+export async function setStaffDuty(
+  db: Kysely<PersistenceDatabase>,
+  environment: Environment,
+  actor: string,
+  onDuty: boolean,
+  at: string,
+): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS desk_staff_duty (
+      environment text NOT NULL CHECK (environment IN ('local', 'staging')),
+      actor text NOT NULL,
+      on_duty boolean NOT NULL DEFAULT true,
+      updated_at timestamptz NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (environment, actor)
+    );
+  `.execute(db);
+  await sql`
+    INSERT INTO desk_staff_duty (environment, actor, on_duty, updated_at)
+    VALUES (${environment}, ${actor}, ${onDuty}, ${at}::timestamptz)
+    ON CONFLICT (environment, actor)
+    DO UPDATE SET on_duty = EXCLUDED.on_duty, updated_at = EXCLUDED.updated_at
+  `.execute(db);
 }
 
 export interface BackfillMaskProvenanceResult {

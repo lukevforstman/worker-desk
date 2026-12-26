@@ -761,11 +761,11 @@ test("Probe (c) & (d): unassigned card shows Take case button, zero raw IDs on c
   const cardHtml = cols.unassigned!.html;
   const cardVisible = visibleText(cardHtml);
 
-  // Take case button present on unassigned card
+  // Take case button present on unassigned card; Telegram omits WhatsApp-only "No time limit" badge (FR-009)
   assert.equal(cardHtml.includes(`data-card-claim="${uuid}"`), true);
   assert.equal(cardVisible.includes("Take case"), true);
   assert.equal(cardVisible.includes("Telegram"), true);
-  assert.equal(cardVisible.includes("No time limit"), true);
+  assert.equal(cardVisible.includes("No time limit"), false);
   assert.equal(cardVisible.includes("Urgent"), true);
   assert.equal(cardVisible.includes("Need help with pickup point"), true);
 
@@ -780,13 +780,13 @@ test("Probe (c) & (d): unassigned card shows Take case button, zero raw IDs on c
   assert.equal(mounted.getCaseHtml(), "", "No case may open automatically");
   assert.equal(mounted.getAppClasses().has("has-case"), false, "Board must start full width");
 
-  // Opening the card shows details in their own pane (no capped <details> drawer)
+  // Opening the card shows details in their own pane structured into Now / Worker / History sections (Now open by default)
   await mounted.openCase(uuid);
   assert.equal(mounted.getAppClasses().has("has-case"), true, "Opening a case switches to list | case | details");
   const initialCaseHtml = mounted.getCaseHtml();
   assert.equal(/<aside class="dk-dpane" id="dkDetails"/.test(initialCaseHtml), true, "Details pane must render");
-  assert.equal(/<details\b/.test(initialCaseHtml), false, "Case details must not hide in a <details> drawer");
-  for (const label of ["Worker", "Channel", "Messages", "Topic", "Next action", "To do", "History"]) {
+  assert.equal(/<details[^>]*data-section="now"[^>]*\bopen\b/.test(initialCaseHtml), true, "Now section must be open by default");
+  for (const label of ["Now", "Worker", "Channel", "Messages", "Topic", "Summary", "To do", "History"]) {
     assert.equal(visibleText(initialCaseHtml).includes(label), true, `Details must show plain label "${label}"`);
   }
   assert.equal(initialCaseHtml.includes("<dt>Phone</dt>"), false, "Telegram case must show Channel, never Phone");
@@ -1241,7 +1241,7 @@ test("Probe (i): NL mode shows Dutch words in board, composer and details (no En
   const listText = visibleText(mounted.getListHtml());
   const caseText = visibleText(mounted.getCaseHtml());
   assert.equal(listText.includes("Van mij"), true);
-  for (const nl of ["Antwoord aan medewerker", "Interne notitie", "Medewerker ziet dit · WhatsApp", "Stuur naar medewerker", "Telefoon", "Onderwerp", "Volgende actie", "Te doen", "Geschiedenis"]) {
+  for (const nl of ["Antwoord aan medewerker", "Interne notitie", "Medewerker ziet dit · WhatsApp", "Stuur naar medewerker", "Telefoon", "Nu", "Onderwerp", "Samenvatting", "Te doen", "Geschiedenis"]) {
     assert.equal(caseText.includes(nl), true, `NL case view must show "${nl}"`);
   }
   for (const en of ["Phone", "Next action", "Send to worker", "Worker sees this", "Follow-up note"]) {
