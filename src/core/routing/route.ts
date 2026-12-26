@@ -1,6 +1,7 @@
 // Stage 1 deterministic inbound router.
-// Delegates pre-routing bypasses & sick-leave policy to src/core/policy/policy-engine.ts
-// and FAQ eligibility/resolution to src/core/faq/faq-resolver.ts (single sources of truth).
+// Delegates pre-routing bypasses, personal-problem detection, & sick-leave policy
+// to src/core/policy/policy-engine.ts and FAQ eligibility/resolution to
+// src/core/faq/faq-resolver.ts (single sources of truth).
 import {
   isSickScopedCard,
   resolveApprovedFaqByIntent,
@@ -9,12 +10,14 @@ import {
 import type { NormalizedEvent, PersistInput } from "../persistence/persist.ts";
 import {
   containsSensitiveIdentifier,
+  detectPersonalProblemTopic,
   evaluatePreRoutingPolicy,
   FIXED_SICK_CASE_SUMMARY,
   isCanonicalSickProcedureQuestion,
   isSickLeaveConcern,
   matchesPolicyPhrases,
   normalizePolicyText,
+  stripPoliteWords,
 } from "../policy/policy-engine.ts";
 
 export { containsSensitiveIdentifier };
@@ -84,6 +87,7 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
     candidate: CaseCandidate,
     next_update_due: string | null = null,
     decisionKind: "create_case" | "safety_route" | "handoff_human" = "create_case",
+    decisionText?: string,
   ): RoutingResult {
     const details = containsSensitiveIdentifier(candidate.summary) ? intake : candidate;
     const { sup_id, queue, severity } = details;
@@ -92,7 +96,12 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
       kind: "persistable",
       input: {
         event,
-        decision: { ...action, kind: decisionKind, case: details },
+        decision: {
+          ...action,
+          kind: decisionKind,
+          ...(decisionText ? { text: decisionText } : {}),
+          case: details,
+        },
         effect: {
           kind: "case",
           value: {
@@ -159,6 +168,7 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
       },
       null,
       preBypass.decisionKind,
+      preBypass.outcome === "bypass_safety" ? preBypass.text : undefined,
     );
   }
 
@@ -181,34 +191,70 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   }
 
   const text = normalizePolicyText(transcript);
-  const hasPayDispute = matchesPolicyPhrases(text, ["payslip is missing eight hours", "payslip is missing hours"]);
-  const hasMissedPickup = matchesPolicyPhrases(text, ["pickup hasn't arrived", "pickup has not arrived"]);
+  const problemTopic = detectPersonalProblemTopic(transcript);
+  const hasPayDispute =
+    problemTopic === "pay" ||
+    matchesPolicyPhrases(text, ["payslip is missing eight hours", "payslip is missing hours"]);
+  const hasMissedPickup = matchesPolicyPhrases(text, ["pickup hasnt arrived", "pickup has not arrived"]);
 
-  const matchedCards = cards.filter((card) => card.synthetic && matchesPolicyPhrases(text, card.aliases));
+  // 3. Personal problems & complaints ALWAYS run BEFORE FAQ matching — zero FAQ answer even if FAQ words appear.
+  if (hasPayDispute && hasMissedPickup) {
+    return makeCase(intake);
+  }
+  if (hasPayDispute) {
+    return makeCase(payDispute);
+  }
+  if (hasMissedPickup) {
+    // This interval is for the reviewed synthetic pickup fixture.
+    return makeCase(pickup, new Date(now.getTime() + 15 * 60_000).toISOString());
+  }
+  if (problemTopic === "housing") {
+    return makeCase(housing);
+  }
+  if (problemTopic === "complaint") {
+    return makeCase(intake);
+  }
+
+  // 4. Whole-message FAQ alias match after stripping polite greetings/closings.
+  const question = stripPoliteWords(text);
+  const matchedCards = cards.filter(
+    (card) =>
+      card.synthetic &&
+      card.aliases.some((alias) => {
+        const normalized = normalizePolicyText(alias);
+        return normalized !== "" && normalized === question;
+      }),
+  );
+
   // Structural sick-card isolation: if any matched card is sick-scoped, ordinary FAQ branches NEVER answer it.
   if (matchedCards.some((card) => isSickScopedCard(card))) {
     return makeCase(sickPrivate);
   }
 
   const intents = new Set(matchedCards.map((card) => card.intent));
-  if (hasPayDispute) intents.add("pay_dispute");
-  if (hasMissedPickup) intents.add("missed_pickup");
   if (intents.size !== 1) return makeCase(intake);
 
-  if (hasPayDispute) return makeCase(payDispute);
-  if (hasMissedPickup) {
-    // This interval is for the reviewed synthetic pickup fixture.
-    return makeCase(pickup, new Date(now.getTime() + 15 * 60_000).toISOString());
-  }
-
   const [intent] = intents;
-  const fallback = intent === "payslip_location" ? payroll : intent === "housing_checkin_time" ? housing : intake;
-  // English-only automated answers; non-English or non-auto routes to human case.
-  if (context?.automation !== "auto" || context.firstContact !== false || context.locale !== "en") {
+  const fallback =
+    intent === "payslip_location" || intent === "pay_day" || intent === "holiday_allowance"
+      ? payroll
+      : intent === "housing_checkin_time"
+        ? housing
+        : intake;
+
+  // Strict English-only automated answers: non-English locale context OR non-English alias match
+  // ALWAYS opens a human case (never cross-serves an English FAQ card).
+  const matchedEnglishCard = matchedCards.some((card) => card.locale === "en");
+  if (
+    context?.automation !== "auto" ||
+    context.firstContact !== false ||
+    context.locale !== "en" ||
+    !matchedEnglishCard
+  ) {
     return makeCase(fallback);
   }
 
-  // 3. Single shared FAQ resolver (conflict + sick isolation + date bounds + integrity).
+  // 5. Single shared FAQ resolver (conflict + sick isolation + date bounds + integrity).
   const resolved = resolveApprovedFaqByIntent(cards, {
     intent: intent!,
     locale: context.locale,

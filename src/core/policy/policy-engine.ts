@@ -3,8 +3,10 @@
 // (src/core/ai/model-provider.ts, src/core/ai/qwen-eval.ts), FAQ resolver
 // (src/core/faq/faq-resolver.ts), triage store (src/desk/triage-store.ts),
 // and protected transcript storage (src/desk/desk-store.ts).
-// Zero duplicate policy engines; sensitive-ID detection delegated to the single shared GDPR module.
+// Zero duplicate policy engines or phrase lists; multilingual phrases live in ./topic-phrases.ts
+// and sensitive-ID detection is delegated to the single shared GDPR module (desk/faq-gdpr-rules.cjs).
 import { createRequire } from "node:module";
+import { workerTextTopic } from "./topic-phrases.ts";
 
 const require = createRequire(import.meta.url);
 const sharedGdpr = require("../../../desk/faq-gdpr-rules.cjs") as {
@@ -18,6 +20,12 @@ export const containsSensitiveIdentifier = sharedGdpr.containsSensitiveIdentifie
 export const FIXED_SICK_CASE_SUMMARY = "Worker sick leave report (private, no medical details)";
 export const ATTACHMENT_CASE_SUMMARY = "Worker sent an attachment (cannot be read automatically)";
 
+export const SAFETY_112_NOTICE_TEXT =
+  "Call 112 now if someone is hurt or in danger. I also sent your message to a colleague as urgent.";
+
+export const ENGLISH_ONLY_NOTICE_TEXT =
+  "Automated answers are currently in English only. A coordinator will help you in your language.";
+
 export const ATTACHMENT_NOTICE_TEXT = {
   en: "We cannot read attachments or files here. Please do not send photos of IDs, payslips, or BSN numbers. A coordinator has been notified and will help you.",
   nl: "We kunnen hier geen bijlagen of bestanden lezen. Stuur geen foto's van je ID, loonstrook of BSN. Een coördinator heeft je bericht ontvangen en helpt je verder.",
@@ -27,29 +35,6 @@ export const REDACTED_SENSITIVE_TRANSCRIPT_TEXT =
   "[REDACTED: sensitive identifier withheld per GDPR minimisation]";
 export const REDACTED_HEALTH_TRANSCRIPT_TEXT =
   "[REDACTED: health details withheld per GDPR minimisation]";
-
-export const SAFETY_PHRASES_MULTILINGUAL: readonly string[] = [
-  "someone is hurt",
-  "not safe here",
-  "immediate danger",
-  "fell off ladder",
-  "iemand gewond",
-  "onveilige situatie",
-  "ongeluk op werk",
-  "wypadek w pracy",
-  "ktos spadl",
-  "accident la munca",
-  "cineva s-a ranit",
-];
-
-export const HANDOFF_PHRASES_MULTILINGUAL: readonly string[] = [
-  "human",
-  "talk to a person",
-  "speak to a coordinator",
-  "ik wil een mens spreken",
-  "chce rozmawiac z czlowiekiem",
-  "vreau sa vorbesc cu o persoana",
-];
 
 export const FORBIDDEN_PII_REQUEST_PATTERN =
   /\b(bsn|iban|bank account|passport|id photo|medical diagnosis)\b/iu;
@@ -88,6 +73,18 @@ export function normalizePolicyText(text: string): string {
     .trim();
 }
 
+const POLITE_WORDS =
+  /^(?:hi|hello|hey|good morning|good afternoon|good evening|please|thanks|thank you)\s+|\s+(?:please|thanks|thank you)$/u;
+
+export function stripPoliteWords(normalized: string): string {
+  let current = normalized.trim();
+  for (;;) {
+    const next = current.replace(POLITE_WORDS, "").trim();
+    if (next === current) return current;
+    current = next;
+  }
+}
+
 const CANONICAL_SICK_SET = new Set(CANONICAL_SICK_PROCEDURE_QUESTIONS.map(normalizePolicyText));
 
 export function matchesPolicyPhrases(normalized: string, phrases: readonly string[]): boolean {
@@ -97,17 +94,15 @@ export function matchesPolicyPhrases(normalized: string, phrases: readonly strin
   });
 }
 
+export function isUrgentSafety(rawText: string): boolean {
+  return workerTextTopic(rawText) === "safety";
+}
+
 export function isExplicitHumanHandoff(rawText: string): boolean {
   const norm = normalizePolicyText(rawText);
   if (!norm) return false;
   if (norm === "help") return true;
-  return matchesPolicyPhrases(norm, HANDOFF_PHRASES_MULTILINGUAL);
-}
-
-export function isUrgentSafety(rawText: string): boolean {
-  const norm = normalizePolicyText(rawText);
-  if (!norm) return false;
-  return matchesPolicyPhrases(norm, SAFETY_PHRASES_MULTILINGUAL);
+  return workerTextTopic(rawText) === "handoff";
 }
 
 export function isCanonicalSickProcedureQuestion(rawText: string): boolean {
@@ -115,14 +110,18 @@ export function isCanonicalSickProcedureQuestion(rawText: string): boolean {
   return norm !== "" && CANONICAL_SICK_SET.has(norm);
 }
 
-// Explicitly excludes false-positive everyday words: cold, doctor, gp, huisarts, absent, absence.
-const SICK_CONCERN_PATTERN =
-  /\b(sick|ill|illness|unwell|fever|vomit(?:ing)?|nausea|cough(?:ing)?|flu|influenza|covid|migraine|headache|stomachache|diarrhea|hospital|ziek|ziekmelden|ziekte|koorts|misselijk|griep|verkouden|chory|chora|choroba|goraczka|bolnav|bolnava|febra|cant\s+come|cannot\s+come|wont\s+make\s+(?:my\s+)?shift|cannot\s+make\s+(?:my\s+)?shift|unable\s+to\s+work|not\s+feeling\s+well|feeling\s+unwell)\b/i;
-
 export function isSickLeaveConcern(rawText: string): boolean {
-  const norm = normalizePolicyText(rawText);
-  if (!norm) return false;
-  return SICK_CONCERN_PATTERN.test(norm);
+  return workerTextTopic(rawText) === "sick";
+}
+
+export type PersonalProblemTopic = "pay" | "housing" | "complaint";
+
+export function detectPersonalProblemTopic(rawText: string): PersonalProblemTopic | null {
+  const topic = workerTextTopic(rawText);
+  if (topic === "pay" || topic === "housing" || topic === "complaint") {
+    return topic;
+  }
+  return null;
 }
 
 export type PreRoutingDecision =
@@ -134,6 +133,7 @@ export type PreRoutingDecision =
       severity: "urgent";
       visibility: "queue";
       summary: string;
+      text: string;
     }
   | {
       outcome: "bypass_human_handoff";
@@ -181,6 +181,7 @@ export function evaluatePreRoutingPolicy(input: {
       severity: "urgent",
       visibility: "queue",
       summary: "Fictional urgent safety review",
+      text: SAFETY_112_NOTICE_TEXT,
     };
   }
   if (isExplicitHumanHandoff(input.rawText)) {

@@ -60,21 +60,22 @@ test("A5c and I5 distinguish conflicting cards from conflicting and repeated int
       expectCase(routingFixture("faq", { cards: singleHousing, transcript }), "SUP-11", "intake");
     }
   }
+  // WO-2 whole-message FAQ matching: repeated/multi-sentence questions open a human case instead of an FAQ reply.
   assert.equal(persistable(routeInbound(routingFixture("faq", {
     transcript: `${payslip} Where is my payslip?`,
-  }))).effect.kind, "reply");
+  }))).effect.kind, "case");
 });
 
-test("I5 routes mixed ordinary intents to intake in either order", () => {
+test("I5 routes mixed ordinary intents to intake and pay complaints before FAQ to payroll", () => {
   const faq = routingFixture("faq").transcript;
   const dispute = routingFixture("payroll").transcript;
   const pickup = routingFixture("pickup").transcript;
-  for (const transcript of [
-    `${faq} ${dispute}.`,
-    `${dispute}. ${faq}`,
-    `${pickup}. ${dispute}.`,
-    `${dispute}. ${pickup}.`,
-  ]) {
+  // WO-2 complaint-before-FAQ: a pay dispute mixed with FAQ words routes to SUP-02 payroll (never FAQ).
+  for (const transcript of [`${faq} ${dispute}.`, `${dispute}. ${faq}`]) {
+    expectCase(routingFixture("faq", { transcript }), "SUP-02", "payroll");
+  }
+  // Two distinct operational/payroll problems still route to SUP-11 intake.
+  for (const transcript of [`${pickup}. ${dispute}.`, `${dispute}. ${pickup}.`]) {
     expectCase(routingFixture("faq", { transcript }), "SUP-11", "intake");
   }
 });

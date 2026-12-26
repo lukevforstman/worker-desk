@@ -165,22 +165,23 @@ test("ENG-03 D7 simple login + D10/A8d/A8g server-side RBAC + protected text_ref
   assert.deepEqual(await handle(signed(metaFixture(FIXTURES.missingHours))), { status: 200, outcome: "processed" });
   assert.deepEqual(await handle(signed(metaFixture(FIXTURES.pickup))), { status: 200, outcome: "processed" });
 
-  const evs = await db.selectFrom("persistence_events").selectAll().execute();
-  for (const ev of evs) {
-    const ref = String((ev.envelope as Record<string, unknown>).text_ref);
-    await storeProtectedTranscript(db, {
-      text_ref: ref,
-      conversation_id: ev.conversation_id,
-      environment: ev.environment,
-      body: `Protected synthetic message for ${ev.conversation_id}`,
-      created_at: fixedNow.toISOString(),
-    });
-  }
-
   const cases = await db.selectFrom("persistence_cases").selectAll().execute();
   const payrollCase = cases.find((c) => c.queue === "payroll")!;
   const opsCase = cases.find((c) => c.queue === "operations")!;
   assert.ok(payrollCase && opsCase);
+
+  const evs = await db.selectFrom("persistence_events").selectAll().execute();
+  for (const ev of evs) {
+    const ref = String((ev.envelope as Record<string, unknown>).text_ref);
+    const label = ev.conversation_id === payrollCase.conversation_id ? "payroll" : "operations";
+    await storeProtectedTranscript(db, {
+      text_ref: ref,
+      conversation_id: ev.conversation_id,
+      environment: ev.environment,
+      body: `Protected synthetic message for ${label} case`,
+      created_at: fixedNow.toISOString(),
+    });
+  }
 
   const server: Server = createDeskServer({ db, environment: "local", inboxId: inbox.inbox_id, now: () => fixedNow });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
