@@ -1,7 +1,7 @@
 # Spec Kit — Clarify: Owner Decisions Needed (Max 5) (`003-llm-understanding-intake-card-suggestion`)
 
 - **Date:** 2026-12-26
-- **Status:** **AWAITING LUKE APPROVAL** (No production code will start until Luke confirms these 5 decisions or approves the recommended defaults.)
+- **Status:** **APPROVED & LOCKED BY LUKE (2026-12-26)** — Luke approved all 5 recommended defaults `DEC-01`..`DEC-05` and authorized Slice 3A (`T3A-01`..`T3A-06`).
 
 ---
 

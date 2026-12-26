@@ -143,7 +143,16 @@ test("WO-1a single policy engine: SUP-10 human handoff, SUP-12 safety, and Engli
 
   const mgHandoff = await evaluateWithModelGuardrails(
     { raw_worker_text: "I want to talk to a person", automation: "auto", kill_switch_enabled: true, approved_english_cards: fixtureCards, now: FIXED_NOW },
-    stubProvider({ type: "question", card_id: payslipCard.card_id, topic: "pay" }),
+    stubProvider({
+      type: "faq_question",
+      topic: "pay",
+      card_id: payslipCard.card_id,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "matched_approved_card",
+    }),
   );
   assert.deepEqual(mgHandoff, { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false });
 
@@ -175,7 +184,16 @@ test("WO-1a single FAQ resolver: expired cards blocked, conflicts blocked, sick-
   // Model guard uses the same resolver and rejects expired card
   const mgExpired = await evaluateWithModelGuardrails(
     { raw_worker_text: "where is my payslip?", automation: "auto", kill_switch_enabled: true, approved_english_cards: [expiredCard], now: FIXED_NOW },
-    stubProvider({ type: "question", card_id: expiredCard.card_id, topic: "pay" }),
+    stubProvider({
+      type: "faq_question",
+      topic: "pay",
+      card_id: expiredCard.card_id,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "matched_approved_card",
+    }),
   );
   assert.equal(mgExpired.outcome, "fallback_intake");
   assert.equal(mgExpired.sup_id, "SUP-11");

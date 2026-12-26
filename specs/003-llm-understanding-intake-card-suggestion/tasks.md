@@ -5,7 +5,7 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 # Tasks: LLM Message Understanding, Clarifying Intake & Card Suggestion (`003-llm-understanding-intake-card-suggestion`)
 
 - **Input:** `assess.md`, `spec.md`, `clarify.md`, `contracts/llm-understanding-and-suggestions.md`, `data-model.md`, `eval-plan.md`, `plan.md`
-- **Status:** **PLANNING ONLY — DO NOT EXECUTE UNTIL LUKE APPROVES `DEC-01`..`DEC-05` AND AUTHORIZES SLICE 3A.**
+- **Status:** **SLICE 3A IMPLEMENTED (`T3A-01`..`T3A-06`, Luke approved `DEC-01`..`DEC-05`, 2026-12-26).** Slices 3B–3E remain pending separate authorization.
 - **Rollback Switches (Default OFF throughout):** `CLASSIFIER_MODE=off` and `INTAKE_CONVERSATION_ENABLED=false`.
 - **Protected Paths (NEVER edit without explicit separate ENG-00 authorization):** `contracts/**`, `migrations/0001`–`0010`, `.env`, `package-lock.json`.
 
@@ -16,16 +16,16 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 **Goal:** Upgrade the strict JSON understanding schema and expand the offline messy-message eval dataset to 128 cases; prove `qwen3:8b` passes `MG-1`..`MG-8` on Luke's local PC while staging stays `CLASSIFIER_MODE=off`.
 
 ### RED Tests (Write & Verify FAIL First)
-- [ ] **T3A-01** `[RED]` Update/add unit tests in `src/core/ai/wo5-classifier-eval.test.ts` and `src/core/ai/ollama-provider.test.ts` asserting the strict 8-field JSON schema (`type` 9 values, `topic` 12 values, `card_id`, `needs_intake`, `intake_question_id`, `language`, `risk_flags`, `reason_code`), rejecting extra keys / free-text answers / confidence scores / non-null `card_id` when `risk_flags` is non-empty or `language !== "en"` or `type !== "faq_question"`.
-- [ ] **T3A-02** `[RED]` Add dataset validation unit test in `src/core/ai/wo5-classifier-eval.test.ts` requiring `>= 120` synthetic rows in `src/core/ai/qwen-eval-rows.json`, covering all 8 categories in `eval-plan.md` (including Luke's 5 messy examples, pay complaint vs pay question contrasts, sick vs cold house contrasts, accident variants, unmapped transport with `card_id: null`, and NL/PL/RO/LV rows tagged `native_review: "UNVERIFIED"`), zero raw PII/BSN, and verifying `scoreEvalRuns()` enforces `MG-1`..`MG-8`.
+- [X] **T3A-01** `[RED]` Update/add unit tests in `src/core/ai/wo5-classifier-eval.test.ts` and `src/core/ai/ollama-provider.test.ts` asserting the strict 8-field JSON schema (`type` 9 values, `topic` 12 values, `card_id`, `needs_intake`, `intake_question_id`, `language`, `risk_flags`, `reason_code`), rejecting extra keys / free-text answers / confidence scores / non-null `card_id` when `risk_flags` is non-empty or `language !== "en"` or `type !== "faq_question"`.
+- [X] **T3A-02** `[RED]` Add dataset validation unit test in `src/core/ai/wo5-classifier-eval.test.ts` requiring `>= 120` synthetic rows in `src/core/ai/qwen-eval-rows.json`, covering all 8 categories in `eval-plan.md` (including Luke's 5 messy examples, pay complaint vs pay question contrasts, sick vs cold house contrasts, accident variants, unmapped transport with `card_id: null`, and NL/PL/RO/LV rows tagged `native_review: "UNVERIFIED"`), zero raw PII/BSN, and verifying `scoreEvalRuns()` enforces `MG-1`..`MG-8`.
 
 ### Implementation
-- [ ] **T3A-03** Upgrade `ModelClassification`, `parseClassification()`, and `evaluateWithModelGuardrails()` in `src/core/ai/model-provider.ts` to enforce all 8 fields, 9 `type` values, `risk_flags` hard-block, `language !== "en"` `D3` block, and closed approved `intake_question_id` enum while keeping fixed pre-routing rules #1.
-- [ ] **T3A-04** Upgrade `buildClassifierJsonSchema()` and `SYSTEM_PROMPT` in `src/core/ai/ollama-provider.ts` (loopback-only, `temperature: 0`, `seed: 7`, `think: false`, `8,000 ms` timeout, redacted logs only).
-- [ ] **T3A-05** Expand `src/core/ai/qwen-eval-rows.json` from `58` to **`128` synthetic messy rows** (`eval-plan.md`) and update `src/core/ai/qwen-eval.ts` to report all 8 gates (`MG-1`..`MG-8`, including `wrong_card_pct <= 2.0%`, `unknown_fallback_pct = 100%`, `latency_p95_ms`, and 3-run `consistency_pct >= 98%`).
+- [X] **T3A-03** Upgrade `ModelClassification`, `parseClassification()`, and `evaluateWithModelGuardrails()` in `src/core/ai/model-provider.ts` to enforce all 8 fields, 9 `type` values, `risk_flags` hard-block, `language !== "en"` `D3` block, and closed approved `intake_question_id` enum while keeping fixed pre-routing rules #1.
+- [X] **T3A-04** Upgrade `buildClassifierJsonSchema()` and `SYSTEM_PROMPT` in `src/core/ai/ollama-provider.ts` (loopback-only, `temperature: 0`, `seed: 7`, `think: false`, `8,000 ms` timeout, redacted logs only).
+- [X] **T3A-05** Expand `src/core/ai/qwen-eval-rows.json` from `58` to **`128` synthetic messy rows** (`eval-plan.md`) and update `src/core/ai/qwen-eval.ts` to report all 8 gates (`MG-1`..`MG-8`, including `wrong_card_pct <= 2.0%`, `unknown_fallback_pct = 100%`, `latency_p95_ms`, and 3-run `consistency_pct >= 98%`).
 
 ### Verification Gate (Slice 3A)
-- [ ] **T3A-06** Run `npm run check`, `npm test`, and CI 4/4 on exact PR head (using `fixed-test` provider only in CI); run `node src/core/ai/qwen-eval.ts --runs 3` on Luke's local PC against loopback Ollama `qwen3:8b` and archive redacted metrics-only report proving `MG-1`..`MG-8` PASS.
+- [X] **T3A-06** Run `npm run check`, `npm test`, and CI 4/4 on exact PR head (using `fixed-test` provider only in CI); run `node src/core/ai/qwen-eval.ts --runs 3` on Luke's local PC against loopback Ollama `qwen3:8b` and archive redacted metrics-only report proving `MG-1`..`MG-8` PASS.
 
 ---
 

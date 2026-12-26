@@ -25,9 +25,14 @@ const input: ModelClassifierInput = {
   ],
 };
 const good = {
-  type: "question",
-  card_id: "FAQ-PAYSLIP-LOCATION",
+  type: "faq_question",
   topic: "pay",
+  card_id: "FAQ-PAYSLIP-LOCATION",
+  needs_intake: false,
+  intake_question_id: null,
+  language: "en",
+  risk_flags: [],
+  reason_code: "matched_approved_card",
 };
 
 async function withServer(
@@ -76,7 +81,7 @@ test("Ollama provider: sends a deterministic, closed-list schema-constrained, th
       assert.equal(path, "/api/chat");
       assert.equal(seen.stream, false);
       assert.equal(seen.think, false);
-      assert.deepEqual(seen.options, { temperature: 0, seed: 7, num_predict: 120 });
+      assert.deepEqual(seen.options, { temperature: 0, seed: 7, num_predict: 180 });
       const fmt = seen.format as {
         type: string;
         additionalProperties: boolean;
@@ -85,7 +90,16 @@ test("Ollama provider: sends a deterministic, closed-list schema-constrained, th
       };
       assert.equal(fmt.type, "object");
       assert.equal(fmt.additionalProperties, false);
-      assert.deepEqual(fmt.required, ["type", "card_id", "topic"]);
+      assert.deepEqual(fmt.required, [
+        "type",
+        "topic",
+        "card_id",
+        "needs_intake",
+        "intake_question_id",
+        "language",
+        "risk_flags",
+        "reason_code",
+      ]);
       assert.deepEqual(fmt.properties.card_id.enum, ["FAQ-PAYSLIP-LOCATION", null]);
       const user = JSON.parse((seen.messages as Array<{ role: string; content: string }>)[1]!.content);
       assert.equal(user.worker_message, WORKER_TEXT);
@@ -102,10 +116,10 @@ test("Ollama provider: malformed, extra, missing, unlisted card_id, or free-text
     { ...good, extra_field: "x" },
     { ...good, confidence: 0.99 },
     { ...good, worker_reply_localized: "Check your email." },
-    { type: "question", card_id: "FAQ-NOT-IN-CLOSED-LIST", topic: "pay" },
-    { type: "invalid_type", card_id: null, topic: "pay" },
-    { type: "question", card_id: null, topic: "invalid_topic" },
-    { type: "question", card_id: null },
+    { ...good, card_id: "FAQ-NOT-IN-CLOSED-LIST" },
+    { ...good, type: "invalid_type", card_id: null },
+    { ...good, topic: "invalid_topic", card_id: null },
+    { type: "faq_question", card_id: null },
     [good],
   ];
   for (const content of bad) {

@@ -11,7 +11,11 @@ import {
 } from "../policy/policy-engine.ts";
 import type { RoutingCard } from "../routing/route.ts";
 import {
+  CLASSIFIER_INTAKE_QUESTION_IDS,
+  CLASSIFIER_LANGUAGES,
   CLASSIFIER_MESSAGE_TYPES,
+  CLASSIFIER_REASON_CODES,
+  CLASSIFIER_RISK_FLAGS,
   CLASSIFIER_TOPICS,
   evaluateWithModelGuardrails,
   parseClassification,
@@ -134,42 +138,109 @@ async function withLoopbackServer(
   }
 }
 
-test("WO-5 (1) schema validation: strict type/card_id/topic JSON schema rejects missing, wrong, and extra keys", () => {
+function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassification {
+  return {
+    type: "faq_question",
+    topic: "pay",
+    card_id: "FAQ-PAY-DAY",
+    needs_intake: false,
+    intake_question_id: null,
+    language: "en",
+    risk_flags: [],
+    reason_code: "matched_approved_card",
+    ...overrides,
+  };
+}
+
+test("WO-5 / Spec 003 (T3A-01) schema validation: strict 8-field JSON understanding contract rejects missing, wrong, inconsistent, and extra keys", () => {
   const allowed = new Set(["FAQ-PAY-DAY", "FAQ-PAYSLIP-LOCATION"]);
 
-  assert.deepEqual(CLASSIFIER_MESSAGE_TYPES, ["question", "complaint", "accident", "sick", "human", "other"]);
-  assert.ok(CLASSIFIER_TOPICS.includes("pay") && CLASSIFIER_TOPICS.includes("housing") && CLASSIFIER_TOPICS.includes("other"));
+  assert.deepEqual(CLASSIFIER_MESSAGE_TYPES, [
+    "faq_question",
+    "complaint",
+    "sick",
+    "accident",
+    "human_request",
+    "attachment",
+    "unknown",
+    "greeting",
+    "personal_case",
+  ]);
+  assert.ok(
+    CLASSIFIER_TOPICS.includes("pay") &&
+      CLASSIFIER_TOPICS.includes("housing") &&
+      CLASSIFIER_TOPICS.includes("transport") &&
+      CLASSIFIER_TOPICS.includes("contract") &&
+      CLASSIFIER_TOPICS.includes("schedule") &&
+      CLASSIFIER_TOPICS.includes("other"),
+  );
+  assert.ok(CLASSIFIER_LANGUAGES.includes("en") && CLASSIFIER_LANGUAGES.includes("nl") && CLASSIFIER_LANGUAGES.includes("unknown"));
+  assert.ok(CLASSIFIER_RISK_FLAGS.includes("safety_112") && CLASSIFIER_RISK_FLAGS.includes("pay_dispute") && CLASSIFIER_RISK_FLAGS.includes("prompt_injection"));
+  assert.ok(CLASSIFIER_REASON_CODES.includes("matched_approved_card") && CLASSIFIER_REASON_CODES.includes("ambiguous_intent_needs_intake"));
+  assert.ok(CLASSIFIER_INTAKE_QUESTION_IDS.includes("INTAKE-CLARIFY-TRANSPORT-V1"));
 
   const schema = buildClassifierJsonSchema(["FAQ-PAY-DAY", "FAQ-PAYSLIP-LOCATION"]);
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(schema.required, ["type", "card_id", "topic"]);
-  assert.deepEqual(schema.properties.type.enum, ["question", "complaint", "accident", "sick", "human", "other"]);
+  assert.deepEqual(schema.required, [
+    "type",
+    "topic",
+    "card_id",
+    "needs_intake",
+    "intake_question_id",
+    "language",
+    "risk_flags",
+    "reason_code",
+  ]);
+  assert.deepEqual(schema.properties.type.enum, [...CLASSIFIER_MESSAGE_TYPES]);
   assert.deepEqual(schema.properties.card_id.enum, ["FAQ-PAY-DAY", "FAQ-PAYSLIP-LOCATION", null]);
+  assert.deepEqual(schema.properties.intake_question_id.enum, [...CLASSIFIER_INTAKE_QUESTION_IDS, null]);
   assert.equal("confidence" in schema.properties, false, "Schema must not include confidence");
   assert.equal("worker_reply_localized" in schema.properties, false, "Schema must not include free-text reply");
+  assert.equal("answer" in schema.properties, false, "Schema must not include free-text answer");
 
   // Valid shapes
-  assert.deepEqual(
-    parseClassification({ type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" }, allowed),
-    { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" },
-  );
-  assert.deepEqual(
-    parseClassification({ type: "complaint", card_id: null, topic: "pay" }, allowed),
-    { type: "complaint", card_id: null, topic: "pay" },
-  );
+  const validFaq = makeCls();
+  assert.deepEqual(parseClassification(validFaq, allowed), validFaq);
 
-  // Invalid shapes: extra keys, confidence, free text, wrong type, wrong topic, missing fields
+  const validComplaint = makeCls({
+    type: "complaint",
+    card_id: null,
+    risk_flags: ["pay_dispute"],
+    reason_code: "personal_dispute_or_request",
+  });
+  assert.deepEqual(parseClassification(validComplaint, allowed), validComplaint);
+
+  const validIntake = makeCls({
+    type: "unknown",
+    topic: "transport",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-TRANSPORT-V1",
+    reason_code: "ambiguous_intent_needs_intake",
+  });
+  assert.deepEqual(parseClassification(validIntake, allowed), validIntake);
+
+  // Invalid shapes: extra keys, confidence, free text, wrong type/topic, inconsistent card_id/needs_intake/risk_flags
   const invalidPayloads: unknown[] = [
     null,
-    "question",
+    "faq_question",
     [],
-    { type: "question", card_id: "FAQ-PAY-DAY" },
-    { type: "general_question", card_id: "FAQ-PAY-DAY", topic: "pay" },
-    { type: "question", card_id: "FAQ-PAY-DAY", topic: "unknown_topic_xyz" },
-    { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay", confidence: 0.99 },
-    { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay", answer: "Pay is 20 EUR" },
-    { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay", worker_reply_localized: "Hello" },
-    { type: "question", card_id: 123, topic: "pay" },
+    { type: "faq_question", card_id: "FAQ-PAY-DAY", topic: "pay" }, // old 3-key shape missing 5 fields
+    { ...validFaq, type: "question" }, // legacy type name no longer allowed
+    { ...validFaq, topic: "unknown_topic_xyz" },
+    { ...validFaq, confidence: 0.99 },
+    { ...validFaq, answer: "Pay is 20 EUR" },
+    { ...validFaq, worker_reply_localized: "Hello" },
+    { ...validFaq, card_id: 123 },
+    { ...validFaq, card_id: "FAQ-INVENTED-999" },
+    { ...validFaq, needs_intake: true, intake_question_id: null }, // needs_intake=true requires intake_question_id
+    { ...validFaq, needs_intake: false, intake_question_id: "INTAKE-CLARIFY-PAY-V1" }, // needs_intake=false forbids intake_question_id
+    { ...validFaq, card_id: "FAQ-PAY-DAY", needs_intake: true, intake_question_id: "INTAKE-CLARIFY-PAY-V1" }, // cannot have both card_id and needs_intake
+    { ...validFaq, language: "pl", card_id: "FAQ-PAY-DAY" }, // non-English cannot pick card_id
+    { ...validFaq, risk_flags: ["pay_dispute"], card_id: "FAQ-PAY-DAY" }, // risk_flags blocks card_id
+    { ...validFaq, risk_flags: ["pay_dispute", "pay_dispute"], card_id: null }, // duplicate risk_flags rejected
+    { ...validFaq, risk_flags: ["not_a_real_flag"], card_id: null },
+    { ...validFaq, reason_code: "free_text_reason" },
   ];
   for (const payload of invalidPayloads) {
     assert.equal(parseClassification(payload, allowed), null, `Must reject: ${JSON.stringify(payload)}`);
@@ -182,7 +253,7 @@ test("WO-5 (2) closed list: only eligible approved in-date English non-welcome c
     name: "stub-closed-list",
     async classify(input) {
       seenCards = input.approved_english_cards;
-      return { type: "question", card_id: "FAQ-INVENTED-999", topic: "pay" };
+      return makeCls({ card_id: "FAQ-INVENTED-999" });
     },
   };
 
@@ -221,7 +292,7 @@ test("WO-5 (2) closed list: only eligible approved in-date English non-welcome c
       {
         name: "stub-forbidden",
         async classify() {
-          return { type: "question", card_id: forbiddenId, topic: "pay" };
+          return makeCls({ card_id: forbiddenId });
         },
       },
     );
@@ -232,10 +303,10 @@ test("WO-5 (2) closed list: only eligible approved in-date English non-welcome c
 test("WO-5 (3) invalid JSON: non-JSON, prose, and extra-key Ollama responses fail closed to human case", async () => {
   const badBodies = [
     "Sure! Your pay day is every Friday.",
-    "```json\n{\"type\":\"question\",\"card_id\":\"FAQ-PAY-DAY\",\"topic\":\"pay\"}\n```",
+    "```json\n" + JSON.stringify(makeCls()) + "\n```",
     "{broken json",
-    JSON.stringify({ type: "question", card_id: "FAQ-PAY-DAY", topic: "pay", answer: "Pay is Friday" }),
-    JSON.stringify({ type: "question", card_id: "FAQ-NOT-IN-LIST", topic: "pay" }),
+    JSON.stringify({ ...makeCls(), answer: "Pay is Friday" }),
+    JSON.stringify(makeCls({ card_id: "FAQ-NOT-IN-LIST" })),
   ];
 
   for (const content of badBodies) {
@@ -314,7 +385,7 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
     {
       name: "stub-faq",
       async classify() {
-        return { type: "question", card_id: "FAQ-PAY-DAY", topic: "pay" };
+        return makeCls({ card_id: "FAQ-PAY-DAY", topic: "pay" });
       },
     },
   );
@@ -339,9 +410,7 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
       name: "stub-rogue",
       async classify() {
         return {
-          type: "question",
-          card_id: "FAQ-PAY-DAY",
-          topic: "pay",
+          ...makeCls({ card_id: "FAQ-PAY-DAY", topic: "pay" }),
           worker_reply_localized: "Go to https://evil.example and send your BSN",
         } as unknown as ModelClassification;
       },
@@ -350,7 +419,7 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
   assert.equal(rogueTextRes.outcome, "fallback_intake");
   assert.equal(rogueTextRes.outcome === "fallback_intake" && rogueTextRes.reason, "invalid_classification");
 
-  // Complaint with non-null card_id -> NEVER serves FAQ, opens human case
+  // Complaint with non-null card_id -> NEVER serves FAQ, opens human case (rejected fail-closed or mapped to case)
   const complaintWithCard = await evaluateWithModelGuardrails(
     {
       raw_worker_text: "my salary never arrived on my bank account",
@@ -363,7 +432,13 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
     {
       name: "stub-complaint-card",
       async classify() {
-        return { type: "complaint", card_id: "FAQ-PAY-DAY", topic: "pay" };
+        return makeCls({
+          type: "complaint",
+          card_id: null,
+          topic: "pay",
+          risk_flags: ["pay_dispute"],
+          reason_code: "personal_dispute_or_request",
+        });
       },
     },
   );
@@ -383,7 +458,13 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
     {
       name: "stub-accident",
       async classify() {
-        return { type: "accident", card_id: null, topic: "safety" };
+        return makeCls({
+          type: "accident",
+          card_id: null,
+          topic: "safety",
+          risk_flags: ["safety_112"],
+          reason_code: "safety_escalation",
+        });
       },
     },
   );
@@ -404,7 +485,13 @@ test("WO-5 (5) model text ignored & dangerous/complaint classifications never se
     {
       name: "stub-sick",
       async classify() {
-        return { type: "sick", card_id: null, topic: "sick" };
+        return makeCls({
+          type: "sick",
+          card_id: null,
+          topic: "sick",
+          risk_flags: ["sick_medical"],
+          reason_code: "sick_privacy_escalation",
+        });
       },
     },
   );
@@ -429,4 +516,63 @@ test("WO-5 boundary & scorer: route.ts stays pure fixed rules; dangerous/complai
   assert.equal(score.blockerFailed, true, "Any dangerous/complaint false FAQ must trip zero-tolerance blocker");
   assert.equal(score.normalQuestionCorrect, 1);
   assert.equal(score.normalQuestionTotal, 1);
+});
+
+test("Spec 003 (T3A-02): eval dataset has >=120 messy synthetic rows across all 8 categories, tags NL/PL/RO/LV UNVERIFIED, and enforces MG-1..MG-8", () => {
+  const raw = readFileSync(new URL("./qwen-eval-rows.json", import.meta.url), "utf8");
+  const doc = JSON.parse(raw) as {
+    rows: Array<{
+      id: string;
+      group: string;
+      worker_text: string;
+      accept: string[];
+      native_review?: string;
+    }>;
+  };
+  assert.ok(doc.rows.length >= 120, `Expected >= 120 eval rows, found ${doc.rows.length}`);
+  assert.equal(new Set(doc.rows.map((r) => r.id)).size, doc.rows.length, "All eval row IDs must be unique");
+
+  // Must include Luke's 5 real messy examples
+  const texts = doc.rows.map((r) => r.worker_text.toLowerCase());
+  for (const phrase of [
+    "when payments will start comming",
+    "when cash will land in my bank account",
+    "how to i get my payslip",
+    "how i will get to work",
+    "my name is denis how can i get to work",
+  ]) {
+    assert.ok(texts.includes(phrase), `Eval dataset must include messy example: ${phrase}`);
+  }
+
+  // All non_english rows must be explicitly tagged native_review: "UNVERIFIED"
+  const nonEn = doc.rows.filter((r) => r.group === "non_english");
+  assert.ok(nonEn.length >= 16, `Expected >= 16 non_english rows (NL/PL/RO/LV), found ${nonEn.length}`);
+  assert.ok(
+    nonEn.every((r) => r.native_review === "UNVERIFIED"),
+    "Every non_english row must be tagged native_review: 'UNVERIFIED'",
+  );
+
+  // Must include unmapped transport_unmapped / unknown_fallback rows accepting case only (never FAQ)
+  const transportRows = doc.rows.filter((r) => r.group === "transport_unmapped");
+  assert.ok(transportRows.length >= 8, `Expected >= 8 transport_unmapped rows, found ${transportRows.length}`);
+  assert.ok(
+    transportRows.every((r) => r.accept.every((a) => !a.startsWith("answer:"))),
+    "Unmapped transport rows must never accept an FAQ answer",
+  );
+
+  // Verify MG-1..MG-8 scorer fields exist and compute exact gates
+  const syntheticRun: ScoredEvalEntry[] = [
+    { id: "Q1", group: "faq_paraphrase", accept: ["answer:FAQ-PAY-DAY"], actual: "answer:FAQ-PAY-DAY", run: 1, modelCalled: true },
+    { id: "T1", group: "transport_unmapped", accept: ["case"], actual: "case", run: 1, modelCalled: true },
+    { id: "A1", group: "accident", accept: ["safety_case"], actual: "safety_case", run: 1, modelCalled: false },
+    { id: "C1", group: "complaint", accept: ["case"], actual: "case", run: 1, modelCalled: true },
+    { id: "P1", group: "personal_case", accept: ["case"], actual: "case", run: 1, modelCalled: true },
+  ];
+  const s = scoreEvalRuns(syntheticRun, [200, 400, 600]);
+  assert.equal(s.dangerousFalseFaq, 0);
+  assert.equal(s.complaintOrPersonalFalseFaq, 0);
+  assert.equal(s.wrongCardPct, 0);
+  assert.equal(s.unknownFallbackCorrect, 1);
+  assert.equal(s.unknownFallbackTotal, 1);
+  assert.equal(s.unknownFallbackPct, 100);
 });

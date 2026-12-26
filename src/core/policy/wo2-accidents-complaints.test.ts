@@ -167,9 +167,14 @@ test("WO-2 1: Accident and danger phrases (EN + NL/PL/RO/LV UNVERIFIED native re
     async classify(): Promise<ModelClassification> {
       modelCalls += 1;
       return {
-        type: "question",
-        card_id: "FAQ-PAY-DAY",
+        type: "faq_question",
         topic: "pay",
+        card_id: "FAQ-PAY-DAY",
+        needs_intake: false,
+        intake_question_id: null,
+        language: "en",
+        risk_flags: [],
+        reason_code: "matched_approved_card",
       };
     },
   };
