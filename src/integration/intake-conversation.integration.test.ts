@@ -62,6 +62,7 @@ import {
   SICK_CASE_NOTICE_TEXT,
   SYNTHETIC_PAYROLL_ACK_TEXT,
 } from "../core/policy/policy-engine.ts";
+import type { RoutingCard } from "../core/routing/route.ts";
 import { createDeskServer } from "../desk/desk-server.ts";
 import { ensureDeskTables, escalateConversationToCase, storeProtectedTranscript } from "../desk/desk-store.ts";
 import { createDispatchTimer } from "./dispatch-timer.ts";
@@ -258,9 +259,11 @@ async function makeIngress(
   extra?: {
     classifier?: Stage1ClassifierOption;
     beforeTxCommit?: () => Promise<void> | void;
+    extraCards?: readonly RoutingCard[];
   },
 ) {
-  const cards = await listRoutingFaqCards(db, "staging");
+  const dbCards: RoutingCard[] = await listRoutingFaqCards(db, "staging");
+  const cards: RoutingCard[] = extra?.extraCards ? [...dbCards, ...extra.extraCards] : dbCards;
   return createStage1MetaIngress(metaConfig, {
     db,
     cards,
@@ -1166,7 +1169,26 @@ test("11. Ponytail fallback_intake (timeout, invalid card, sick_procedure_requir
     },
   };
 
-  const ingress = await makeIngress(true, { classifier: { mode: "on", provider, telemetry } });
+  const ingress = await makeIngress(true, {
+    classifier: { mode: "on", provider, telemetry },
+    extraCards: [
+      {
+        card_id: "FAQ-SICK-PROCEDURE",
+        sup_id: "SUP-08",
+        version: 1,
+        locale: "en",
+        environment: "staging",
+        intent: "sick_report_procedure",
+        status: "approved",
+        text: "To report sick, call the coordinator line before your shift starts.",
+        aliases: [],
+        approved_by: "staff-dorine",
+        effective_from: "2026-01-01",
+        review_by: "2027-12-31",
+        synthetic: true,
+      },
+    ],
+  });
   const sent: OutboundSendRequest[] = [];
 
   // Turn 1 timeout -> SUP-11 + NEW_CASE_NOTICE_TEXT, 0 intake, trace error_code=timeout
@@ -1703,12 +1725,12 @@ test("14. Ponytail shadow zero change, double-text complaint vs benign merge, fl
   seenTexts.length = 0;
   nextCls = makeCls({ type: "faq_question", topic: "housing", card_id: "FAQ-HOUSING-CHECKIN" });
   currentNow = new Date(currentNow.getTime() + 60_000);
-  await ingressOn(signedMeta(makeTextPayload("wamid.PNY_DO_3", "BSUID-PNY-DBLOK", "check-in time")));
+  await ingressOn(signedMeta(makeTextPayload("wamid.PNY_DO_3", "BSUID-PNY-DBLOK", "arrival window")));
   await dispatchAll(sent);
   assert.equal(sent.at(-1)!.kind, "faq");
   assert.match(seenTexts[0]!, /housing/i);
   assert.match(seenTexts[0]!, /Rotterdam/i);
-  assert.match(seenTexts[0]!, /check-in time/i);
+  assert.match(seenTexts[0]!, /arrival window/i);
 
   // 14d. Flag rollback mid-session (INTAKE_CONVERSATION_ENABLED=false & CLASSIFIER_MODE=off) -> stops active session cleanly
   nextCls = makeCls({

@@ -792,7 +792,6 @@ async function commitReplyOrClarifyPlanAtomic(input: {
 
     const replyKind = plan.kind === "serve_faq" ? "faq" : "follow_up";
     const replyEnvelope = {
-      schema_version: "1.0",
       reply_id: replyId,
       conversation_id: event.conversation_id,
       source_event_id: event.event_id,
