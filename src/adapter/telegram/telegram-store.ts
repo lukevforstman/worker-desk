@@ -6,6 +6,7 @@
 // Never logs raw Telegram chat/user IDs.
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
+import { stopActiveIntakeForConversationInTx } from "../../core/intake/intake-store.ts";
 import {
   migrateTelegramRoutes,
   type Environment,
@@ -562,6 +563,27 @@ export async function markTelegramOptedOut(
         .where("event_id", "=", row.event_id)
         .where("kind", "=", "reply")
         .execute();
+    }
+
+    // Stop any active intake session for this opted-out worker atomically (D-11a).
+    const convIdToStop =
+      input.conversationId ??
+      (
+        await sql<{ conversation_id: string }>`
+          SELECT conversation_id
+          FROM desk_telegram_routes
+          WHERE environment = ${input.environment}
+            AND inbox_id = ${input.inboxId}
+            AND worker_ref = ${input.workerRef}
+          LIMIT 1
+        `.execute(trx)
+      ).rows[0]?.conversation_id;
+    if (convIdToStop) {
+      await stopActiveIntakeForConversationInTx(trx as never, {
+        conversationId: convIdToStop,
+        status: "stopped_by_worker",
+        at: input.at,
+      });
     }
 
     return { newlyOptedOut };

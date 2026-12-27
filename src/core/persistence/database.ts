@@ -233,11 +233,14 @@ export interface PersistenceDatabase {
   };
   case_intake_sessions: {
     session_id: string;
-    case_id: string;
+    case_id: string | null;
     conversation_id: string;
     environment: Environment;
-    topic: "pay" | "housing" | "transport" | "general";
+    topic: "pay" | "housing" | "transport" | "schedule" | "general";
     card_id: string;
+    mode?: "post_case_triage" | "clarify_for_faq";
+    resolved_faq_card_id?: string | null;
+    initial_text_redacted?: string;
     status: "active" | "completed" | "timed_out" | "stopped_by_takeover" | "stopped_by_worker" | "preempted_by_policy";
     current_step: number;
     max_steps: number;
@@ -396,5 +399,16 @@ export async function migrateCleanSyntheticFaqPrefix(
     direction === "up"
       ? "0012_clean_synthetic_faq_prefix.up.sql"
       : "0012_clean_synthetic_faq_prefix.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateClarifyingIntakePrecase(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0013_clarifying_intake_precase.up.sql"
+      : "0013_clarifying_intake_precase.down.sql";
   await runMigrationFile(db, file);
 }
