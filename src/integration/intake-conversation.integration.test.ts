@@ -872,7 +872,10 @@ test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) resolves approved 
   const rA1 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3A_1", "BSUID-INTK-CLRFY-FAQ", "question about pay stuff")));
   assert.equal(rA1.status, 200);
   await dispatchAll(sentA);
-  assert.ok(sentA.some((m) => m.kind === "follow_up" && !/\[SYNTHETIC\]/i.test(m.text)), "Turn 1 must send clean clarifying question");
+  assert.ok(
+    sentA.some((m) => m.kind === "acknowledgment" && m.text.toLowerCase().includes("human") && !/\[SYNTHETIC\]/i.test(m.text)),
+    "Turn 1 must send clean clarifying question",
+  );
 
   currentNow = new Date(currentNow.getTime() + 60_000);
   const sentA2: OutboundSendRequest[] = [];
@@ -897,7 +900,10 @@ test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) resolves approved 
   const rB1 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3B_1", "BSUID-INTK-CLRFY-ESC", "commute question")));
   assert.equal(rB1.status, 200);
   await dispatchAll(sentB1);
-  assert.ok(sentB1.some((m) => m.kind === "follow_up"));
+  assert.ok(
+    sentB1.some((m) => m.kind === "acknowledgment" && m.text.toLowerCase().includes("human") && !/\[SYNTHETIC\]/i.test(m.text)),
+    "Scenario B Turn 1 must send clean clarifying question",
+  );
 
   currentNow = new Date(currentNow.getTime() + 60_000);
   const sentB2: OutboundSendRequest[] = [];
