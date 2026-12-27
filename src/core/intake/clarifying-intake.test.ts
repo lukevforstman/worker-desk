@@ -9,7 +9,12 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
-import { CLASSIFIER_INTAKE_QUESTION_IDS } from "../ai/model-provider.ts";
+import {
+  CLASSIFIER_INTAKE_QUESTION_IDS,
+  CLASSIFIER_LANGUAGES,
+  CLASSIFIER_RISK_FLAGS,
+  type ModelClassification,
+} from "../ai/model-provider.ts";
 import {
   FORBIDDEN_INVENTED_POLICY_PATTERN,
   FORBIDDEN_PII_REQUEST_PATTERN,
@@ -25,6 +30,7 @@ import {
 import {
   evaluateActiveIntakeTurn,
   evaluateTurn1ClarifyingIntake,
+  isClassificationEligibleForClarifyingIntake,
   type ActiveIntakeSessionSnapshot,
 } from "./intake-machine.ts";
 
@@ -52,7 +58,11 @@ test("T3C-02 [RED]: all 5 INTAKE-CLARIFY-*-V1 cards are GDPR-clean, <=280 chars,
     assert.equal(getIntakeCardById(id)?.card_id, id);
     assert.equal(card.locale, "en");
     assert.equal(card.synthetic, true);
-    assert.ok(card.questions.length >= 1 && card.questions.length <= 2, `${id} must have 1-2 questions`);
+    if (card.card_id === "INTAKE-CLARIFY-GENERAL-V1") {
+      assert.equal(card.questions.length, 1, "DEC-03/FR-007: INTAKE-CLARIFY-GENERAL-V1 must have exactly 1 question");
+    } else {
+      assert.ok(card.questions.length >= 1 && card.questions.length <= 2, `${id} must have 1-2 questions`);
+    }
     assert.ok(card.questions[0]!.prompt.toLowerCase().includes("human"), `${id} Turn 1 must include 'human' skip hint`);
     for (const txt of [...card.questions.map((q) => q.prompt), card.handoff_text]) {
       assert.equal(/\[SYNTHETIC\]/i.test(txt), false, `${id} must not contain literal [SYNTHETIC]`);
@@ -91,27 +101,136 @@ test("T3C-02 [RED]: additive migration 0012 exists, is registered (12 total), an
   assert.ok(upSql.includes("resolved_faq_card_id"));
 });
 
-test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2) only when enabled/auto/English and respects all hard stops", () => {
-  const plan = evaluateTurn1ClarifyingIntake({
+function makeClassification(overrides: Partial<ModelClassification> = {}): ModelClassification {
+  return {
+    type: "unknown",
+    topic: "pay",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+    language: "en",
+    risk_flags: [],
+    reason_code: "ambiguous_intent_needs_intake",
+    ...overrides,
+  };
+}
+
+test("T3C-01 [RED]: central clarifying-intake eligibility gate allows ONLY safe English FAQ/topic clarification and rejects every hard-stop class even with needs_intake=true", () => {
+  // Allowed: clean English unknown or faq_question with card_id=null, needs_intake=true, 0 risk_flags
+  assert.equal(isClassificationEligibleForClarifyingIntake(makeClassification({ type: "unknown" })), true);
+  assert.equal(isClassificationEligibleForClarifyingIntake(makeClassification({ type: "faq_question" })), true);
+
+  // Blocked: every hard-stop / non-clarifiable message type even when needs_intake=true + valid intake_question_id
+  for (const blockedType of [
+    "accident",
+    "sick",
+    "human_request",
+    "attachment",
+    "greeting",
+    "complaint",
+    "personal_case",
+  ] as const) {
+    const cls = makeClassification({ type: blockedType });
+    assert.equal(
+      isClassificationEligibleForClarifyingIntake(cls),
+      false,
+      `Gate must reject type=${blockedType} even when needs_intake=true`,
+    );
+    assert.equal(
+      evaluateTurn1ClarifyingIntake({
+        intakeEnabled: true,
+        globalAutomationEnabled: true,
+        conversationAutomationState: "auto",
+        supId: "SUP-11",
+        classification: cls,
+        rawText: "ambiguous text",
+        now: NOW,
+      }),
+      null,
+      `evaluateTurn1ClarifyingIntake must reject type=${blockedType}`,
+    );
+  }
+
+  // Blocked: every non-English language (D3 / DEC-02)
+  for (const lang of CLASSIFIER_LANGUAGES.filter((l) => l !== "en")) {
+    assert.equal(
+      isClassificationEligibleForClarifyingIntake(makeClassification({ language: lang })),
+      false,
+      `Gate must reject non-English language=${lang}`,
+    );
+  }
+
+  // Blocked: every risk flag (safety_112, sick_medical, pay_dispute, pii_sensitive, prompt_injection, non_english, multi_intent, attachment)
+  for (const flag of CLASSIFIER_RISK_FLAGS) {
+    assert.equal(
+      isClassificationEligibleForClarifyingIntake(makeClassification({ risk_flags: [flag] })),
+      false,
+      `Gate must reject blocking risk_flag=${flag}`,
+    );
+  }
+
+  // Blocked: card_id !== null, needs_intake=false, intake_question_id=null, or non-SUP-11 supId
+  assert.equal(isClassificationEligibleForClarifyingIntake(makeClassification({ card_id: "FAQ-PAY-DAY" })), false);
+  assert.equal(
+    isClassificationEligibleForClarifyingIntake(makeClassification({ needs_intake: false, intake_question_id: null })),
+    false,
+  );
+  assert.equal(isClassificationEligibleForClarifyingIntake(null), false);
+
+  // Generic unknown caps strictly at 1 question; topic cards cap at max 2
+  const generalPlan = evaluateTurn1ClarifyingIntake({
     intakeEnabled: true,
     globalAutomationEnabled: true,
     conversationAutomationState: "auto",
-    intakeQuestionId: "INTAKE-CLARIFY-PAY-V1",
+    supId: "SUP-11",
+    classification: makeClassification({ topic: "other", intake_question_id: "INTAKE-CLARIFY-GENERAL-V1" }),
+    rawText: "something unclear",
+    now: NOW,
+  });
+  assert.ok(generalPlan);
+  assert.equal(generalPlan.mode, "clarify_for_faq");
+  assert.equal(generalPlan.card.card_id, "INTAKE-CLARIFY-GENERAL-V1");
+  assert.equal(generalPlan.maxSteps, 1, "DEC-03/FR-007: generic unknown must cap at 1 question");
+
+  const payPlan = evaluateTurn1ClarifyingIntake({
+    intakeEnabled: true,
+    globalAutomationEnabled: true,
+    conversationAutomationState: "auto",
+    supId: "SUP-11",
+    classification: makeClassification({ topic: "pay", intake_question_id: "INTAKE-CLARIFY-PAY-V1" }),
     rawText: "money question",
     now: NOW,
   });
-  assert.ok(plan);
-  assert.equal(plan.mode, "clarify_for_faq");
-  assert.equal(plan.card.card_id, "INTAKE-CLARIFY-PAY-V1");
-  assert.ok(plan.maxSteps <= 2);
+  assert.ok(payPlan);
+  assert.equal(payPlan.mode, "clarify_for_faq");
+  assert.equal(payPlan.card.card_id, "INTAKE-CLARIFY-PAY-V1");
+  assert.equal(payPlan.maxSteps, 2);
 
-  // Blocked when intake OFF, kill switch OFF, human takeover, attachment, non-EN, or invalid ID
+  // Blocked when supId is not SUP-11 (e.g. SUP-12, SUP-08, SUP-10, SUP-02)
+  for (const supId of ["SUP-12", "SUP-08", "SUP-10", "SUP-02", "SUP-04", "SUP-05"]) {
+    assert.equal(
+      evaluateTurn1ClarifyingIntake({
+        intakeEnabled: true,
+        globalAutomationEnabled: true,
+        conversationAutomationState: "auto",
+        supId,
+        classification: makeClassification(),
+        rawText: "money question",
+        now: NOW,
+      }),
+      null,
+      `evaluateTurn1ClarifyingIntake must reject non-SUP-11 supId=${supId}`,
+    );
+  }
+
+  // Blocked when intake OFF, kill switch OFF, human takeover, attachment, non-EN
   assert.equal(
     evaluateTurn1ClarifyingIntake({
       intakeEnabled: false,
       globalAutomationEnabled: true,
       conversationAutomationState: "auto",
-      intakeQuestionId: "INTAKE-CLARIFY-PAY-V1",
+      supId: "SUP-11",
+      classification: makeClassification(),
       rawText: "money question",
       now: NOW,
     }),
@@ -122,7 +241,8 @@ test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2)
       intakeEnabled: true,
       globalAutomationEnabled: false,
       conversationAutomationState: "auto",
-      intakeQuestionId: "INTAKE-CLARIFY-PAY-V1",
+      supId: "SUP-11",
+      classification: makeClassification(),
       rawText: "money question",
       now: NOW,
     }),
@@ -133,7 +253,8 @@ test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2)
       intakeEnabled: true,
       globalAutomationEnabled: true,
       conversationAutomationState: "human",
-      intakeQuestionId: "INTAKE-CLARIFY-PAY-V1",
+      supId: "SUP-11",
+      classification: makeClassification(),
       rawText: "money question",
       now: NOW,
     }),
@@ -144,7 +265,8 @@ test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2)
       intakeEnabled: true,
       globalAutomationEnabled: true,
       conversationAutomationState: "auto",
-      intakeQuestionId: "INTAKE-CLARIFY-PAY-V1",
+      supId: "SUP-11",
+      classification: makeClassification(),
       attachmentPresent: true,
       rawText: "money question",
       now: NOW,
@@ -156,14 +278,15 @@ test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2)
       intakeEnabled: true,
       globalAutomationEnabled: true,
       conversationAutomationState: "auto",
-      intakeQuestionId: "INTAKE-CLARIFY-PAY-V1",
+      supId: "SUP-11",
+      classification: makeClassification(),
       rawText: "wanneer krijg ik mijn salaris",
       now: NOW,
     }),
     null,
   );
 
-  // Turn 2 hard-stop preemption during clarify_for_faq
+  // Turn 2 hard-stop preemption during clarify_for_faq (safety, sick, handoff, PII, attachment, non-EN, skip, stop, expired)
   const activeSession: ActiveIntakeSessionSnapshot = {
     session_id: "11111111-1111-4111-8111-000000000099",
     case_id: "case-clarify-1",
@@ -204,10 +327,57 @@ test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2)
     }),
     { action: "preempt", reason: "handoff" },
   );
+  assert.deepEqual(
+    evaluateActiveIntakeTurn({
+      session: activeSession,
+      rawText: "help",
+      lastPromptStillPending: false,
+      now: new Date("2026-12-27T01:02:00.000Z"),
+    }),
+    { action: "preempt", reason: "handoff" },
+  );
+  assert.deepEqual(
+    evaluateActiveIntakeTurn({
+      session: activeSession,
+      rawText: "my BSN is 123456789",
+      lastPromptStillPending: false,
+      now: new Date("2026-12-27T01:02:00.000Z"),
+    }),
+    { action: "preempt", reason: "sensitive_pii" },
+  );
+  assert.deepEqual(
+    evaluateActiveIntakeTurn({
+      session: activeSession,
+      rawText: "see attachment",
+      attachmentPresent: true,
+      messageType: "image",
+      lastPromptStillPending: false,
+      now: new Date("2026-12-27T01:02:00.000Z"),
+    }),
+    { action: "preempt", reason: "attachment" },
+  );
+  assert.deepEqual(
+    evaluateActiveIntakeTurn({
+      session: activeSession,
+      rawText: "wanneer krijg ik mijn salaris",
+      lastPromptStillPending: false,
+      now: new Date("2026-12-27T01:02:00.000Z"),
+    }),
+    { action: "preempt", reason: "non_english" },
+  );
   assert.equal(
     evaluateActiveIntakeTurn({
       session: activeSession,
       rawText: "skip",
+      lastPromptStillPending: false,
+      now: new Date("2026-12-27T01:02:00.000Z"),
+    }).action,
+    "stop_by_worker",
+  );
+  assert.equal(
+    evaluateActiveIntakeTurn({
+      session: activeSession,
+      rawText: "stop",
       lastPromptStillPending: false,
       now: new Date("2026-12-27T01:02:00.000Z"),
     }).action,
@@ -221,5 +391,23 @@ test("T3C-01 [RED]: evaluateTurn1ClarifyingIntake starts clarify_for_faq (max 2)
       now: new Date("2026-12-27T01:20:00.000Z"),
     }).action,
     "expired",
+  );
+
+  // Generic unknown session (max_steps=1) completes immediately on Turn 2 without asking Q2
+  const generalSession: ActiveIntakeSessionSnapshot = {
+    ...activeSession,
+    topic: "general",
+    card_id: "INTAKE-CLARIFY-GENERAL-V1",
+    current_step: 1,
+    max_steps: 1,
+  };
+  assert.equal(
+    evaluateActiveIntakeTurn({
+      session: generalSession,
+      rawText: "still not sure what topic",
+      lastPromptStillPending: false,
+      now: new Date("2026-12-27T01:02:00.000Z"),
+    }).action,
+    "complete",
   );
 });

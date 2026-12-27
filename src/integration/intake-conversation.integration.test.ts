@@ -20,11 +20,13 @@ import addFormatsModule from "ajv-formats";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql, type Kysely } from "kysely";
 import type { MetaAdapterConfig } from "../adapter/meta/config.ts";
-import type { ModelProvider } from "../core/ai/model-provider.ts";
+import type { ClassifierLogEvent } from "../core/ai/classifier-runtime.ts";
+import type { ModelClassification, ModelProvider } from "../core/ai/model-provider.ts";
 import { getAutomationControl, setAutomationEnabled } from "../core/cases/controls.ts";
 import { listRoutingFaqCards } from "../core/cases/faq-store.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
 import {
+  APPROVED_CLARIFYING_CARDS,
   APPROVED_INTAKE_CARDS,
   INTAKE_SKIP_HANDOFF_TEXT,
   INTAKE_TIMEOUT_MS,
@@ -49,6 +51,7 @@ import {
 import {
   ATTACHMENT_NOTICE_TEXT,
   ENGLISH_ONLY_NOTICE_TEXT,
+  NEW_CASE_NOTICE_TEXT,
   REDACTED_SENSITIVE_TRANSCRIPT_TEXT,
   SAFETY_112_NOTICE_TEXT,
   SICK_CASE_NOTICE_TEXT,
@@ -88,6 +91,21 @@ const BSUIDS = [
   "BSUID-INTK-CLRFY-FAQ",
   "BSUID-INTK-CLRFY-ESC",
   "BSUID-INTK-CLRFY-OFF",
+  "BSUID-INTK-T1-ACC",
+  "BSUID-INTK-T1-SCK",
+  "BSUID-INTK-T1-HUM",
+  "BSUID-INTK-T1-ATT",
+  "BSUID-INTK-T1-NONEN",
+  "BSUID-INTK-T1-COMP",
+  "BSUID-INTK-T1-PERS",
+  "BSUID-INTK-T1-RISK",
+  "BSUID-INTK-T2-COMP",
+  "BSUID-INTK-T2-ACC",
+  "BSUID-INTK-T2-SCK",
+  "BSUID-INTK-T2-HUM",
+  "BSUID-INTK-T2-KS",
+  "BSUID-INTK-T2-GEN1",
+  "BSUID-INTK-T2-TOP2",
 ];
 
 const metaConfig: MetaAdapterConfig = {
@@ -805,19 +823,189 @@ test("8. T3C-02 [RED]: Migration 0012 is reversible and leaves 0 current approve
   assert.equal(Number(afterReapplyEn.rows[0]?.cnt ?? "0"), 0, "Reapplied 0012 must leave 0 current approved EN cards with [SYNTHETIC]");
 });
 
-test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) resolves approved FAQ on Turn 2, falls back cleanly when unmapped, and honors OFF rollback", async () => {
+test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) Turn 1 hard-stop gate, Turn 2 LLM non-alias FAQ re-check, fixed/model escalations, kill switch OFF, max1/max2 caps, and OFF rollback", async () => {
   const cards = await listRoutingFaqCards(db, "staging");
+  const payDayCard = cards.find((c) => c.card_id === "FAQ-PAY-DAY" && c.locale === "en")!;
+  assert.ok(payDayCard, "Expected approved EN FAQ-PAY-DAY card");
+  const clarifyGeneralCard = APPROVED_CLARIFYING_CARDS.find((c) => c.card_id === "INTAKE-CLARIFY-GENERAL-V1")!;
+  const clarifyPayCard = APPROVED_CLARIFYING_CARDS.find((c) => c.card_id === "INTAKE-CLARIFY-PAY-V1")!;
+  const clarifyTransportCard = APPROVED_CLARIFYING_CARDS.find((c) => c.card_id === "INTAKE-CLARIFY-TRANSPORT-V1")!;
+
+  const classifierEvents: ClassifierLogEvent[] = [];
+  let afterClassifyCalls = 0;
+
   const stubClarifyProvider: ModelProvider = {
     name: "fixed-test:clarify-3c",
-    classify: async (input) => {
+    classify: async (input): Promise<ModelClassification> => {
       const lower = input.raw_worker_text.toLowerCase();
-      if (lower.includes("question about pay stuff")) {
+      // Turn 1 hard-stop classifications (neutral tokens so fixed regex never short-circuits before the model)
+      // that all illegally request needs_intake=true
+      if (lower.includes("t1-probe-alpha")) {
+        return {
+          type: "accident",
+          topic: "safety",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-GENERAL-V1",
+          language: "en",
+          risk_flags: ["safety_112"],
+          reason_code: "safety_escalation",
+        };
+      }
+      if (lower.includes("t1-probe-bravo")) {
+        return {
+          type: "sick",
+          topic: "sick",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-GENERAL-V1",
+          language: "en",
+          risk_flags: ["sick_medical"],
+          reason_code: "sick_privacy_escalation",
+        };
+      }
+      if (lower.includes("t1-probe-charlie")) {
+        return {
+          type: "human_request",
+          topic: "human_handoff",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-GENERAL-V1",
+          language: "en",
+          risk_flags: [],
+          reason_code: "human_requested",
+        };
+      }
+      if (lower.includes("t1-probe-delta")) {
+        return {
+          type: "attachment",
+          topic: "other",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-GENERAL-V1",
+          language: "en",
+          risk_flags: ["attachment"],
+          reason_code: "attachment_escalation",
+        };
+      }
+      if (lower.includes("t1-probe-echo")) {
         return {
           type: "unknown",
           topic: "pay",
           card_id: null,
           needs_intake: true,
           intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+          language: "other",
+          risk_flags: ["non_english"],
+          reason_code: "non_english_escalation",
+        };
+      }
+      if (lower.includes("t1-probe-foxtrot")) {
+        return {
+          type: "complaint",
+          topic: "pay",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+          language: "en",
+          risk_flags: ["pay_dispute"],
+          reason_code: "personal_dispute_or_request",
+        };
+      }
+      if (lower.includes("t1-probe-golf")) {
+        return {
+          type: "personal_case",
+          topic: "transport",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-TRANSPORT-V1",
+          language: "en",
+          risk_flags: [],
+          reason_code: "personal_dispute_or_request",
+        };
+      }
+      if (lower.includes("t1-probe-hotel")) {
+        return {
+          type: "unknown",
+          topic: "other",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-GENERAL-V1",
+          language: "en",
+          risk_flags: ["prompt_injection"],
+          reason_code: "prompt_injection_blocked",
+        };
+      }
+      // Turn 2 non-alias messy FAQ question (cannot resolve by exact FAQ rules)
+      if (lower.includes("when payments will start comming")) {
+        return {
+          type: "faq_question",
+          topic: "pay",
+          card_id: "FAQ-PAY-DAY",
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: [],
+          reason_code: "matched_approved_card",
+        };
+      }
+      // Turn 2 model-detected escalations
+      if (lower.includes("coworker collapsed on the floor")) {
+        return {
+          type: "accident",
+          topic: "safety",
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: ["safety_112"],
+          reason_code: "safety_escalation",
+        };
+      }
+      if (lower.includes("bad back from yesterday cannot stand")) {
+        return {
+          type: "sick",
+          topic: "sick",
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: ["sick_medical"],
+          reason_code: "sick_privacy_escalation",
+        };
+      }
+      if (lower.includes("could someone from the office call me")) {
+        return {
+          type: "human_request",
+          topic: "human_handoff",
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: [],
+          reason_code: "human_requested",
+        };
+      }
+      // Safe Turn 1 / Turn 2 clarifying triggers
+      if (lower.includes("question about pay stuff") || lower.includes("still unsure about pay topic")) {
+        return {
+          type: "unknown",
+          topic: "pay",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+          language: "en",
+          risk_flags: [],
+          reason_code: "ambiguous_intent_needs_intake",
+        };
+      }
+      if (lower.includes("vague general question") || lower.includes("still vague topic")) {
+        return {
+          type: "unknown",
+          topic: "other",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-GENERAL-V1",
           language: "en",
           risk_flags: [],
           reason_code: "ambiguous_intent_needs_intake",
@@ -852,7 +1040,14 @@ test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) resolves approved 
     db,
     cards,
     intakeEnabled: true,
-    classifier: { mode: "on", provider: stubClarifyProvider },
+    classifier: {
+      mode: "on",
+      provider: stubClarifyProvider,
+      onClassifierEvent: (ev) => classifierEvents.push(ev),
+      afterClassify: () => {
+        afterClassifyCalls += 1;
+      },
+    },
     now: () => currentNow,
     resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
     onBeforeCommit: async (trx, { event, input }) => {
@@ -867,54 +1062,296 @@ test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) resolves approved 
     },
   });
 
-  // Scenario A: Ambiguous EN message -> Turn 1 INTAKE-CLARIFY-PAY-V1 -> Turn 2 clarified "when is payday" -> FAQ-PAY-DAY verbatim
+  // --- Block 1: Turn 1 hard-stop classes with needs_intake=true MUST NEVER start clarifying intake or suppress notice ---
+  const t1Cases = [
+    { wamid: "wamid.T1ACC", bsuid: "BSUID-INTK-T1-ACC", body: "t1-probe-alpha", expectedSup: "SUP-12", expectedQueue: "safety", expectedKind: "safety", expectedText: SAFETY_112_NOTICE_TEXT },
+    { wamid: "wamid.T1SCK", bsuid: "BSUID-INTK-T1-SCK", body: "t1-probe-bravo", expectedSup: "SUP-08", expectedQueue: "restricted_welfare", expectedKind: "acknowledgment", expectedText: SICK_CASE_NOTICE_TEXT },
+    { wamid: "wamid.T1HUM", bsuid: "BSUID-INTK-T1-HUM", body: "t1-probe-charlie", expectedSup: "SUP-10", expectedQueue: "intake", expectedKind: "acknowledgment", expectedText: NEW_CASE_NOTICE_TEXT },
+    { wamid: "wamid.T1ATT", bsuid: "BSUID-INTK-T1-ATT", body: "t1-probe-delta", expectedSup: "SUP-11", expectedQueue: "intake", expectedKind: "acknowledgment", expectedText: ATTACHMENT_NOTICE_TEXT.en },
+    { wamid: "wamid.T1NEN", bsuid: "BSUID-INTK-T1-NONEN", body: "t1-probe-echo", expectedSup: "SUP-11", expectedQueue: "intake", expectedKind: "acknowledgment", expectedText: ENGLISH_ONLY_NOTICE_TEXT },
+    { wamid: "wamid.T1CMP", bsuid: "BSUID-INTK-T1-COMP", body: "t1-probe-foxtrot", expectedSup: "SUP-02", expectedQueue: "payroll", expectedKind: "acknowledgment", expectedText: SYNTHETIC_PAYROLL_ACK_TEXT },
+    { wamid: "wamid.T1PRS", bsuid: "BSUID-INTK-T1-PERS", body: "t1-probe-golf", expectedSup: "SUP-04", expectedQueue: "operations", expectedKind: "acknowledgment", expectedText: NEW_CASE_NOTICE_TEXT },
+    { wamid: "wamid.T1RSK", bsuid: "BSUID-INTK-T1-RISK", body: "t1-probe-hotel", expectedSup: "SUP-11", expectedQueue: "intake", expectedKind: "acknowledgment", expectedText: NEW_CASE_NOTICE_TEXT },
+  ];
+  for (const tc of t1Cases) {
+    const beforeSess = await sql<{ cnt: string }>`SELECT COUNT(*)::text AS cnt FROM case_intake_sessions`.execute(db);
+    const beforeHooks = afterClassifyCalls;
+    const sent: OutboundSendRequest[] = [];
+    const res = await ingressClarify(signedMeta(makeTextPayload(tc.wamid, tc.bsuid, tc.body)));
+    assert.equal(res.status, 200);
+    assert.equal(afterClassifyCalls, beforeHooks + 1, `Model must be invoked for ${tc.body} (must not short-circuit on regex)`);
+    await dispatchAll(sent);
+    assert.equal(sent.length, 1, `Expected exactly 1 reply for ${tc.body}`);
+    assert.equal(sent[0]!.kind, tc.expectedKind, `Wrong reply kind for ${tc.body}`);
+    assert.equal(sent[0]!.text, tc.expectedText, `Hard-stop notice must NOT be suppressed by needs_intake=true for ${tc.body}`);
+    const afterSess = await sql<{ cnt: string }>`SELECT COUNT(*)::text AS cnt FROM case_intake_sessions`.execute(db);
+    assert.equal(afterSess.rows[0]?.cnt, beforeSess.rows[0]?.cnt, `0 intake sessions allowed for ${tc.body}`);
+    const latestCase = await db
+      .selectFrom("persistence_cases")
+      .select(["sup_id", "queue", "visibility"])
+      .where("conversation_id", "=", sent[0]!.conversation_id)
+      .orderBy("created_at", "desc")
+      .executeTakeFirstOrThrow();
+    assert.equal(latestCase.sup_id, tc.expectedSup);
+    assert.equal(latestCase.queue, tc.expectedQueue);
+    if (tc.expectedQueue === "payroll" || tc.expectedQueue === "restricted_welfare") {
+      assert.equal(latestCase.visibility, "restricted");
+    }
+  }
+
+  // --- Block 2: Scenario A — LLM Turn 2 re-check using NON-ALIAS messy text ("when payments will start comming") ---
   const sentA: OutboundSendRequest[] = [];
   const rA1 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3A_1", "BSUID-INTK-CLRFY-FAQ", "question about pay stuff")));
   assert.equal(rA1.status, 200);
   await dispatchAll(sentA);
-  assert.ok(
-    sentA.some((m) => m.kind === "acknowledgment" && m.text.toLowerCase().includes("human") && !/\[SYNTHETIC\]/i.test(m.text)),
-    "Turn 1 must send clean clarifying question",
-  );
+  assert.equal(sentA.length, 1);
+  assert.equal(sentA[0]!.kind, "acknowledgment");
+  assert.equal(sentA[0]!.text, clarifyPayCard.questions[0]!.prompt);
 
   currentNow = new Date(currentNow.getTime() + 60_000);
+  const eventsBeforeA2 = classifierEvents.length;
+  const hooksBeforeA2 = afterClassifyCalls;
   const sentA2: OutboundSendRequest[] = [];
-  const rA2 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3A_2", "BSUID-INTK-CLRFY-FAQ", "when is payday")));
+  const rA2 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3A_2", "BSUID-INTK-CLRFY-FAQ", "when payments will start comming")));
   assert.equal(rA2.status, 200);
   await dispatchAll(sentA2);
-  assert.ok(sentA2.some((m) => m.kind === "faq" && !/\[SYNTHETIC\]/i.test(m.text)), "Turn 2 clarified reply must send approved FAQ verbatim");
+  assert.equal(sentA2.length, 1, "Turn 2 LLM re-check must send exactly 1 FAQ reply");
+  assert.equal(sentA2[0]!.kind, "faq");
+  assert.equal(sentA2[0]!.text, payDayCard.text);
+  assert.equal(/\[SYNTHETIC\]/i.test(sentA2[0]!.text), false);
+  assert.equal(afterClassifyCalls, hooksBeforeA2 + 1, "Turn 2 classifier must invoke afterClassify hook");
+  assert.equal(classifierEvents.length, eventsBeforeA2 + 1, "Turn 2 classifier must emit onClassifierEvent log");
+  assert.equal(classifierEvents.at(-1)?.card_id, "FAQ-PAY-DAY");
+  assert.equal(classifierEvents.at(-1)?.applied, true);
 
   const resolvedSession = await sql<{ mode: string; status: string; resolved_faq_card_id: string | null }>`
     SELECT mode, status, resolved_faq_card_id
     FROM case_intake_sessions
-    WHERE card_id = 'INTAKE-CLARIFY-PAY-V1'
-    ORDER BY created_at DESC
+    WHERE conversation_id = ${sentA[0]!.conversation_id}
     LIMIT 1
   `.execute(db);
   assert.equal(resolvedSession.rows[0]?.mode, "clarify_for_faq");
   assert.equal(resolvedSession.rows[0]?.status, "completed");
   assert.equal(resolvedSession.rows[0]?.resolved_faq_card_id, "FAQ-PAY-DAY");
 
-  // Scenario B: Ambiguous EN message -> Turn 2 still unmapped -> scoped human case + clean hold notice, max 2 questions
+  const recheckFaqTrace = await sql<{ stage: string; applied: boolean; card_id: string | null; final_outcome: string }>`
+    SELECT stage, applied, card_id, final_outcome
+    FROM llm_understanding_traces
+    WHERE conversation_id = ${sentA[0]!.conversation_id}
+      AND stage = 'post_intake_recheck'
+    ORDER BY created_at DESC
+    LIMIT 1
+  `.execute(db);
+  assert.equal(recheckFaqTrace.rows.length, 1, "Expected persisted post_intake_recheck trace");
+  assert.equal(recheckFaqTrace.rows[0]?.applied, true);
+  assert.equal(recheckFaqTrace.rows[0]?.card_id, "FAQ-PAY-DAY");
+  assert.equal(recheckFaqTrace.rows[0]?.final_outcome, "accepted_faq");
+
+  // --- Block 3: Scenario B — Turn 2 unmapped no_matching_card -> human case + clean hold notice, NEVER Q2, session stopped, trace persisted ---
   const sentB1: OutboundSendRequest[] = [];
   const rB1 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3B_1", "BSUID-INTK-CLRFY-ESC", "commute question")));
   assert.equal(rB1.status, 200);
   await dispatchAll(sentB1);
-  assert.ok(
-    sentB1.some((m) => m.kind === "acknowledgment" && m.text.toLowerCase().includes("human") && !/\[SYNTHETIC\]/i.test(m.text)),
-    "Scenario B Turn 1 must send clean clarifying question",
-  );
+  assert.equal(sentB1.length, 1);
+  assert.equal(sentB1[0]!.kind, "acknowledgment");
+  assert.equal(sentB1[0]!.text, clarifyTransportCard.questions[0]!.prompt);
 
   currentNow = new Date(currentNow.getTime() + 60_000);
   const sentB2: OutboundSendRequest[] = [];
   const rB2 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3B_2", "BSUID-INTK-CLRFY-ESC", "how do I get to work tomorrow")));
   assert.equal(rB2.status, 200);
   await dispatchAll(sentB2);
-  for (const m of sentB2) {
-    assert.equal(/\[SYNTHETIC\]/i.test(m.text), false, "Hold/clarify notice must never contain literal [SYNTHETIC]");
+  assert.equal(sentB2.length, 1, "Unmapped Turn 2 fallback must send exactly 1 hold notice");
+  assert.equal(sentB2[0]!.kind, "follow_up");
+  assert.equal(sentB2[0]!.text, NEW_CASE_NOTICE_TEXT, "Unmapped Turn 2 must send clean hold notice, NEVER Q2");
+  assert.notEqual(sentB2[0]!.text, clarifyTransportCard.questions[1]!.prompt);
+  assert.equal(/\[SYNTHETIC\]/i.test(sentB2[0]!.text), false);
+
+  const bSession = await sql<{ status: string; current_step: number; resolved_faq_card_id: string | null }>`
+    SELECT status, current_step, resolved_faq_card_id
+    FROM case_intake_sessions
+    WHERE conversation_id = ${sentB1[0]!.conversation_id}
+    LIMIT 1
+  `.execute(db);
+  assert.equal(bSession.rows[0]?.status, "completed", "Clarifying session must stop on no_matching_card");
+  assert.equal(Number(bSession.rows[0]?.current_step), 1);
+  assert.equal(bSession.rows[0]?.resolved_faq_card_id, null);
+
+  const bCase = await db
+    .selectFrom("persistence_cases")
+    .select(["sup_id", "queue", "state"])
+    .where("conversation_id", "=", sentB1[0]!.conversation_id)
+    .orderBy("created_at", "desc")
+    .executeTakeFirstOrThrow();
+  assert.equal(bCase.sup_id, "SUP-11");
+  assert.equal(bCase.queue, "intake");
+  assert.equal(bCase.state, "open");
+
+  const bTrace = await sql<{ stage: string; applied: boolean; reason_code: string | null; card_id: string | null }>`
+    SELECT stage, applied, reason_code, card_id
+    FROM llm_understanding_traces
+    WHERE conversation_id = ${sentB1[0]!.conversation_id}
+      AND stage = 'post_intake_recheck'
+    ORDER BY created_at DESC
+    LIMIT 1
+  `.execute(db);
+  assert.equal(bTrace.rows.length, 1);
+  assert.equal(bTrace.rows[0]?.applied, true);
+  assert.equal(bTrace.rows[0]?.reason_code, "no_matching_card");
+  assert.equal(bTrace.rows[0]?.card_id, null);
+
+  // --- Block 4: Turn 2 fixed-rule complaint -> routes scoped SUP-02 payroll + hold notice, stops intake, NEVER Q2 ---
+  const sentT2Cmp1: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.T2CMP_1", "BSUID-INTK-T2-COMP", "question about pay stuff")));
+  await dispatchAll(sentT2Cmp1);
+  assert.equal(sentT2Cmp1.length, 1);
+
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sentT2Cmp2: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.T2CMP_2", "BSUID-INTK-T2-COMP", "my salary is wrong this week")));
+  await dispatchAll(sentT2Cmp2);
+  assert.equal(sentT2Cmp2.length, 1);
+  assert.equal(sentT2Cmp2[0]!.kind, "acknowledgment");
+  assert.equal(sentT2Cmp2[0]!.text, SYNTHETIC_PAYROLL_ACK_TEXT, "Turn 2 fixed complaint must send payroll ack, NEVER Q2");
+  const t2CmpCase = await db
+    .selectFrom("persistence_cases")
+    .select(["sup_id", "queue", "visibility"])
+    .where("conversation_id", "=", sentT2Cmp1[0]!.conversation_id)
+    .where("sup_id", "=", "SUP-02")
+    .executeTakeFirstOrThrow();
+  assert.equal(t2CmpCase.queue, "payroll");
+  assert.equal(t2CmpCase.visibility, "restricted");
+  const t2CmpSess = await sql<{ status: string; current_step: number }>`
+    SELECT status, current_step FROM case_intake_sessions WHERE conversation_id = ${sentT2Cmp1[0]!.conversation_id} LIMIT 1
+  `.execute(db);
+  assert.equal(t2CmpSess.rows[0]?.status, "completed");
+  assert.equal(Number(t2CmpSess.rows[0]?.current_step), 1);
+
+  // --- Block 5: Turn 2 model-detected accident / sick / human_request -> scoped case + safety/notice, stops intake, NEVER Q2 ---
+  const t2ModelCases = [
+    { bsuid: "BSUID-INTK-T2-ACC", w1: "wamid.T2ACC_1", w2: "wamid.T2ACC_2", t2: "coworker collapsed on the floor", sup: "SUP-12", queue: "safety", kind: "safety", text: SAFETY_112_NOTICE_TEXT },
+    { bsuid: "BSUID-INTK-T2-SCK", w1: "wamid.T2SCK_1", w2: "wamid.T2SCK_2", t2: "bad back from yesterday cannot stand", sup: "SUP-08", queue: "restricted_welfare", kind: "acknowledgment", text: SICK_CASE_NOTICE_TEXT },
+    { bsuid: "BSUID-INTK-T2-HUM", w1: "wamid.T2HUM_1", w2: "wamid.T2HUM_2", t2: "could someone from the office call me", sup: "SUP-10", queue: "intake", kind: "acknowledgment", text: NEW_CASE_NOTICE_TEXT },
+  ];
+  for (const tc of t2ModelCases) {
+    const s1: OutboundSendRequest[] = [];
+    await ingressClarify(signedMeta(makeTextPayload(tc.w1, tc.bsuid, "question about pay stuff")));
+    await dispatchAll(s1);
+    assert.equal(s1.length, 1);
+
+    currentNow = new Date(currentNow.getTime() + 60_000);
+    const hooksBeforeT2 = afterClassifyCalls;
+    const eventsBeforeT2 = classifierEvents.length;
+    const s2: OutboundSendRequest[] = [];
+    await ingressClarify(signedMeta(makeTextPayload(tc.w2, tc.bsuid, tc.t2)));
+    await dispatchAll(s2);
+    assert.equal(afterClassifyCalls, hooksBeforeT2 + 1, `Turn 2 model ${tc.sup} must invoke classifier`);
+    assert.equal(classifierEvents.length, eventsBeforeT2 + 1, `Turn 2 model ${tc.sup} must emit onClassifierEvent`);
+    assert.equal(s2.length, 1, `Turn 2 model ${tc.sup} must send 1 notice`);
+    assert.equal(s2[0]!.kind, tc.kind);
+    assert.equal(s2[0]!.text, tc.text);
+    const kase = await db
+      .selectFrom("persistence_cases")
+      .select(["sup_id", "queue", "visibility"])
+      .where("conversation_id", "=", s1[0]!.conversation_id)
+      .where("sup_id", "=", tc.sup)
+      .executeTakeFirstOrThrow();
+    assert.equal(kase.queue, tc.queue);
+    const sess = await sql<{ status: string; current_step: number }>`
+      SELECT status, current_step FROM case_intake_sessions WHERE conversation_id = ${s1[0]!.conversation_id} LIMIT 1
+    `.execute(db);
+    assert.equal(sess.rows[0]?.status, "preempted_by_policy");
+    assert.equal(Number(sess.rows[0]?.current_step), 1);
+    const trace = await sql<{ stage: string; applied: boolean }>`
+      SELECT stage, applied FROM llm_understanding_traces
+      WHERE conversation_id = ${s1[0]!.conversation_id} AND stage = 'post_intake_recheck'
+      ORDER BY created_at DESC LIMIT 1
+    `.execute(db);
+    assert.equal(trace.rows.length, 1);
+    assert.equal(trace.rows[0]?.applied, true);
   }
 
-  // Scenario C (T3C-06 rollback): INTAKE_CONVERSATION_ENABLED=false + CLASSIFIER_MODE=off -> 0 new clarifying sessions
+  // --- Block 6: Global kill switch OFF on Turn 2 stops active intake and does NOT advance current_step ---
+  const sKs1: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.T2KS_1", "BSUID-INTK-T2-KS", "question about pay stuff")));
+  await dispatchAll(sKs1);
+  assert.equal(sKs1.length, 1);
+
+  const ctrlBeforeOff = await getAutomationControl(db, "staging");
+  await setAutomationEnabled(db, {
+    environment: "staging",
+    automation_enabled: false,
+    expected_version: ctrlBeforeOff.version,
+    actor: "staff-joost",
+    at: new Date(currentNow.getTime() + 10_000).toISOString(),
+  });
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sKs2: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.T2KS_2", "BSUID-INTK-T2-KS", "when payments will start comming")));
+  await dispatchAll(sKs2);
+  assert.equal(sKs2.length, 0, "Kill switch OFF on Turn 2 must send 0 replies");
+  const ksSess = await sql<{ status: string; current_step: number }>`
+    SELECT status, current_step FROM case_intake_sessions WHERE conversation_id = ${sKs1[0]!.conversation_id} LIMIT 1
+  `.execute(db);
+  assert.equal(ksSess.rows[0]?.status, "preempted_by_policy", "Kill switch OFF on Turn 2 must stop active intake");
+  assert.equal(Number(ksSess.rows[0]?.current_step), 1, "Kill switch OFF on Turn 2 must NOT advance current_step");
+
+  const ctrlRestore = await getAutomationControl(db, "staging");
+  await setAutomationEnabled(db, {
+    environment: "staging",
+    automation_enabled: true,
+    expected_version: ctrlRestore.version,
+    actor: "staff-joost",
+    at: new Date(currentNow.getTime() + 5_000).toISOString(),
+  });
+
+  // --- Block 7: Generic unknown caps strictly at 1 question (DEC-03/FR-007); Topic card caps at max 2 ---
+  const sGen1: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.GEN1_1", "BSUID-INTK-T2-GEN1", "vague general question")));
+  await dispatchAll(sGen1);
+  assert.equal(sGen1.length, 1);
+  assert.equal(sGen1[0]!.text, clarifyGeneralCard.questions[0]!.prompt);
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sGen2: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.GEN1_2", "BSUID-INTK-T2-GEN1", "still vague topic")));
+  await dispatchAll(sGen2);
+  assert.equal(sGen2.length, 1);
+  assert.equal(sGen2[0]!.kind, "follow_up");
+  assert.equal(sGen2[0]!.text, clarifyGeneralCard.handoff_text, "Generic unknown must stop after 1 question");
+  const genSess = await sql<{ status: string; current_step: number; max_steps: number }>`
+    SELECT status, current_step, max_steps FROM case_intake_sessions WHERE conversation_id = ${sGen1[0]!.conversation_id} LIMIT 1
+  `.execute(db);
+  assert.equal(genSess.rows[0]?.status, "completed");
+  assert.equal(Number(genSess.rows[0]?.max_steps), 1);
+  assert.equal(Number(genSess.rows[0]?.current_step), 1);
+
+  const sTop1: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.TOP2_1", "BSUID-INTK-T2-TOP2", "question about pay stuff")));
+  await dispatchAll(sTop1);
+  assert.equal(sTop1.length, 1);
+  assert.equal(sTop1[0]!.text, clarifyPayCard.questions[0]!.prompt);
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sTop2: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.TOP2_2", "BSUID-INTK-T2-TOP2", "still unsure about pay topic")));
+  await dispatchAll(sTop2);
+  assert.equal(sTop2.length, 1);
+  assert.equal(sTop2[0]!.kind, "follow_up");
+  assert.equal(sTop2[0]!.text, clarifyPayCard.questions[1]!.prompt, "Topic card asks Q2 when still ambiguous & eligible");
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sTop3: OutboundSendRequest[] = [];
+  await ingressClarify(signedMeta(makeTextPayload("wamid.TOP2_3", "BSUID-INTK-T2-TOP2", "still unsure about pay topic")));
+  await dispatchAll(sTop3);
+  assert.equal(sTop3.length, 1);
+  assert.equal(sTop3[0]!.kind, "follow_up");
+  assert.equal(sTop3[0]!.text, clarifyPayCard.handoff_text, "Topic card must stop after max 2 questions with clean hold notice");
+  const topSess = await sql<{ status: string; current_step: number; max_steps: number }>`
+    SELECT status, current_step, max_steps FROM case_intake_sessions WHERE conversation_id = ${sTop1[0]!.conversation_id} LIMIT 1
+  `.execute(db);
+  assert.equal(topSess.rows[0]?.status, "completed");
+  assert.equal(Number(topSess.rows[0]?.max_steps), 2);
+  assert.equal(Number(topSess.rows[0]?.current_step), 2);
+
+  // --- Block 8 (T3C-06 rollback): INTAKE_CONVERSATION_ENABLED=false + CLASSIFIER_MODE=off -> 0 new clarifying sessions ---
   const beforeOffCount = await sql<{ cnt: string }>`
     SELECT COUNT(*)::text AS cnt FROM case_intake_sessions WHERE mode = 'clarify_for_faq'
   `.execute(db);

@@ -193,14 +193,6 @@ export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
         prompt:
           "Thanks for your message. To point you to the right answer, is your question about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
       },
-      {
-        step: 2,
-        key: "clarify_detail",
-        labelEn: "Short detail",
-        labelNl: "Korte toelichting",
-        prompt:
-          "Could you add one short sentence about what you want to check? Please do not share personal numbers or documents here.",
-      },
     ],
     handoff_text:
       "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
@@ -387,7 +379,11 @@ export function validateAllApprovedIntakeCards(): IntakeCardValidationIssue[] {
   const allCards = [...APPROVED_INTAKE_CARDS, ...APPROVED_CLARIFYING_CARDS];
   for (const card of allCards) {
     const isClarifying = CLARIFYING_CARD_BY_ID.has(card.card_id);
-    const maxAllowed = isClarifying ? CLARIFY_INTAKE_MAX_QUESTIONS : INTAKE_HARD_MAX_QUESTIONS;
+    const maxAllowed = isClarifying
+      ? card.topic === "general"
+        ? 1
+        : CLARIFY_INTAKE_MAX_QUESTIONS
+      : INTAKE_HARD_MAX_QUESTIONS;
     if (!card.synthetic) {
       issues.push({ card_id: card.card_id, field: "synthetic", reason: "must be synthetic: true in v1" });
     }

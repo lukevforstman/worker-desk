@@ -38,6 +38,8 @@ import {
 } from "../core/ai/classifier-runtime.ts";
 import {
   evaluateWithModelGuardrails,
+  type GuardedDecision,
+  type ModelClassification,
   type ModelProvider,
 } from "../core/ai/model-provider.ts";
 import {
@@ -58,6 +60,7 @@ import {
   evaluateActiveIntakeTurn,
   evaluateTurn1ClarifyingIntake,
   evaluateTurn1Intake,
+  isClassificationEligibleForClarifyingIntake,
 } from "../core/intake/intake-machine.ts";
 import {
   completeIntakeWithResolvedFaqInTx,
@@ -68,6 +71,7 @@ import {
   stopIntakeSessionByIdInTx,
 } from "../core/intake/intake-store.ts";
 import {
+  NEW_CASE_NOTICE_TEXT,
   selectCaseWorkerNotice,
   SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT,
   SYNTHETIC_PAYROLL_ACK_TEXT,
@@ -131,6 +135,209 @@ export interface Stage1TelegramIngressDeps
 
 function toNormalizedEvent(event: InboundEvent): NormalizedEvent {
   return { ...event };
+}
+
+function toTxReceipt(
+  event: InboundEvent,
+  committed: { status: "committed" | "replay"; event_id: string; action_id: string; effect: DurableReceipt["effect"] },
+): DurableReceipt {
+  return {
+    status: committed.status,
+    dedupe_key: event.dedupe_key,
+    environment: event.environment,
+    inbox_id: event.inbox_id,
+    worker_ref: event.worker_ref,
+    conversation_id: event.conversation_id,
+    event_id: committed.event_id,
+    action_id: committed.action_id,
+    effect: committed.effect,
+  };
+}
+
+function isHardStopModelClassification(cls: ModelClassification): boolean {
+  if (
+    cls.type === "accident" ||
+    cls.type === "sick" ||
+    cls.type === "human_request" ||
+    cls.type === "attachment" ||
+    cls.language !== "en"
+  ) {
+    return true;
+  }
+  return cls.risk_flags.some(
+    (f) =>
+      f === "safety_112" ||
+      f === "sick_medical" ||
+      f === "pii_sensitive" ||
+      f === "non_english" ||
+      f === "attachment" ||
+      f === "prompt_injection",
+  );
+}
+
+function buildModelFaqPersistInput(input: {
+  event: NormalizedEvent;
+  modelId: { provider: string; name: string; version?: string };
+  cardId: string;
+  cardVersion: number;
+  sendText: string;
+  createdAtIso: string;
+  nextId: () => string;
+}): PersistInput {
+  const faqRef = { card_id: input.cardId, version: input.cardVersion, locale: "en" };
+  const actionId = input.nextId();
+  return {
+    event: input.event,
+    decision: {
+      schema_version: "1.0",
+      action_id: actionId,
+      event_id: input.event.event_id,
+      conversation_id: input.event.conversation_id,
+      source: "model",
+      model: input.modelId,
+      kind: "answer_faq",
+      faq_ref: faqRef,
+      text: input.sendText,
+      validation: { result: "accepted", reasons: [] },
+      created_at: input.createdAtIso,
+    },
+    effect: {
+      kind: "reply",
+      value: {
+        schema_version: "1.0",
+        reply_id: input.nextId(),
+        conversation_id: input.event.conversation_id,
+        source_event_id: input.event.event_id,
+        action_id: actionId,
+        idempotency_key: `${input.event.dedupe_key}:faq`,
+        kind: "faq",
+        faq: faqRef,
+        actor: "system",
+        state: "pending",
+        provider_message_id: null,
+        history: [{ state: "pending", source: "core", at: input.createdAtIso }],
+        created_at: input.createdAtIso,
+      },
+    },
+  };
+}
+
+interface ClassifierStageEvalResult {
+  mode: "shadow" | "on";
+  modelId: { provider: string; name: string; version?: string };
+  guarded: GuardedDecision;
+  classification: ModelClassification | null;
+  errorCode: ClassifierErrorCode | null;
+  outcomeLabel: string;
+  latencyMs: number;
+  freshGlobalAutomationEnabled: boolean;
+  freshConversationAutomationState: "auto" | "human" | null;
+}
+
+async function evaluateClassifierStage(input: {
+  db: Kysely<PersistenceDatabase>;
+  cls: Stage1ClassifierOption;
+  event: InboundEvent;
+  rawWorkerText: string;
+  activeCards: readonly RoutingCard[];
+  now: Date;
+}): Promise<ClassifierStageEvalResult> {
+  const mode = input.cls.mode as "shadow" | "on";
+  const provider = input.cls.provider!;
+  const startedAtMs = Date.now();
+  const guarded = await evaluateWithModelGuardrails(
+    {
+      raw_worker_text: input.rawWorkerText,
+      automation: "auto",
+      kill_switch_enabled: true,
+      environment: input.event.environment,
+      attachment_present: input.event.attachment_present === true,
+      message_type: input.event.message_type,
+      locale_hint: typeof input.event.locale_hint === "string" ? input.event.locale_hint : null,
+      approved_english_cards: input.activeCards,
+      now: input.now,
+    },
+    provider,
+  );
+  const latencyMs = Math.max(0, Date.now() - startedAtMs);
+  const providerErr = input.cls.telemetry?.consumeLastProviderError() ?? null;
+  const modelId = parseModelIdentity(provider.name);
+  const classification =
+    guarded.outcome === "accepted_faq" || guarded.outcome === "classified_case"
+      ? guarded.classification
+      : null;
+  const errorCode: ClassifierErrorCode | null =
+    guarded.outcome === "fallback_intake" ? (providerErr ?? guarded.reason) : null;
+  const rawOutcomeLabel =
+    guarded.outcome === "accepted_faq"
+      ? "accepted_faq"
+      : guarded.outcome === "classified_case"
+        ? `classified_case:${guarded.classification.type}`
+        : guarded.outcome === "fallback_intake"
+          ? `fallback_intake:${errorCode ?? guarded.reason}`
+          : guarded.outcome;
+  const outcomeLabel = mode === "shadow" ? `shadow:${rawOutcomeLabel}` : rawOutcomeLabel;
+
+  if (input.cls.afterClassify) {
+    await input.cls.afterClassify();
+  }
+
+  // Re-check durable kill switch & conversation takeover right after the async model call (I4 + kill-switch race).
+  const freshGlobalAutomationEnabled = await isAutomationEnabled(input.db, input.event.environment);
+  const latestConv = await input.db
+    .selectFrom("persistence_conversations")
+    .select(["automation_state"])
+    .where("conversation_id", "=", input.event.conversation_id)
+    .executeTakeFirst();
+
+  return {
+    mode,
+    modelId,
+    guarded,
+    classification,
+    errorCode,
+    outcomeLabel,
+    latencyMs,
+    freshGlobalAutomationEnabled,
+    freshConversationAutomationState: latestConv?.automation_state ?? null,
+  };
+}
+
+function recordClassifierObservability(
+  cls: Stage1ClassifierOption,
+  input: {
+    mode: "shadow" | "on";
+    modelId: { provider: string; name: string };
+    outcome: string;
+    latencyMs: number;
+    errorCode: ClassifierErrorCode | null;
+    cardId: string | null;
+    applied: boolean;
+    appliedFaq: boolean;
+    fallback: boolean;
+    now: Date;
+  },
+): void {
+  cls.telemetry?.record({
+    mode: input.mode,
+    outcome: input.outcome,
+    latencyMs: input.latencyMs,
+    errorCode: input.errorCode,
+    at: input.now,
+    appliedFaq: input.appliedFaq,
+    fallback: input.fallback,
+  });
+  cls.onClassifierEvent?.({
+    mode: input.mode,
+    provider: input.modelId.provider,
+    model: input.modelId.name,
+    outcome: input.outcome,
+    latency_ms: input.latencyMs,
+    error_code: input.errorCode,
+    card_id: input.cardId,
+    applied: input.applied,
+    at: input.now.toISOString(),
+  });
 }
 
 /**
@@ -493,6 +700,14 @@ export function createStage1InboundSink(
             status: "stopped_by_takeover",
             caseSupId: activeIntake.caseSupId,
           };
+        } else if (!globalAutomationEnabled) {
+          // FR-009 / T3C-01: Global kill switch OFF stops active intake immediately without advancing current_step.
+          priorSessionClose = {
+            sessionId: activeIntake.session.session_id,
+            status: "preempted_by_policy",
+            reason: "kill_switch",
+            caseSupId: activeIntake.caseSupId,
+          };
         } else {
           const turnDecision = evaluateActiveIntakeTurn({
             session: activeIntake.session,
@@ -520,12 +735,26 @@ export function createStage1InboundSink(
             };
           } else {
             // Spec 003 Slice 3C: When active session is in clarify_for_faq mode, re-check
-            // fixed rules first -> closed-list approved English FAQ cards on clarified context
-            // before falling back to next clarifying question (max 2) or human case hold notice.
+            // fixed rules first -> closed-list approved English FAQ cards on clarified context.
+            // Any fixed-rule complaint or non-clarifiable model classified_case routes to the
+            // scoped human case + clean hold/safety notice and stops intake (never sends Q2).
             let postIntakeTrace: LlmUnderstandingTraceRecord | null = null;
+            let forceStopAfterRecheck: "stopped_by_takeover" | "preempted_by_policy" | null = null;
+            let recheckEscalation: {
+              supId: string;
+              queue: CaseQueue;
+              severity: CaseSeverity;
+              summary: string;
+              decisionKind: "create_case" | "safety_route" | "handoff_human";
+              source: "rules" | "model";
+              model?: { provider: string; name: string; version?: string };
+              noticeKind: "acknowledgment" | "safety";
+              noticeText: string;
+              stopStatus: "completed" | "preempted_by_policy";
+            } | null = null;
+
             if (
               activeIntake.session.mode === "clarify_for_faq" &&
-              globalAutomationEnabled &&
               (turnDecision.action === "ask_next" || turnDecision.action === "complete")
             ) {
               const activeCards = deps.loadCards ? await deps.loadCards(event.environment) : deps.cards;
@@ -548,6 +777,7 @@ export function createStage1InboundSink(
 
               let matchedFaqInput: PersistInput | null = null;
               let matchedCardId: string | null = null;
+              let recheckClsEval: ClassifierStageEvalResult | null = null;
 
               if (
                 recheckRouted.kind === "persistable" &&
@@ -559,98 +789,113 @@ export function createStage1InboundSink(
                 matchedCardId = typeof faqRef?.card_id === "string" ? faqRef.card_id : null;
               } else if (
                 recheckRouted.kind === "persistable" &&
+                recheckRouted.input.effect.kind === "case" &&
+                recheckRouted.unmatchedGenericIntake !== true
+              ) {
+                // Fixed-rule complaint / operational / safety / sick / handoff route preempts clarifying Q2.
+                const routedCase = recheckRouted.input.effect.value as unknown as CaseEnvelopeRecord;
+                const routedDec = recheckRouted.input.decision;
+                const routedDetails = routedDec.case as {
+                  sup_id: string;
+                  queue: CaseQueue;
+                  severity: CaseSeverity;
+                  summary: string;
+                };
+                const notice = selectCaseWorkerNotice({
+                  supId: routedCase.sup_id,
+                  attachmentPresent: event.attachment_present === true,
+                  localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+                  contextLocale: externalContext?.locale ?? null,
+                  rawText: transcript?.body ?? "",
+                });
+                const isPolicyHardStop =
+                  routedCase.sup_id === "SUP-12" ||
+                  routedCase.sup_id === "SUP-08" ||
+                  routedCase.sup_id === "SUP-10";
+                recheckEscalation = {
+                  supId: routedCase.sup_id,
+                  queue: routedDetails.queue,
+                  severity: routedDetails.severity,
+                  summary: routedDetails.summary,
+                  decisionKind: routedDec.kind as "create_case" | "safety_route" | "handoff_human",
+                  source: "rules",
+                  noticeKind: notice.kind,
+                  noticeText: notice.text,
+                  stopStatus: isPolicyHardStop ? "preempted_by_policy" : "completed",
+                };
+              } else if (
+                recheckRouted.kind === "persistable" &&
                 recheckRouted.unmatchedGenericIntake === true &&
                 deps.classifier &&
                 deps.classifier.mode !== "off" &&
                 deps.classifier.provider
               ) {
-                const recheckMode: "on" | "shadow" = deps.classifier.mode;
-                const recheckProvider = deps.classifier.provider;
                 const recheckCls = deps.classifier;
-                const startedAtMs = Date.now();
-                const guarded = await evaluateWithModelGuardrails(
-                  {
-                    raw_worker_text: combinedClarifiedText,
-                    automation: "auto",
-                    kill_switch_enabled: true,
+                recheckClsEval = await evaluateClassifierStage({
+                  db: deps.db,
+                  cls: recheckCls,
+                  event,
+                  rawWorkerText: combinedClarifiedText,
+                  activeCards,
+                  now: currentNow,
+                });
+                const {
+                  mode: recheckMode,
+                  modelId,
+                  guarded,
+                  classification: guardedCls,
+                  errorCode: errCode,
+                  outcomeLabel: outLabel,
+                  latencyMs,
+                  freshGlobalAutomationEnabled: recheckGlobalOn,
+                  freshConversationAutomationState: recheckConvState,
+                } = recheckClsEval;
+                const createdAtIso = currentNow.toISOString();
+
+                if (!recheckGlobalOn || recheckConvState === "human") {
+                  forceStopAfterRecheck =
+                    recheckConvState === "human" ? "stopped_by_takeover" : "preempted_by_policy";
+                  const raceOutcome = `${recheckMode}:takeover_or_killswitch`;
+                  postIntakeTrace = buildLlmUnderstandingTraceRecord({
+                    traceId: nextId(),
+                    eventId: event.event_id,
+                    conversationId: event.conversation_id,
+                    caseId: activeIntake.session.case_id,
                     environment: event.environment,
-                    attachment_present: false,
-                    message_type: event.message_type,
-                    locale_hint: typeof event.locale_hint === "string" ? event.locale_hint : null,
-                    approved_english_cards: activeCards,
+                    mode: recheckMode,
+                    stage: "post_intake_recheck",
+                    provider: modelId.provider,
+                    model: modelId.name,
+                    classification: guardedCls,
+                    applied: false,
+                    finalOutcome: raceOutcome,
+                    errorCode: "takeover_or_killswitch",
+                    latencyMs,
+                    createdAt: createdAtIso,
+                  });
+                  recordClassifierObservability(recheckCls, {
+                    mode: recheckMode,
+                    modelId,
+                    outcome: raceOutcome,
+                    latencyMs,
+                    errorCode: "takeover_or_killswitch",
+                    cardId: guarded.outcome === "accepted_faq" ? guarded.card_id : null,
+                    applied: false,
+                    appliedFaq: false,
+                    fallback: true,
                     now: currentNow,
-                  },
-                  recheckProvider,
-                );
-                const latencyMs = Math.max(0, Date.now() - startedAtMs);
-                const providerErr = recheckCls.telemetry?.consumeLastProviderError() ?? null;
-                const modelId = parseModelIdentity(recheckProvider.name);
-                const guardedCls =
-                  guarded.outcome === "accepted_faq" || guarded.outcome === "classified_case"
-                    ? guarded.classification
-                    : null;
-                const errCode: ClassifierErrorCode | null =
-                  guarded.outcome === "fallback_intake" ? (providerErr ?? guarded.reason) : null;
-                const rawLabel =
-                  guarded.outcome === "accepted_faq"
-                    ? "accepted_faq"
-                    : guarded.outcome === "classified_case"
-                      ? `classified_case:${guarded.classification.type}`
-                      : guarded.outcome === "fallback_intake"
-                        ? `fallback_intake:${errCode ?? guarded.reason}`
-                        : guarded.outcome;
-                const outLabel = recheckMode === "shadow" ? `shadow:${rawLabel}` : rawLabel;
-
-                const recheckGlobalOn = await isAutomationEnabled(deps.db, event.environment);
-                const recheckConv = await deps.db
-                  .selectFrom("persistence_conversations")
-                  .select(["automation_state"])
-                  .where("conversation_id", "=", event.conversation_id)
-                  .executeTakeFirst();
-                const allowModelFaq =
-                  recheckMode === "on" &&
-                  recheckGlobalOn &&
-                  recheckConv?.automation_state !== "human";
-
-                if (allowModelFaq && guarded.outcome === "accepted_faq") {
-                  const faqRef = { card_id: guarded.card_id, version: guarded.card_version, locale: "en" };
-                  const createdAtIso = currentNow.toISOString();
-                  const faqActionId = nextId();
+                  });
+                } else if (recheckMode === "on" && guarded.outcome === "accepted_faq") {
                   matchedCardId = guarded.card_id;
-                  matchedFaqInput = {
+                  matchedFaqInput = buildModelFaqPersistInput({
                     event: toNormalizedEvent(event),
-                    decision: {
-                      schema_version: "1.0",
-                      action_id: faqActionId,
-                      event_id: event.event_id,
-                      conversation_id: event.conversation_id,
-                      source: "model",
-                      model: modelId,
-                      kind: "answer_faq",
-                      faq_ref: faqRef,
-                      text: guarded.send_text,
-                      validation: { result: "accepted", reasons: [] },
-                      created_at: createdAtIso,
-                    },
-                    effect: {
-                      kind: "reply",
-                      value: {
-                        schema_version: "1.0",
-                        reply_id: nextId(),
-                        conversation_id: event.conversation_id,
-                        source_event_id: event.event_id,
-                        action_id: faqActionId,
-                        idempotency_key: `${event.dedupe_key}:faq`,
-                        kind: "faq",
-                        faq: faqRef,
-                        actor: "system",
-                        state: "pending",
-                        provider_message_id: null,
-                        history: [{ state: "pending", source: "core", at: createdAtIso }],
-                        created_at: createdAtIso,
-                      },
-                    },
-                  };
+                    modelId,
+                    cardId: guarded.card_id,
+                    cardVersion: guarded.card_version,
+                    sendText: guarded.send_text,
+                    createdAtIso,
+                    nextId,
+                  });
                   postIntakeTrace = buildLlmUnderstandingTraceRecord({
                     traceId: nextId(),
                     eventId: event.event_id,
@@ -668,7 +913,98 @@ export function createStage1InboundSink(
                     latencyMs,
                     createdAt: createdAtIso,
                   });
+                } else if (recheckMode === "on" && guarded.outcome === "classified_case") {
+                  // Single central gate: continue clarifying ONLY if still strictly eligible for clarifying intake.
+                  const stillClarifiable = isClassificationEligibleForClarifyingIntake(guarded.classification);
+                  postIntakeTrace = buildLlmUnderstandingTraceRecord({
+                    traceId: nextId(),
+                    eventId: event.event_id,
+                    conversationId: event.conversation_id,
+                    caseId: activeIntake.session.case_id,
+                    environment: event.environment,
+                    mode: "on",
+                    stage: "post_intake_recheck",
+                    provider: modelId.provider,
+                    model: modelId.name,
+                    classification: guardedCls,
+                    applied: true,
+                    finalOutcome: outLabel,
+                    errorCode: null,
+                    latencyMs,
+                    createdAt: createdAtIso,
+                  });
+                  recordClassifierObservability(recheckCls, {
+                    mode: "on",
+                    modelId,
+                    outcome: outLabel,
+                    latencyMs,
+                    errorCode: null,
+                    cardId: null,
+                    applied: true,
+                    appliedFaq: false,
+                    fallback: false,
+                    now: currentNow,
+                  });
+                  if (!stillClarifiable) {
+                    recheckEscalation = {
+                      supId: guarded.sup_id,
+                      queue: guarded.queue,
+                      severity: guarded.severity,
+                      summary: guarded.summary,
+                      decisionKind: "create_case",
+                      source: "model",
+                      model: modelId,
+                      noticeKind: guarded.sup_id === "SUP-12" ? "safety" : "acknowledgment",
+                      noticeText: guarded.send_text,
+                      stopStatus: isHardStopModelClassification(guarded.classification)
+                        ? "preempted_by_policy"
+                        : "completed",
+                    };
+                  }
+                } else if (recheckMode === "on" && guarded.outcome === "fallback_intake") {
+                  // Fail closed on Turn 2 provider error/timeout/invalid JSON: stop intake + send clean hold notice.
+                  postIntakeTrace = buildLlmUnderstandingTraceRecord({
+                    traceId: nextId(),
+                    eventId: event.event_id,
+                    conversationId: event.conversation_id,
+                    caseId: activeIntake.session.case_id,
+                    environment: event.environment,
+                    mode: "on",
+                    stage: "post_intake_recheck",
+                    provider: modelId.provider,
+                    model: modelId.name,
+                    classification: null,
+                    applied: false,
+                    finalOutcome: outLabel,
+                    errorCode: errCode,
+                    latencyMs,
+                    createdAt: createdAtIso,
+                  });
+                  recordClassifierObservability(recheckCls, {
+                    mode: "on",
+                    modelId,
+                    outcome: outLabel,
+                    latencyMs,
+                    errorCode: errCode,
+                    cardId: null,
+                    applied: false,
+                    appliedFaq: false,
+                    fallback: true,
+                    now: currentNow,
+                  });
+                  recheckEscalation = {
+                    supId: activeIntake.caseSupId,
+                    queue: activeIntake.caseQueue as CaseQueue,
+                    severity: activeIntake.caseSeverity as CaseSeverity,
+                    summary: `Intake fallback (${activeIntake.session.topic})`,
+                    decisionKind: "create_case",
+                    source: "rules",
+                    noticeKind: "acknowledgment",
+                    noticeText: NEW_CASE_NOTICE_TEXT,
+                    stopStatus: "completed",
+                  };
                 } else {
+                  // Shadow mode: record trace & observability only, zero behavioral change.
                   postIntakeTrace = buildLlmUnderstandingTraceRecord({
                     traceId: nextId(),
                     eventId: event.event_id,
@@ -684,18 +1020,21 @@ export function createStage1InboundSink(
                     finalOutcome: outLabel,
                     errorCode: errCode,
                     latencyMs,
-                    createdAt: currentNow.toISOString(),
+                    createdAt: createdAtIso,
+                  });
+                  recordClassifierObservability(recheckCls, {
+                    mode: recheckMode,
+                    modelId,
+                    outcome: outLabel,
+                    latencyMs,
+                    errorCode: errCode,
+                    cardId: guarded.outcome === "accepted_faq" ? guarded.card_id : null,
+                    applied: false,
+                    appliedFaq: false,
+                    fallback: guarded.outcome === "fallback_intake",
+                    now: currentNow,
                   });
                 }
-                recheckCls.telemetry?.record({
-                  mode: recheckMode,
-                  outcome: outLabel,
-                  latencyMs,
-                  errorCode: errCode,
-                  at: currentNow,
-                  appliedFaq: Boolean(matchedFaqInput),
-                  fallback: guarded.outcome === "fallback_intake",
-                });
               }
 
               if (matchedFaqInput && matchedCardId) {
@@ -717,37 +1056,41 @@ export function createStage1InboundSink(
                         at: currentNow.toISOString(),
                       });
                       if (deps.onBeforeCommit) {
-                        const txReceipt: DurableReceipt = {
-                          status: committed.status,
-                          dedupe_key: event.dedupe_key,
-                          environment: event.environment,
-                          inbox_id: event.inbox_id,
-                          worker_ref: event.worker_ref,
-                          conversation_id: event.conversation_id,
-                          event_id: committed.event_id,
-                          action_id: committed.action_id,
-                          effect: committed.effect,
-                        };
-                        await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+                        await deps.onBeforeCommit(trx, {
+                          event,
+                          receipt: toTxReceipt(event, committed),
+                          input: sinkInput,
+                        });
                       }
                     },
                   });
-                  const faqReceipt: DurableReceipt = {
-                    status: persistedFaq.status,
-                    dedupe_key: event.dedupe_key,
-                    environment: event.environment,
-                    inbox_id: event.inbox_id,
-                    worker_ref: event.worker_ref,
-                    conversation_id: event.conversation_id,
-                    event_id: persistedFaq.event_id,
-                    action_id: persistedFaq.action_id,
-                    effect: persistedFaq.effect,
-                  };
+                  if (recheckClsEval && deps.classifier) {
+                    recordClassifierObservability(deps.classifier, {
+                      mode: "on",
+                      modelId: recheckClsEval.modelId,
+                      outcome: recheckClsEval.outcomeLabel,
+                      latencyMs: recheckClsEval.latencyMs,
+                      errorCode: null,
+                      cardId: matchedCardId,
+                      applied: true,
+                      appliedFaq: true,
+                      fallback: false,
+                      now: currentNow,
+                    });
+                  }
+                  const faqReceipt = toTxReceipt(event, persistedFaq);
                   deps.onReceipt?.(faqReceipt);
                   return faqReceipt;
                 } catch (err) {
-                  // Concurrent takeover (I4) or kill-switch-off under FOR UPDATE -> fall back to case continuation.
+                  // Concurrent takeover (I4) or kill-switch-off under FOR UPDATE -> stop intake without sending Q2.
                   if (!(err instanceof PersistenceRejected)) throw err;
+                  const raceConv = await deps.db
+                    .selectFrom("persistence_conversations")
+                    .select(["automation_state"])
+                    .where("conversation_id", "=", event.conversation_id)
+                    .executeTakeFirst();
+                  forceStopAfterRecheck =
+                    raceConv?.automation_state === "human" ? "stopped_by_takeover" : "preempted_by_policy";
                   if (postIntakeTrace) {
                     postIntakeTrace = {
                       ...postIntakeTrace,
@@ -756,31 +1099,60 @@ export function createStage1InboundSink(
                       final_outcome: `${postIntakeTrace.mode}:takeover_or_killswitch`,
                     };
                   }
+                  if (recheckClsEval && deps.classifier) {
+                    recordClassifierObservability(deps.classifier, {
+                      mode: recheckClsEval.mode,
+                      modelId: recheckClsEval.modelId,
+                      outcome: `${recheckClsEval.mode}:takeover_or_killswitch`,
+                      latencyMs: recheckClsEval.latencyMs,
+                      errorCode: "takeover_or_killswitch",
+                      cardId: matchedCardId,
+                      applied: false,
+                      appliedFaq: false,
+                      fallback: true,
+                      now: currentNow,
+                    });
+                  }
                 }
               }
             }
 
-            // Active intake continuation: converge onto the existing open case atomically.
+            // Active intake continuation OR Turn 2 escalation (fixed-rule complaint / non-clarifiable model case):
+            // persist atomically via one unified case-intake path.
+            const esc = !forceStopAfterRecheck ? recheckEscalation : null;
             const createdAt = currentNow.toISOString();
             const actionId = nextId();
-            const supId = activeIntake.caseSupId;
-            const queue = activeIntake.caseQueue as CaseQueue;
-            const severity = activeIntake.caseSeverity as CaseSeverity;
+            const supId = esc ? esc.supId : activeIntake.caseSupId;
+            const queue = esc ? esc.queue : (activeIntake.caseQueue as CaseQueue);
+            const severity = esc ? esc.severity : (activeIntake.caseSeverity as CaseSeverity);
             const visibility = queue === "payroll" || queue === "restricted_welfare" ? "restricted" : "queue";
-            const canQueueFollowUp =
+            const sameSup = !esc || esc.supId === activeIntake.caseSupId;
+            const replyKind: AcknowledgmentReplyRecord["kind"] = esc
+              ? esc.noticeKind === "safety"
+                ? "safety"
+                : sameSup
+                  ? "follow_up"
+                  : "acknowledgment"
+              : "follow_up";
+            const canQueueReply =
               globalAutomationEnabled &&
-              turnDecision.action !== "merge_double_text";
-            const replyText = turnDecision.action === "merge_double_text" ? undefined : turnDecision.replyText;
+              !forceStopAfterRecheck &&
+              (Boolean(esc) || turnDecision.action !== "merge_double_text");
+            const replyText = esc
+              ? esc.noticeText
+              : !forceStopAfterRecheck && turnDecision.action !== "merge_double_text"
+                ? turnDecision.replyText
+                : undefined;
 
-            const followUpReply: AcknowledgmentReplyRecord | undefined =
-              canQueueFollowUp && replyText
+            const outboundReply: AcknowledgmentReplyRecord | undefined =
+              canQueueReply && replyText
                 ? {
                     reply_id: nextId(),
                     conversation_id: event.conversation_id,
                     source_event_id: event.event_id,
                     action_id: actionId,
-                    idempotency_key: `${event.dedupe_key}:follow_up`,
-                    kind: "follow_up",
+                    idempotency_key: `${event.dedupe_key}:${replyKind}`,
+                    kind: replyKind,
                     faq: null,
                     actor: "system",
                     state: "pending",
@@ -797,14 +1169,15 @@ export function createStage1InboundSink(
                 action_id: actionId,
                 event_id: event.event_id,
                 conversation_id: event.conversation_id,
-                source: "rules",
-                kind: "create_case",
+                source: esc ? esc.source : "rules",
+                ...(esc?.model ? { model: esc.model } : {}),
+                kind: esc ? esc.decisionKind : "create_case",
                 ...(replyText ? { text: replyText } : {}),
                 case: {
                   sup_id: supId,
                   queue,
                   severity,
-                  summary: `Intake continuation (${activeIntake.session.topic})`,
+                  summary: esc ? esc.summary : `Intake continuation (${activeIntake.session.topic})`,
                 },
                 validation: { result: "accepted", reasons: [] },
                 created_at: createdAt,
@@ -827,8 +1200,8 @@ export function createStage1InboundSink(
                 history: [{ from: "none", to: "open", actor: "system", at: createdAt }],
                 created_at: createdAt,
               },
-              acknowledgment: followUpReply,
-              convergeCaseId: activeIntake.session.case_id,
+              acknowledgment: outboundReply,
+              ...(sameSup ? { convergeCaseId: activeIntake.session.case_id } : {}),
             };
 
             const multi = await persistStage1CaseIntake(
@@ -853,6 +1226,31 @@ export function createStage1InboundSink(
                     status: "stopped_by_takeover",
                     at: createdAt,
                   });
+                } else if (forceStopAfterRecheck) {
+                  await stopIntakeSessionByIdInTx(trx, {
+                    sessionId: activeIntake.session.session_id,
+                    status: forceStopAfterRecheck,
+                    at: createdAt,
+                  });
+                } else if (esc) {
+                  if (esc.stopStatus === "preempted_by_policy") {
+                    await stopIntakeSessionByIdInTx(trx, {
+                      sessionId: activeIntake.session.session_id,
+                      status: "preempted_by_policy",
+                      at: createdAt,
+                    });
+                  } else if (turnDecision.action === "ask_next" || turnDecision.action === "complete") {
+                    await recordIntakeAnswerAndAdvanceInTx(trx, {
+                      sessionId: activeIntake.session.session_id,
+                      answeredStep: turnDecision.answeredStep,
+                      questionKey: turnDecision.questionKey,
+                      rawAnswerText: transcript?.body ?? "",
+                      sourceEventId: event.event_id,
+                      nextStatus: "completed",
+                      lastPromptEventId: event.event_id,
+                      at: createdAt,
+                    });
+                  }
                 } else if (turnDecision.action === "stop_by_worker") {
                   await stopIntakeSessionByIdInTx(trx, {
                     sessionId: activeIntake.session.session_id,
@@ -895,34 +1293,17 @@ export function createStage1InboundSink(
                 }
 
                 if (deps.onBeforeCommit) {
-                  const txReceipt: DurableReceipt = {
-                    status: committed.status,
-                    dedupe_key: event.dedupe_key,
-                    environment: event.environment,
-                    inbox_id: event.inbox_id,
-                    worker_ref: event.worker_ref,
-                    conversation_id: event.conversation_id,
-                    event_id: committed.event_id,
-                    action_id: committed.action_id,
-                    effect: committed.effect,
-                  };
-                  await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+                  await deps.onBeforeCommit(trx, {
+                    event,
+                    receipt: toTxReceipt(event, committed),
+                    input: sinkInput,
+                  });
                 }
               },
               { firstContactDisclosureText: deps.firstContactDisclosureText },
             );
 
-            const receipt: DurableReceipt = {
-              status: multi.status,
-              dedupe_key: event.dedupe_key,
-              environment: event.environment,
-              inbox_id: event.inbox_id,
-              worker_ref: event.worker_ref,
-              conversation_id: event.conversation_id,
-              event_id: multi.event_id,
-              action_id: multi.action_id,
-              effect: multi.effect,
-            };
+            const receipt = toTxReceipt(event, multi);
             deps.onReceipt?.(receipt, multi);
             return receipt;
           }
@@ -953,7 +1334,8 @@ export function createStage1InboundSink(
     let freshGlobalAutomationEnabled = globalAutomationEnabled;
     let freshConversationAutomationState = existingConv?.automation_state ?? null;
     let pendingUnderstandingTrace: LlmUnderstandingTraceRecord | null = null;
-    let modelRequestedClarifyCardId: string | null = null;
+    let modelClassificationForTurn1: ModelClassification | null = null;
+    let modelClassifiedCaseNotice: { kind: "acknowledgment" | "safety"; text: string } | null = null;
 
     const cls = deps.classifier;
     if (
@@ -964,56 +1346,24 @@ export function createStage1InboundSink(
       cls.mode !== "off" &&
       cls.provider
     ) {
-      const startedAtMs = Date.now();
-      const guarded = await evaluateWithModelGuardrails(
-        {
-          raw_worker_text: transcript?.body ?? "",
-          automation: "auto",
-          kill_switch_enabled: true,
-          environment: event.environment,
-          attachment_present: event.attachment_present === true,
-          message_type: event.message_type,
-          locale_hint: typeof event.locale_hint === "string" ? event.locale_hint : null,
-          approved_english_cards: activeCards,
-          now: currentNow,
-        },
-        cls.provider,
-      );
-      const latencyMs = Math.max(0, Date.now() - startedAtMs);
-      const providerErr = cls.telemetry?.consumeLastProviderError() ?? null;
-      const modelId = parseModelIdentity(cls.provider.name);
-      const guardedClassification =
-        guarded.outcome === "accepted_faq" || guarded.outcome === "classified_case"
-          ? guarded.classification
-          : null;
-
-      let errorCode: ClassifierErrorCode | null = null;
-      if (guarded.outcome === "fallback_intake") {
-        errorCode = providerErr ?? guarded.reason;
-      }
-
-      const rawOutcomeLabel =
-        guarded.outcome === "accepted_faq"
-          ? "accepted_faq"
-          : guarded.outcome === "classified_case"
-            ? `classified_case:${guarded.classification.type}`
-            : guarded.outcome === "fallback_intake"
-              ? `fallback_intake:${errorCode ?? guarded.reason}`
-              : guarded.outcome;
-      const outcomeLabel = cls.mode === "shadow" ? `shadow:${rawOutcomeLabel}` : rawOutcomeLabel;
-
-      if (cls.afterClassify) {
-        await cls.afterClassify();
-      }
-
-      // Re-check durable kill switch & conversation takeover right after the async model call (I4 + kill-switch race).
-      freshGlobalAutomationEnabled = await isAutomationEnabled(deps.db, event.environment);
-      const latestConv = await deps.db
-        .selectFrom("persistence_conversations")
-        .select(["automation_state"])
-        .where("conversation_id", "=", event.conversation_id)
-        .executeTakeFirst();
-      freshConversationAutomationState = latestConv?.automation_state ?? null;
+      const clsEval = await evaluateClassifierStage({
+        db: deps.db,
+        cls,
+        event,
+        rawWorkerText: transcript?.body ?? "",
+        activeCards,
+        now: currentNow,
+      });
+      const {
+        modelId,
+        guarded,
+        classification: guardedClassification,
+        outcomeLabel,
+        latencyMs,
+      } = clsEval;
+      let errorCode = clsEval.errorCode;
+      freshGlobalAutomationEnabled = clsEval.freshGlobalAutomationEnabled;
+      freshConversationAutomationState = clsEval.freshConversationAutomationState;
 
       let appliedFaq = false;
       let applied = false;
@@ -1022,9 +1372,7 @@ export function createStage1InboundSink(
         const allowModelAction = freshGlobalAutomationEnabled && freshConversationAutomationState !== "human";
         if (guarded.outcome === "accepted_faq") {
           if (allowModelAction) {
-            const faqRef = { card_id: guarded.card_id, version: guarded.card_version, locale: "en" };
             const createdAt = currentNow.toISOString();
-            const actionId = nextId();
             const faqUnderstandingTrace = buildLlmUnderstandingTraceRecord({
               traceId: nextId(),
               eventId: event.event_id,
@@ -1042,40 +1390,15 @@ export function createStage1InboundSink(
               latencyMs,
               createdAt,
             });
-            const modelFaqInput: PersistInput = {
+            const modelFaqInput = buildModelFaqPersistInput({
               event: routed.input.event,
-              decision: {
-                schema_version: "1.0",
-                action_id: actionId,
-                event_id: event.event_id,
-                conversation_id: event.conversation_id,
-                source: "model",
-                model: modelId,
-                kind: "answer_faq",
-                faq_ref: faqRef,
-                text: guarded.send_text,
-                validation: { result: "accepted", reasons: [] },
-                created_at: createdAt,
-              },
-              effect: {
-                kind: "reply",
-                value: {
-                  schema_version: "1.0",
-                  reply_id: nextId(),
-                  conversation_id: event.conversation_id,
-                  source_event_id: event.event_id,
-                  action_id: actionId,
-                  idempotency_key: `${event.dedupe_key}:faq`,
-                  kind: "faq",
-                  faq: faqRef,
-                  actor: "system",
-                  state: "pending",
-                  provider_message_id: null,
-                  history: [{ state: "pending", source: "core", at: createdAt }],
-                  created_at: createdAt,
-                },
-              },
-            };
+              modelId,
+              cardId: guarded.card_id,
+              cardVersion: guarded.card_version,
+              sendText: guarded.send_text,
+              createdAtIso: createdAt,
+              nextId,
+            });
             try {
               const persisted = await persistStage1FaqAtomic(deps.db, modelFaqInput, {
                 checkpoint: deps.faqCheckpoint,
@@ -1083,54 +1406,29 @@ export function createStage1InboundSink(
                 onBeforeCommit: async (trx, committed) => {
                   await insertLlmUnderstandingTraceInTx(trx, faqUnderstandingTrace);
                   if (deps.onBeforeCommit) {
-                    const txReceipt: DurableReceipt = {
-                      status: committed.status,
-                      dedupe_key: event.dedupe_key,
-                      environment: event.environment,
-                      inbox_id: event.inbox_id,
-                      worker_ref: event.worker_ref,
-                      conversation_id: event.conversation_id,
-                      event_id: committed.event_id,
-                      action_id: committed.action_id,
-                      effect: committed.effect,
-                    };
-                    await deps.onBeforeCommit(trx, { event, receipt: txReceipt, input: sinkInput });
+                    await deps.onBeforeCommit(trx, {
+                      event,
+                      receipt: toTxReceipt(event, committed),
+                      input: sinkInput,
+                    });
                   }
                 },
               });
               appliedFaq = true;
               applied = true;
-              cls.telemetry?.record({
+              recordClassifierObservability(cls, {
                 mode: "on",
+                modelId,
                 outcome: outcomeLabel,
                 latencyMs,
                 errorCode: null,
-                at: currentNow,
+                cardId: guarded.card_id,
+                applied: true,
                 appliedFaq: true,
                 fallback: false,
+                now: currentNow,
               });
-              cls.onClassifierEvent?.({
-                mode: "on",
-                provider: modelId.provider,
-                model: modelId.name,
-                outcome: outcomeLabel,
-                latency_ms: latencyMs,
-                error_code: null,
-                card_id: guarded.card_id,
-                applied: true,
-                at: currentNow.toISOString(),
-              });
-              const receipt: DurableReceipt = {
-                status: persisted.status,
-                dedupe_key: event.dedupe_key,
-                environment: event.environment,
-                inbox_id: event.inbox_id,
-                worker_ref: event.worker_ref,
-                conversation_id: event.conversation_id,
-                event_id: persisted.event_id,
-                action_id: persisted.action_id,
-                effect: persisted.effect,
-              };
+              const receipt = toTxReceipt(event, persisted);
               deps.onReceipt?.(receipt);
               return receipt;
             } catch (err) {
@@ -1155,7 +1453,10 @@ export function createStage1InboundSink(
             sup_id: guarded.sup_id,
             queue: guarded.queue,
             severity: guarded.severity,
-            visibility: guarded.queue === "restricted_welfare" ? "restricted" : "queue",
+            visibility:
+              guarded.queue === "payroll" || guarded.queue === "restricted_welfare"
+                ? "restricted"
+                : "queue",
           };
           activeRoutedInput = {
             event: routed.input.event,
@@ -1177,12 +1478,11 @@ export function createStage1InboundSink(
             },
           };
           applied = true;
-          if (
-            guarded.classification.needs_intake === true &&
-            guarded.classification.intake_question_id
-          ) {
-            modelRequestedClarifyCardId = guarded.classification.intake_question_id;
-          }
+          modelClassificationForTurn1 = guarded.classification;
+          modelClassifiedCaseNotice = {
+            kind: guarded.sup_id === "SUP-12" ? "safety" : "acknowledgment",
+            text: guarded.send_text,
+          };
         }
       }
 
@@ -1206,25 +1506,17 @@ export function createStage1InboundSink(
         createdAt: currentNow.toISOString(),
       });
 
-      cls.telemetry?.record({
+      recordClassifierObservability(cls, {
         mode: cls.mode,
+        modelId,
         outcome: finalTraceOutcome,
         latencyMs,
         errorCode,
-        at: currentNow,
+        cardId: guarded.outcome === "accepted_faq" ? guarded.card_id : null,
+        applied,
         appliedFaq,
         fallback: guarded.outcome === "fallback_intake" || errorCode === "takeover_or_killswitch",
-      });
-      cls.onClassifierEvent?.({
-        mode: cls.mode,
-        provider: modelId.provider,
-        model: modelId.name,
-        outcome: finalTraceOutcome,
-        latency_ms: latencyMs,
-        error_code: errorCode,
-        card_id: guarded.outcome === "accepted_faq" ? guarded.card_id : null,
-        applied,
-        at: currentNow.toISOString(),
+        now: currentNow,
       });
     }
 
@@ -1248,46 +1540,48 @@ export function createStage1InboundSink(
         (freshConversationAutomationState !== "human" || caseEnv.sup_id === "SUP-12");
 
       // Spec Kit 001 + Spec 003 Slice 3C (default OFF per ID-8):
-      //   - If classifier (mode=on) requested an approved clarifying card (INTAKE-CLARIFY-*-V1),
-      //     start a max-2-turn clarify_for_faq session; otherwise use Spec 001 post-case intake.
+      //   - When classifier (mode=on) produced a classified_case, enforce the ONE central
+      //     clarifying-intake eligibility gate (never fall back to post-case intake on hard stops/complaints).
+      //   - Otherwise (classifier off/shadow), use Spec 001 post-case intake unchanged.
       const turn1IntakePlan =
         intakeEnabled && priorSessionClose?.status !== "preempted_by_policy"
-          ? (modelRequestedClarifyCardId
-              ? evaluateTurn1ClarifyingIntake({
-                  intakeEnabled: true,
-                  globalAutomationEnabled: freshGlobalAutomationEnabled,
-                  conversationAutomationState: freshConversationAutomationState === "human" ? "human" : "auto",
-                  intakeQuestionId: modelRequestedClarifyCardId,
-                  attachmentPresent: event.attachment_present === true,
-                  localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
-                  contextLocale: externalContext?.locale ?? null,
-                  rawText: transcript?.body ?? "",
-                  now: currentNow,
-                })
-              : null) ??
-            evaluateTurn1Intake({
-              intakeEnabled: true,
-              globalAutomationEnabled: freshGlobalAutomationEnabled,
-              conversationAutomationState: freshConversationAutomationState === "human" ? "human" : "auto",
-              supId: caseEnv.sup_id,
-              attachmentPresent: event.attachment_present === true,
-              localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
-              contextLocale: externalContext?.locale ?? null,
-              rawText: transcript?.body ?? "",
-              now: currentNow,
-            })
+          ? modelClassificationForTurn1
+            ? evaluateTurn1ClarifyingIntake({
+                intakeEnabled: true,
+                globalAutomationEnabled: freshGlobalAutomationEnabled,
+                conversationAutomationState: freshConversationAutomationState === "human" ? "human" : "auto",
+                supId: caseEnv.sup_id,
+                classification: modelClassificationForTurn1,
+                attachmentPresent: event.attachment_present === true,
+                localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+                contextLocale: externalContext?.locale ?? null,
+                rawText: transcript?.body ?? "",
+                now: currentNow,
+              })
+            : evaluateTurn1Intake({
+                intakeEnabled: true,
+                globalAutomationEnabled: freshGlobalAutomationEnabled,
+                conversationAutomationState: freshConversationAutomationState === "human" ? "human" : "auto",
+                supId: caseEnv.sup_id,
+                attachmentPresent: event.attachment_present === true,
+                localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
+                contextLocale: externalContext?.locale ?? null,
+                rawText: transcript?.body ?? "",
+                now: currentNow,
+              })
           : null;
 
       const baseSelectedNotice = shouldQueueNotice
         ? turn1IntakePlan
           ? { kind: "acknowledgment" as const, text: turn1IntakePlan.replyText }
-          : selectCaseWorkerNotice({
+          : (modelClassifiedCaseNotice ??
+            selectCaseWorkerNotice({
               supId: caseEnv.sup_id,
               attachmentPresent: event.attachment_present === true,
               localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
               contextLocale: externalContext?.locale ?? null,
               rawText: transcript?.body ?? "",
-            })
+            }))
         : undefined;
 
       // If a mid-intake preemption (e.g., attachment or non-English) converges onto the same SUP-11 open case,

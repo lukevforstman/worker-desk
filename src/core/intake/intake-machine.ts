@@ -1,6 +1,7 @@
 // Spec Kit 001-worker-intake-conversation — Pure Deterministic Intake State Machine (T-1).
 // Zero DB or network calls; reuses src/core/policy/policy-engine.ts for every safety,
 // sick, handoff, attachment, PII, non-English, and GDPR transcript redaction check.
+import type { ModelClassification } from "../ai/model-provider.ts";
 import {
   evaluatePreRoutingPolicy,
   isLikelyNonEnglishMessage,
@@ -62,7 +63,8 @@ export interface Turn1ClarifyingIntakeInput {
   intakeEnabled: boolean;
   globalAutomationEnabled: boolean;
   conversationAutomationState: "auto" | "human";
-  intakeQuestionId: string | null | undefined;
+  supId?: string;
+  classification: ModelClassification | null | undefined;
   attachmentPresent?: boolean;
   localeHint?: string | null;
   contextLocale?: string | null;
@@ -163,23 +165,50 @@ export function evaluateTurn1Intake(input: Turn1IntakeInput): Turn1IntakePlan | 
 }
 
 /**
- * Evaluates whether an ambiguous English message (classifier needs_intake=true with an approved
- * INTAKE-CLARIFY-*-V1 card) should start a max-2-turn clarify_for_faq session (Spec 003 Slice 3C).
+ * Single central clarifying-intake eligibility gate (Spec 003 Slice 3C, DEC-02/DEC-03, FR-007).
+ * Allows clarifying intake ONLY when ALL are true:
+ *   - needs_intake === true with an approved intake_question_id
+ *   - card_id === null (no direct FAQ match)
+ *   - language === "en" (D3 / DEC-02)
+ *   - zero risk_flags (no safety_112, sick_medical, pay_dispute, pii_sensitive, prompt_injection, non_english, multi_intent, attachment)
+ *   - type is strictly "faq_question" or "unknown" (NEVER accident, sick, human_request, attachment, greeting, complaint, or personal_case)
+ */
+export function isClassificationEligibleForClarifyingIntake(
+  classification: ModelClassification | null | undefined,
+): boolean {
+  if (!classification) return false;
+  if (classification.needs_intake !== true) return false;
+  if (!classification.intake_question_id) return false;
+  if (classification.card_id !== null) return false;
+  if (classification.language !== "en") return false;
+  if (classification.risk_flags.length > 0) return false;
+  return classification.type === "faq_question" || classification.type === "unknown";
+}
+
+/**
+ * Evaluates whether an ambiguous English message should start a clarify_for_faq session
+ * (max 1 question for generic unknown, max 2 for topic clarification — DEC-03 / FR-007).
+ * Enforces the single central clarifying-intake eligibility gate plus all runtime hard stops.
  */
 export function evaluateTurn1ClarifyingIntake(input: Turn1ClarifyingIntakeInput): Turn1IntakePlan | null {
   if (!input.intakeEnabled) return null;
   if (!input.globalAutomationEnabled) return null;
   if (input.conversationAutomationState === "human") return null;
   if (input.attachmentPresent) return null;
+  if (input.supId !== undefined && input.supId !== "SUP-11") return null;
   if (isNonEnglishInput(input)) return null;
-  if (!input.intakeQuestionId) return null;
+  if (!isClassificationEligibleForClarifyingIntake(input.classification)) return null;
 
-  const card = getClarifyingCardById(input.intakeQuestionId);
+  const intakeQuestionId = input.classification!.intake_question_id;
+  if (!intakeQuestionId) return null;
+
+  const card = getClarifyingCardById(intakeQuestionId);
   if (!card) return null;
   const firstQuestion = card.questions[0];
   if (!firstQuestion) return null;
 
-  const maxSteps = Math.min(card.questions.length, CLARIFY_INTAKE_MAX_QUESTIONS);
+  const topicCap = card.topic === "general" ? 1 : CLARIFY_INTAKE_MAX_QUESTIONS;
+  const maxSteps = Math.min(card.questions.length, topicCap);
   return {
     card,
     mode: "clarify_for_faq",
