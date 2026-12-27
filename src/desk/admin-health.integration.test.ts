@@ -393,7 +393,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     }
     assert.equal(gridEn.includes("89f8fbb"), true, "Expected deployed short SHA on deploy card");
     assert.equal(gridEn.includes("staging.example.invalid/webhooks/telegram"), true);
-    assert.equal(gridEn.includes("6 / 11"), true);
+    assert.equal(gridEn.includes("6 / 12"), true);
     assert.equal(gridEn.includes("local: 4 · staging: 0"), true);
     assert.equal(gridEn.includes(TEST_BOT_TOKEN_SENTINEL), false);
     assert.equal(gridEn.includes(TEST_ADMIN_PASS), false);
