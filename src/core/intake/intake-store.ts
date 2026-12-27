@@ -13,6 +13,7 @@ import {
 import {
   redactIntakeAnswer,
   type ActiveIntakeSessionSnapshot,
+  type IntakeSessionMode,
   type IntakeSessionStatus,
 } from "./intake-machine.ts";
 
@@ -27,6 +28,17 @@ export async function hasCaseIntakeTables(db: DbOrTx): Promise<boolean> {
   return res.rows[0]?.exists === true;
 }
 
+async function hasClarifyIntakeColumns(db: DbOrTx): Promise<boolean> {
+  const res = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'case_intake_sessions'
+      AND column_name IN ('mode', 'resolved_faq_card_id')
+  `.execute(db);
+  return Number(res.rows[0]?.cnt ?? "0") === 2;
+}
+
 export interface ActiveIntakeLookupResult {
   session: ActiveIntakeSessionSnapshot;
   caseSupId: string;
@@ -34,6 +46,7 @@ export interface ActiveIntakeLookupResult {
   caseSeverity: string;
   caseState: string;
   lastPromptStillPending: boolean;
+  priorAnswers: string[];
 }
 
 export async function getActiveIntakeSessionForConversation(
@@ -41,54 +54,114 @@ export async function getActiveIntakeSessionForConversation(
   conversationId: string,
 ): Promise<ActiveIntakeLookupResult | null> {
   if (!(await hasCaseIntakeTables(db))) return null;
+  const hasClarifyCols = await hasClarifyIntakeColumns(db);
 
-  const rowRes = await sql<{
-    session_id: string;
-    case_id: string;
-    conversation_id: string;
-    topic: IntakeTopic;
-    card_id: string;
-    status: IntakeSessionStatus;
-    current_step: number;
-    max_steps: number;
-    last_prompt_event_id: string | null;
-    expires_at: Date | string;
-    updated_at: Date | string;
-    sup_id: string;
-    queue: string;
-    severity: string;
-    case_state: string;
-    prompt_state: string | null;
-  }>`
-    SELECT
-      s.session_id,
-      s.case_id,
-      s.conversation_id,
-      s.topic,
-      s.card_id,
-      s.status,
-      s.current_step,
-      s.max_steps,
-      s.last_prompt_event_id,
-      s.expires_at,
-      s.updated_at,
-      c.sup_id,
-      c.queue,
-      c.severity,
-      c.state AS case_state,
-      (e.envelope->>'state') AS prompt_state
-    FROM case_intake_sessions s
-    JOIN persistence_cases c ON c.case_id = s.case_id
-    LEFT JOIN persistence_effects e
-      ON e.event_id = s.last_prompt_event_id
-     AND e.kind = 'reply'
-    WHERE s.conversation_id = ${conversationId}
-      AND s.status = 'active'
-    LIMIT 1
-  `.execute(db);
+  const rowRes = hasClarifyCols
+    ? await sql<{
+        session_id: string;
+        case_id: string;
+        conversation_id: string;
+        topic: IntakeTopic;
+        card_id: string;
+        mode: IntakeSessionMode;
+        resolved_faq_card_id: string | null;
+        status: IntakeSessionStatus;
+        current_step: number;
+        max_steps: number;
+        last_prompt_event_id: string | null;
+        expires_at: Date | string;
+        updated_at: Date | string;
+        sup_id: string;
+        queue: string;
+        severity: string;
+        case_state: string;
+        prompt_state: string | null;
+      }>`
+        SELECT
+          s.session_id,
+          s.case_id,
+          s.conversation_id,
+          s.topic,
+          s.card_id,
+          s.mode,
+          s.resolved_faq_card_id,
+          s.status,
+          s.current_step,
+          s.max_steps,
+          s.last_prompt_event_id,
+          s.expires_at,
+          s.updated_at,
+          c.sup_id,
+          c.queue,
+          c.severity,
+          c.state AS case_state,
+          (e.envelope->>'state') AS prompt_state
+        FROM case_intake_sessions s
+        JOIN persistence_cases c ON c.case_id = s.case_id
+        LEFT JOIN persistence_effects e
+          ON e.event_id = s.last_prompt_event_id
+         AND e.kind = 'reply'
+        WHERE s.conversation_id = ${conversationId}
+          AND s.status = 'active'
+        LIMIT 1
+      `.execute(db)
+    : await sql<{
+        session_id: string;
+        case_id: string;
+        conversation_id: string;
+        topic: IntakeTopic;
+        card_id: string;
+        mode?: IntakeSessionMode;
+        resolved_faq_card_id?: string | null;
+        status: IntakeSessionStatus;
+        current_step: number;
+        max_steps: number;
+        last_prompt_event_id: string | null;
+        expires_at: Date | string;
+        updated_at: Date | string;
+        sup_id: string;
+        queue: string;
+        severity: string;
+        case_state: string;
+        prompt_state: string | null;
+      }>`
+        SELECT
+          s.session_id,
+          s.case_id,
+          s.conversation_id,
+          s.topic,
+          s.card_id,
+          s.status,
+          s.current_step,
+          s.max_steps,
+          s.last_prompt_event_id,
+          s.expires_at,
+          s.updated_at,
+          c.sup_id,
+          c.queue,
+          c.severity,
+          c.state AS case_state,
+          (e.envelope->>'state') AS prompt_state
+        FROM case_intake_sessions s
+        JOIN persistence_cases c ON c.case_id = s.case_id
+        LEFT JOIN persistence_effects e
+          ON e.event_id = s.last_prompt_event_id
+         AND e.kind = 'reply'
+        WHERE s.conversation_id = ${conversationId}
+          AND s.status = 'active'
+        LIMIT 1
+      `.execute(db);
 
   const row = rowRes.rows[0];
   if (!row) return null;
+
+  const priorRows = await db
+    .selectFrom("case_intake_answers")
+    .select(["answer_redacted"])
+    .where("session_id", "=", row.session_id)
+    .orderBy("step", "asc")
+    .orderBy("created_at", "asc")
+    .execute();
 
   return {
     session: {
@@ -97,6 +170,8 @@ export async function getActiveIntakeSessionForConversation(
       conversation_id: row.conversation_id,
       topic: row.topic,
       card_id: row.card_id,
+      mode: row.mode === "clarify_for_faq" ? "clarify_for_faq" : "post_case_triage",
+      resolved_faq_card_id: row.resolved_faq_card_id ?? null,
       status: row.status,
       current_step: Number(row.current_step),
       max_steps: Number(row.max_steps),
@@ -110,6 +185,7 @@ export async function getActiveIntakeSessionForConversation(
     caseSeverity: row.severity,
     caseState: row.case_state,
     lastPromptStillPending: row.prompt_state === "pending" || row.prompt_state === "sending",
+    priorAnswers: priorRows.map((r) => r.answer_redacted),
   };
 }
 
@@ -121,6 +197,7 @@ export async function startIntakeSessionInTx(
     environment: Environment;
     topic: IntakeTopic;
     cardId: string;
+    mode?: IntakeSessionMode;
     maxSteps: number;
     lastPromptEventId: string;
     expiresAt: string;
@@ -128,43 +205,137 @@ export async function startIntakeSessionInTx(
   },
 ): Promise<string | null> {
   if (!(await hasCaseIntakeTables(trx))) return null;
-
+  const hasClarifyCols = await hasClarifyIntakeColumns(trx);
+  const mode: IntakeSessionMode = input.mode === "clarify_for_faq" ? "clarify_for_faq" : "post_case_triage";
   const sessionId = randomUUID();
-  const inserted = await sql<{ session_id: string }>`
-    INSERT INTO case_intake_sessions (
-      session_id,
-      case_id,
-      conversation_id,
-      environment,
-      topic,
-      card_id,
-      status,
-      current_step,
-      max_steps,
-      last_prompt_event_id,
-      expires_at,
-      created_at,
-      updated_at
-    ) VALUES (
-      ${sessionId}::uuid,
-      ${input.caseId},
-      ${input.conversationId},
-      ${input.environment},
-      ${input.topic},
-      ${input.cardId},
-      'active',
-      1,
-      ${input.maxSteps},
-      ${input.lastPromptEventId}::uuid,
-      ${input.expiresAt}::timestamptz,
-      ${input.at}::timestamptz,
-      ${input.at}::timestamptz
-    )
-    ON CONFLICT DO NOTHING
-    RETURNING session_id
-  `.execute(trx);
+  const inserted = hasClarifyCols
+    ? await sql<{ session_id: string }>`
+        INSERT INTO case_intake_sessions (
+          session_id,
+          case_id,
+          conversation_id,
+          environment,
+          topic,
+          card_id,
+          mode,
+          resolved_faq_card_id,
+          status,
+          current_step,
+          max_steps,
+          last_prompt_event_id,
+          expires_at,
+          created_at,
+          updated_at
+        ) VALUES (
+          ${sessionId}::uuid,
+          ${input.caseId},
+          ${input.conversationId},
+          ${input.environment},
+          ${input.topic},
+          ${input.cardId},
+          ${mode},
+          NULL,
+          'active',
+          1,
+          ${input.maxSteps},
+          ${input.lastPromptEventId}::uuid,
+          ${input.expiresAt}::timestamptz,
+          ${input.at}::timestamptz,
+          ${input.at}::timestamptz
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING session_id
+      `.execute(trx)
+    : await sql<{ session_id: string }>`
+        INSERT INTO case_intake_sessions (
+          session_id,
+          case_id,
+          conversation_id,
+          environment,
+          topic,
+          card_id,
+          status,
+          current_step,
+          max_steps,
+          last_prompt_event_id,
+          expires_at,
+          created_at,
+          updated_at
+        ) VALUES (
+          ${sessionId}::uuid,
+          ${input.caseId},
+          ${input.conversationId},
+          ${input.environment},
+          ${input.topic},
+          ${input.cardId},
+          'active',
+          1,
+          ${input.maxSteps},
+          ${input.lastPromptEventId}::uuid,
+          ${input.expiresAt}::timestamptz,
+          ${input.at}::timestamptz,
+          ${input.at}::timestamptz
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING session_id
+      `.execute(trx);
 
   return inserted.rows[0]?.session_id ?? null;
+}
+
+export async function completeIntakeWithResolvedFaqInTx(
+  trx: Transaction<PersistenceDatabase>,
+  input: {
+    sessionId: string;
+    answeredStep: number;
+    questionKey: string;
+    rawAnswerText: string;
+    sourceEventId: string;
+    resolvedFaqCardId: string;
+    at: string;
+  },
+): Promise<boolean> {
+  if (!(await hasCaseIntakeTables(trx))) return false;
+  const { answerRedacted, redacted } = redactIntakeAnswer(input.rawAnswerText);
+  await trx
+    .insertInto("case_intake_answers")
+    .values({
+      answer_id: randomUUID(),
+      session_id: input.sessionId,
+      step: input.answeredStep,
+      question_key: input.questionKey,
+      answer_redacted: answerRedacted,
+      redacted,
+      source_event_id: input.sourceEventId,
+      created_at: input.at,
+    })
+    .onConflict((oc) => oc.column("source_event_id").doNothing())
+    .execute();
+
+  const hasClarifyCols = await hasClarifyIntakeColumns(trx);
+  if (hasClarifyCols) {
+    const upd = await sql`
+      UPDATE case_intake_sessions
+      SET status = 'completed',
+          resolved_faq_card_id = ${input.resolvedFaqCardId},
+          last_prompt_event_id = ${input.sourceEventId}::uuid,
+          updated_at = ${input.at}::timestamptz
+      WHERE session_id = ${input.sessionId}::uuid
+        AND status = 'active'
+    `.execute(trx);
+    return Number(upd.numAffectedRows ?? 0n) === 1;
+  }
+  const upd = await trx
+    .updateTable("case_intake_sessions")
+    .set({
+      status: "completed",
+      last_prompt_event_id: input.sourceEventId,
+      updated_at: input.at,
+    })
+    .where("session_id", "=", input.sessionId)
+    .where("status", "=", "active")
+    .executeTakeFirst();
+  return Number(upd?.numUpdatedRows ?? 0n) === 1;
 }
 
 export async function recordIntakeAnswerAndAdvanceInTx(

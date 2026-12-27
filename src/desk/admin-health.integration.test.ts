@@ -22,6 +22,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { sql } from "kysely";
 import {
   migrateCaseIntakeSessions,
+  migrateClarifyingIntakeAndCleanCards,
   migrateFaqCards,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
@@ -298,7 +299,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(health.telegram_webhook_info.pending_update_count, 0);
     assert.equal(health.telegram_webhook_info.has_last_error, false);
     assert.equal(health.migrations.applied_count, 6);
-    assert.equal(health.migrations.pending_count, 5);
+    assert.equal(health.migrations.pending_count, 6);
     assert.equal(health.bot.status, "paused");
     assert.equal(health.faq_sync.table_present, true);
     assert.equal(health.faq_sync.by_environment.local, 4);
@@ -392,7 +393,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     }
     assert.equal(gridEn.includes("89f8fbb"), true, "Expected deployed short SHA on deploy card");
     assert.equal(gridEn.includes("staging.example.invalid/webhooks/telegram"), true);
-    assert.equal(gridEn.includes("6 / 11"), true);
+    assert.equal(gridEn.includes("6 / 12"), true);
     assert.equal(gridEn.includes("local: 4 · staging: 0"), true);
     assert.equal(gridEn.includes(TEST_BOT_TOKEN_SENTINEL), false);
     assert.equal(gridEn.includes(TEST_ADMIN_PASS), false);
@@ -727,12 +728,13 @@ test("Codex Blocker 3 probe: seeded 1 failed + 1 unknown reply read as 1/1 from 
 test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegram vs WhatsApp/WAHA), and Staff Desk runtime_status on GET /api/cases", async () => {
   assert.ok(db);
 
-  // 1. Apply migrations 0007-0011 so all 11 migrations are present in PostgreSQL
+  // 1. Apply migrations 0007-0012 so all 12 migrations are present in PostgreSQL
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
   await migrateFaqCardsV2(db, "up");
   await migrateCaseIntakeSessions(db, "up");
   await migrateLlmUnderstandingTraces(db, "up");
+  await migrateClarifyingIntakeAndCleanCards(db, "up");
 
   // 2. Seed 1 failed Telegram reply (conv_tg_*) and 1 failed WhatsApp/WAHA reply (conv_waha_*)
   const inboxId = "inbox-b3-probe";
@@ -825,14 +827,15 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
       last_error_message: null,
     }),
   });
-  assert.equal(snap.migrations.total, 11);
-  assert.equal(snap.migrations.applied_count, 11);
+  assert.equal(snap.migrations.total, 12);
+  assert.equal(snap.migrations.applied_count, 12);
   assert.equal(snap.migrations.pending_count, 0);
   assert.equal(snap.migrations.applied.includes("0007_faq_cards_staging_seed"), true);
   assert.equal(snap.migrations.applied.includes("0008_faq_cards_staging_approved_seed"), true);
   assert.equal(snap.migrations.applied.includes("0009_faq_cards_v2"), true);
   assert.equal(snap.migrations.applied.includes("0010_case_intake_sessions"), true);
   assert.equal(snap.migrations.applied.includes("0011_llm_understanding_traces"), true);
+  assert.equal(snap.migrations.applied.includes("0012_clarifying_intake_and_clean_synthetic_prefix"), true);
   assert.deepEqual(snap.dispatch.dead_letter_by_channel, { telegram: 1, whatsapp: 2 });
   assert.deepEqual(snap.recent_errors.failed_by_channel, { telegram: 1, whatsapp: 2 });
   assert.equal(snap.recent_errors.failed_outbox_count, 3);

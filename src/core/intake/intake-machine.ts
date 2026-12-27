@@ -9,15 +9,19 @@ import {
   sanitizeTranscriptForStorage,
 } from "../policy/policy-engine.ts";
 import {
+  CLARIFY_INTAKE_MAX_QUESTIONS,
   INTAKE_DOUBLE_TEXT_WINDOW_MS,
   INTAKE_HARD_MAX_QUESTIONS,
   INTAKE_SKIP_HANDOFF_TEXT,
   INTAKE_TIMEOUT_MS,
+  getClarifyingCardById,
   getIntakeCardById,
   getIntakeCardForSupId,
   type IntakeCardDef,
   type IntakeTopic,
 } from "./intake-cards.ts";
+
+export type IntakeSessionMode = "post_case_triage" | "clarify_for_faq";
 
 export type IntakeSessionStatus =
   | "active"
@@ -33,6 +37,8 @@ export interface ActiveIntakeSessionSnapshot {
   conversation_id: string;
   topic: IntakeTopic;
   card_id: string;
+  mode?: IntakeSessionMode;
+  resolved_faq_card_id?: string | null;
   status: IntakeSessionStatus;
   current_step: number;
   max_steps: number;
@@ -52,8 +58,21 @@ export interface Turn1IntakeInput {
   now: Date;
 }
 
+export interface Turn1ClarifyingIntakeInput {
+  intakeEnabled: boolean;
+  globalAutomationEnabled: boolean;
+  conversationAutomationState: "auto" | "human";
+  intakeQuestionId: string | null | undefined;
+  attachmentPresent?: boolean;
+  localeHint?: string | null;
+  contextLocale?: string | null;
+  rawText: string;
+  now: Date;
+}
+
 export interface Turn1IntakePlan {
   card: IntakeCardDef;
+  mode: IntakeSessionMode;
   step: 1;
   maxSteps: number;
   replyKind: "acknowledgment";
@@ -134,6 +153,36 @@ export function evaluateTurn1Intake(input: Turn1IntakeInput): Turn1IntakePlan | 
   const maxSteps = Math.min(card.questions.length, INTAKE_HARD_MAX_QUESTIONS);
   return {
     card,
+    mode: "post_case_triage",
+    step: 1,
+    maxSteps,
+    replyKind: "acknowledgment",
+    replyText: firstQuestion.prompt,
+    expiresAt: new Date(input.now.getTime() + INTAKE_TIMEOUT_MS),
+  };
+}
+
+/**
+ * Evaluates whether an ambiguous English message (classifier needs_intake=true with an approved
+ * INTAKE-CLARIFY-*-V1 card) should start a max-2-turn clarify_for_faq session (Spec 003 Slice 3C).
+ */
+export function evaluateTurn1ClarifyingIntake(input: Turn1ClarifyingIntakeInput): Turn1IntakePlan | null {
+  if (!input.intakeEnabled) return null;
+  if (!input.globalAutomationEnabled) return null;
+  if (input.conversationAutomationState === "human") return null;
+  if (input.attachmentPresent) return null;
+  if (isNonEnglishInput(input)) return null;
+  if (!input.intakeQuestionId) return null;
+
+  const card = getClarifyingCardById(input.intakeQuestionId);
+  if (!card) return null;
+  const firstQuestion = card.questions[0];
+  if (!firstQuestion) return null;
+
+  const maxSteps = Math.min(card.questions.length, CLARIFY_INTAKE_MAX_QUESTIONS);
+  return {
+    card,
+    mode: "clarify_for_faq",
     step: 1,
     maxSteps,
     replyKind: "acknowledgment",

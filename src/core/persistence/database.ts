@@ -236,8 +236,10 @@ export interface PersistenceDatabase {
     case_id: string;
     conversation_id: string;
     environment: Environment;
-    topic: "pay" | "housing" | "transport" | "general";
+    topic: "pay" | "housing" | "transport" | "schedule" | "general";
     card_id: string;
+    mode?: "post_case_triage" | "clarify_for_faq";
+    resolved_faq_card_id?: string | null;
     status: "active" | "completed" | "timed_out" | "stopped_by_takeover" | "stopped_by_worker" | "preempted_by_policy";
     current_step: number;
     max_steps: number;
@@ -385,5 +387,16 @@ export async function migrateLlmUnderstandingTraces(
     direction === "up"
       ? "0011_llm_understanding_traces.up.sql"
       : "0011_llm_understanding_traces.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateClarifyingIntakeAndCleanCards(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0012_clarifying_intake_and_clean_synthetic_prefix.up.sql"
+      : "0012_clarifying_intake_and_clean_synthetic_prefix.down.sql";
   await runMigrationFile(db, file);
 }

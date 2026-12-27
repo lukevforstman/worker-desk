@@ -16,8 +16,9 @@ const DESK_JS = readFileSync(new URL("../../../desk/desk.js", import.meta.url), 
 const ADMIN_JS = readFileSync(new URL("../../../desk/admin/admin.js", import.meta.url), "utf8");
 
 test("T3B-01: buildLlmUnderstandingTraceRecord stores strictly closed enums/IDs/timings with ZERO worker text or secrets", () => {
-  assert.equal(KNOWN_MIGRATION_IDS.length, 11, "KNOWN_MIGRATION_IDS must include 0001..0011");
+  assert.equal(KNOWN_MIGRATION_IDS.length, 12, "KNOWN_MIGRATION_IDS must include 0001..0012");
   assert.equal(KNOWN_MIGRATION_IDS.includes("0011_llm_understanding_traces"), true);
+  assert.equal(KNOWN_MIGRATION_IDS.includes("0012_clarifying_intake_and_clean_synthetic_prefix"), true);
 
   const trace = buildLlmUnderstandingTraceRecord({
     traceId: "11111111-1111-4111-8111-000000000001",
@@ -242,7 +243,7 @@ test("T3B-02: Staff Desk (/conversations) and Read-Only Admin (/admin) render st
                   services: { desk: { status: "ok", port: 8787 }, postgres: { status: "ok", latency_ms: 2 }, telegram_webhook: { status: "ok", http_status: 200 }, waha_bridge: { status: "ok", http_status: 200 } },
                   telegram_webhook_info: { status: "ok", url_configured: true, url_host: "staging.example.invalid", url_path: "/webhooks/telegram", pending_update_count: 0, has_last_error: false, last_error_date: null, last_error_message: null },
                   transports: { telegram_enabled: true, whatsapp_transport: "waha", meta_configured: false },
-                  migrations: { total: 11, applied_count: 11, pending_count: 0, applied: KNOWN_MIGRATION_IDS, pending: [] },
+                  migrations: { total: 12, applied_count: 12, pending_count: 0, applied: KNOWN_MIGRATION_IDS, pending: [] },
                   bot: { status: "on", automation_enabled: true, updated_at: "2026-12-27T00:00:00.000Z" },
                   classifier: { mode: "off", provider: "none", model: null, timeout_ms: 8000, calls_total: 0, shadow_calls_total: 0, applied_faq_total: 0, fallback_total: 0, last_outcome: null, last_latency_ms: null, last_error: null, last_called_at: null },
                   intake: { enabled: false, table_present: true, active_sessions: 0, completed_total: 0, timed_out_total: 0, stopped_by_takeover_total: 0, stopped_by_worker_total: 0, preempted_total: 0 },

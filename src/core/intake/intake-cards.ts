@@ -27,9 +27,10 @@ const sharedGdpr = require("../../../desk/faq-gdpr-rules.cjs") as {
   }) => { field: string; kind: string; reason: string } | null;
 };
 
-export type IntakeTopic = "pay" | "housing" | "transport" | "general";
+export type IntakeTopic = "pay" | "housing" | "transport" | "schedule" | "general";
 
 export const INTAKE_HARD_MAX_QUESTIONS = 3;
+export const CLARIFY_INTAKE_MAX_QUESTIONS = 2;
 export const INTAKE_PROMPT_MAX_CHARS = 280;
 export const INTAKE_TIMEOUT_MS = 15 * 60_000;
 export const INTAKE_DOUBLE_TEXT_WINDOW_MS = 15_000;
@@ -173,12 +174,169 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
   },
 ];
 
+export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
+  {
+    card_id: "INTAKE-CLARIFY-GENERAL-V1",
+    sup_id: "SUP-11",
+    topic: "general",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot clarifying card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "clarify_topic",
+        labelEn: "Clarified topic",
+        labelNl: "Verduidelijkt onderwerp",
+        prompt:
+          "Thanks for your message. To point you to the right answer, is your question about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "clarify_detail",
+        labelEn: "Short detail",
+        labelNl: "Korte toelichting",
+        prompt:
+          "Could you add one short sentence about what you want to check? Please do not share personal numbers or documents here.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+  },
+  {
+    card_id: "INTAKE-CLARIFY-PAY-V1",
+    sup_id: "SUP-11",
+    topic: "pay",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-PAYROLL",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot clarifying card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "clarify_pay_question",
+        labelEn: "Pay question type",
+        labelNl: "Soort loonvraag",
+        prompt:
+          "Thanks for your message. Is your question about general pay day, finding your payslip, holiday allowance, tax discount, or a personal pay issue? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "clarify_pay_detail",
+        labelEn: "Pay question detail",
+        labelNl: "Detail loonvraag",
+        prompt:
+          "Got it. Could you explain in one short sentence what you need help with? Please avoid sharing personal numbers or bank details here.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+  },
+  {
+    card_id: "INTAKE-CLARIFY-HOUSING-V1",
+    sup_id: "SUP-11",
+    topic: "housing",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot clarifying card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "clarify_housing_question",
+        labelEn: "Housing question type",
+        labelNl: "Soort woonvraag",
+        prompt:
+          "Thanks for your message. Is your question about check-in timing, keys or access, or a repair at your housing? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "clarify_housing_detail",
+        labelEn: "Housing detail",
+        labelNl: "Detail woonvraag",
+        prompt:
+          "Could you add one short sentence about what you need help with? Please avoid sharing full street details here.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+  },
+  {
+    card_id: "INTAKE-CLARIFY-TRANSPORT-V1",
+    sup_id: "SUP-11",
+    topic: "transport",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot clarifying card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "clarify_transport_question",
+        labelEn: "Transport question type",
+        labelNl: "Soort vervoersvraag",
+        prompt:
+          "Thanks for your message. Is your question about how you get to work, a missed pickup, or your shift transport plan? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "clarify_transport_detail",
+        labelEn: "Transport detail",
+        labelNl: "Detail vervoersvraag",
+        prompt:
+          "Could you share which shift or day this is about in one short sentence? Please avoid sharing personal numbers here.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+  },
+  {
+    card_id: "INTAKE-CLARIFY-SCHEDULE-V1",
+    sup_id: "SUP-11",
+    topic: "schedule",
+    locale: "en",
+    synthetic: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot clarifying card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "clarify_schedule_question",
+        labelEn: "Schedule question type",
+        labelNl: "Soort roostervraag",
+        prompt:
+          "Thanks for your message. Is your question about what to bring on your first day, your upcoming shifts, or requesting time off? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "clarify_schedule_detail",
+        labelEn: "Schedule detail",
+        labelNl: "Detail roostervraag",
+        prompt:
+          "Could you add one short sentence about what you want to check? Please avoid sharing personal numbers here.",
+      },
+    ],
+    handoff_text:
+      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+  },
+];
+
 const CARD_BY_SUP_ID = new Map<string, IntakeCardDef>(
   APPROVED_INTAKE_CARDS.map((card) => [card.sup_id, card]),
 );
 
+const CLARIFYING_CARD_BY_ID = new Map<string, IntakeCardDef>(
+  APPROVED_CLARIFYING_CARDS.map((card) => [card.card_id, card]),
+);
+
 const CARD_BY_ID = new Map<string, IntakeCardDef>(
-  APPROVED_INTAKE_CARDS.map((card) => [card.card_id, card]),
+  [...APPROVED_INTAKE_CARDS, ...APPROVED_CLARIFYING_CARDS].map((card) => [card.card_id, card]),
 );
 
 /**
@@ -202,6 +360,10 @@ export function getIntakeCardById(cardId: string): IntakeCardDef | null {
   return CARD_BY_ID.get(cardId) ?? null;
 }
 
+export function getClarifyingCardById(cardId: string): IntakeCardDef | null {
+  return CLARIFYING_CARD_BY_ID.get(cardId) ?? null;
+}
+
 export function getIntakeQuestionLabels(
   cardId: string,
   questionKey: string,
@@ -222,18 +384,21 @@ export interface IntakeCardValidationIssue {
 
 export function validateAllApprovedIntakeCards(): IntakeCardValidationIssue[] {
   const issues: IntakeCardValidationIssue[] = [];
-  for (const card of APPROVED_INTAKE_CARDS) {
+  const allCards = [...APPROVED_INTAKE_CARDS, ...APPROVED_CLARIFYING_CARDS];
+  for (const card of allCards) {
+    const isClarifying = CLARIFYING_CARD_BY_ID.has(card.card_id);
+    const maxAllowed = isClarifying ? CLARIFY_INTAKE_MAX_QUESTIONS : INTAKE_HARD_MAX_QUESTIONS;
     if (!card.synthetic) {
       issues.push({ card_id: card.card_id, field: "synthetic", reason: "must be synthetic: true in v1" });
     }
     if (card.locale !== "en") {
       issues.push({ card_id: card.card_id, field: "locale", reason: "must be en per D3/ID-5" });
     }
-    if (card.questions.length < 1 || card.questions.length > INTAKE_HARD_MAX_QUESTIONS) {
+    if (card.questions.length < 1 || card.questions.length > maxAllowed) {
       issues.push({
         card_id: card.card_id,
         field: "questions",
-        reason: `question count must be between 1 and ${INTAKE_HARD_MAX_QUESTIONS}`,
+        reason: `question count must be between 1 and ${maxAllowed}`,
       });
     }
     const textEntries: Array<{ field: string; text: string }> = [
@@ -242,6 +407,13 @@ export function validateAllApprovedIntakeCards(): IntakeCardValidationIssue[] {
       { field: "skip_handoff_text", text: INTAKE_SKIP_HANDOFF_TEXT },
     ];
     for (const entry of textEntries) {
+      if (/\[SYNTHETIC\]/i.test(entry.text)) {
+        issues.push({
+          card_id: card.card_id,
+          field: entry.field,
+          reason: "must not contain literal [SYNTHETIC] prefix in worker-facing text",
+        });
+      }
       if (Array.from(entry.text).length > INTAKE_PROMPT_MAX_CHARS) {
         issues.push({
           card_id: card.card_id,

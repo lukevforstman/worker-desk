@@ -5,7 +5,7 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 # Tasks: LLM Message Understanding, Clarifying Intake & Card Suggestion (`003-llm-understanding-intake-card-suggestion`)
 
 - **Input:** `assess.md`, `spec.md`, `clarify.md`, `contracts/llm-understanding-and-suggestions.md`, `data-model.md`, `eval-plan.md`, `plan.md`
-- **Status:** **SLICE 3A MERGED (`68501d1`); SLICE 3B IMPLEMENTED (`T3B-01`..`T3B-06`, 2026-12-27).** Slices 3C–3E remain pending separate authorization.
+- **Status:** **SLICE 3A MERGED (`68501d1`); SLICE 3B MERGED & DEPLOYED (`ac7105c`); SLICE 3C IMPLEMENTED (`T3C-01`..`T3C-06`, 2026-12-27).** Slices 3D–3E remain pending separate authorization.
 - **Rollback Switches (Default OFF throughout):** `CLASSIFIER_MODE=off` and `INTAKE_CONVERSATION_ENABLED=false`.
 - **Protected Paths (NEVER edit without explicit separate ENG-00 authorization):** `contracts/**`, `migrations/0001`–`0010`, `.env`, `package-lock.json`.
 
@@ -52,19 +52,19 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 **Goal:** Enable unclear English messages (when `INTAKE_CONVERSATION_ENABLED=true`) to ask 1–2 approved static clarifying questions, re-check approved DB FAQ cards on the clarified context, and fall back to human case + clean approved hold notice with zero `[SYNTHETIC]` text.
 
 ### RED Tests (Write & Verify FAIL First)
-- [ ] **T3C-01** `[RED]` Add unit & PG integration tests in `src/core/intake/intake-machine.test.ts` and `src/integration/intake-conversation.integration.test.ts` covering:
+- [X] **T3C-01** `[RED]` Add unit & PG integration tests in `src/core/intake/clarifying-intake.test.ts` and `src/integration/intake-conversation.integration.test.ts` covering:
   - Ambiguous English message → Turn 1 approved clarifying card (`INTAKE-CLARIFY-*-V1`) → Turn 2 clarified reply matches approved `FAQ-PAY-DAY` → verbatim card sent, clarification closed (`resolved_faq_card_id = 'FAQ-PAY-DAY'`).
   - Ambiguous message → Turn 2 still unmapped (`"how do I get to work"`) or personal dispute → opens/keeps scoped human case + clean approved hold notice (zero SLA promise, zero `[SYNTHETIC]`), stops at max `2` questions.
   - Hard stop preemption on Turn 2: staff takeover (`I4` suppresses pending `faq` + `follow_up`), `"human"`/`"help"`/`"stop"`/`"skip"`, `15m` silent timeout, global kill switch OFF, accident (`SUP-12`), sick (`SUP-08`), PII.
-- [ ] **T3C-02** `[RED]` Add GDPR & text hygiene test asserting zero `[SYNTHETIC]` prefix in any active English FAQ card body (`FAQ-PAYSLIP-LOCATION`, `FAQ-HOUSING-CHECKIN`) and all 5 `INTAKE-CLARIFY-*-V1` cards passing `desk/faq-gdpr-rules.cjs`.
+- [X] **T3C-02** `[RED]` Add GDPR & text hygiene test asserting zero `[SYNTHETIC]` prefix in any active English FAQ card body (`FAQ-PAYSLIP-LOCATION`, `FAQ-HOUSING-CHECKIN`) and all 5 `INTAKE-CLARIFY-*-V1` cards passing `desk/faq-gdpr-rules.cjs`.
 
 ### Implementation
-- [ ] **T3C-03** Add the 5 approved static clarifying cards (`INTAKE-CLARIFY-GENERAL-V1`, `PAY`, `TRANSPORT`, `HOUSING`, `SCHEDULE`) to `src/core/intake/intake-cards.ts` (all GDPR-validated, `<= 280` chars, zero `[SYNTHETIC]`, zero SLA promise) and support `mode = 'clarify_for_faq'` with max `2` turns in `src/core/intake/intake-machine.ts` & `intake-store.ts`.
-- [ ] **T3C-04** Wire post-intake fixed-rules-first → understanding + closed-list FAQ re-check in `src/integration/stage1-pipeline.ts` (preserving `I1`, `I2`, `I4`, `I5`, `I6`, and `INTAKE_CONVERSATION_ENABLED=false` default OFF).
-- [ ] **T3C-05** Clean literal `[SYNTHETIC] ` prefix from staging v2 `FAQ-PAYSLIP-LOCATION` and `FAQ-HOUSING-CHECKIN` card bodies via additive versioned update (preserving `synthetic = true` boolean column until Flextalent4U approves real copy).
+- [X] **T3C-03** Add the 5 approved static clarifying cards (`INTAKE-CLARIFY-GENERAL-V1`, `PAY`, `TRANSPORT`, `HOUSING`, `SCHEDULE`) to `src/core/intake/intake-cards.ts` (all GDPR-validated, `<= 280` chars, zero `[SYNTHETIC]`, zero SLA promise) and support `mode = 'clarify_for_faq'` with max `2` turns in `src/core/intake/intake-machine.ts` & `intake-store.ts`.
+- [X] **T3C-04** Wire post-intake fixed-rules-first → understanding + closed-list FAQ re-check in `src/integration/stage1-pipeline.ts` (preserving `I1`, `I2`, `I4`, `I5`, `I6`, and `INTAKE_CONVERSATION_ENABLED=false` default OFF).
+- [X] **T3C-05** Clean literal `[SYNTHETIC] ` prefix from staging v2 `FAQ-PAYSLIP-LOCATION` (`en`/`lv`) and `FAQ-HOUSING-CHECKIN` (`en`/`nl`) card bodies via additive reversible migration `0012_clarifying_intake_and_clean_synthetic_prefix.{up,down}.sql` (version `3`, preserving v2 history and keeping `synthetic = true` boolean column until Flextalent4U approves real copy).
 
 ### Verification Gate (Slice 3C)
-- [ ] **T3C-06** Run `npm run check`, `npm test`, full CI 4/4, and verify rollback by toggling `INTAKE_CONVERSATION_ENABLED=false` and `CLASSIFIER_MODE=off` in PG integration test.
+- [X] **T3C-06** Run `npm run check`, `npm test`, full CI 4/4, and verify rollback by toggling `INTAKE_CONVERSATION_ENABLED=false` and `CLASSIFIER_MODE=off` in PG integration test.
 
 ---
 

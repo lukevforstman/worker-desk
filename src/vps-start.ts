@@ -72,6 +72,7 @@ import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import { parseIntakeConversationEnabled } from "./core/intake/intake-cards.ts";
 import {
   migrateCaseIntakeSessions,
+  migrateClarifyingIntakeAndCleanCards,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateFaqCardsV2,
@@ -493,6 +494,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await migrateFaqCardsV2(db, "up");
   await migrateCaseIntakeSessions(db, "up");
   await migrateLlmUnderstandingTraces(db, "up");
+  await migrateClarifyingIntakeAndCleanCards(db, "up");
 }
 
 async function main(): Promise<void> {

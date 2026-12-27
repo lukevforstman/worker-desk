@@ -20,6 +20,7 @@ import addFormatsModule from "ajv-formats";
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { sql, type Kysely } from "kysely";
 import type { MetaAdapterConfig } from "../adapter/meta/config.ts";
+import type { ModelProvider } from "../core/ai/model-provider.ts";
 import { getAutomationControl, setAutomationEnabled } from "../core/cases/controls.ts";
 import { listRoutingFaqCards } from "../core/cases/faq-store.ts";
 import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
@@ -34,10 +35,12 @@ import {
 } from "../core/intake/intake-store.ts";
 import {
   migrateCaseIntakeSessions,
+  migrateClarifyingIntakeAndCleanCards,
   migrateFaqCards,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
   migrateFaqCardsV2,
+  migrateLlmUnderstandingTraces,
   migrateSlice1,
   migrateStage1Lifecycle,
   openPersistenceDatabase,
@@ -82,6 +85,9 @@ const BSUIDS = [
   "BSUID-INTK-CLAIM",
   "BSUID-INTK-KS",
   "BSUID-INTK-TOUT",
+  "BSUID-INTK-CLRFY-FAQ",
+  "BSUID-INTK-CLRFY-ESC",
+  "BSUID-INTK-CLRFY-OFF",
 ];
 
 const metaConfig: MetaAdapterConfig = {
@@ -702,4 +708,222 @@ test("7. Staff Desk I7 RBAC for intake_summary & Admin Health read-only intake c
   } finally {
     await new Promise<void>((resolve) => deskServer.close(() => resolve()));
   }
+});
+
+test("8. T3C-02 [RED]: Migration 0012 is reversible and leaves 0 current approved English FAQ cards with literal [SYNTHETIC] while keeping synthetic=true and v2 history", async () => {
+  await migrateLlmUnderstandingTraces(db, "up");
+
+  // Before 0012: seeded v2 cards still carry literal "[SYNTHETIC] " prefix.
+  const preClean = await sql<{ card_id: string; locale: string }>`
+    SELECT card_id, locale
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND status = 'approved'
+      AND text ILIKE '%[SYNTHETIC]%'
+    ORDER BY card_id, locale
+  `.execute(db);
+  assert.equal(preClean.rows.length, 4, "Expected 4 seeded v2 cards with literal [SYNTHETIC] before migration 0012");
+
+  // Apply 0012 up -> up (idempotent) -> down -> up
+  await migrateClarifyingIntakeAndCleanCards(db, "up");
+  await migrateClarifyingIntakeAndCleanCards(db, "up");
+
+  const currentStagingCount = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging' AND is_current = true
+  `.execute(db);
+  assert.equal(Number(currentStagingCount.rows[0]?.cnt ?? "0"), 35, "Total current staging FAQ cards must remain 35");
+
+  // RED assertion: 0 current approved English (or any) staging cards contain literal [SYNTHETIC].
+  const postCleanEn = await sql<{ card_id: string; locale: string; text: string }>`
+    SELECT card_id, locale, text
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND status = 'approved'
+      AND locale = 'en'
+      AND text ILIKE '%[SYNTHETIC]%'
+  `.execute(db);
+  assert.deepEqual(postCleanEn.rows, [], "0 current approved English FAQ cards may contain literal [SYNTHETIC]");
+
+  // Verify the 4 cleaned cards are v3, synthetic=true, is_current=true, and v2 history is preserved.
+  const cleanedV3 = await sql<{ card_id: string; locale: string; version: number; synthetic: boolean; text: string }>`
+    SELECT card_id, locale, version, synthetic, text
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND (
+        (card_id = 'FAQ-PAYSLIP-LOCATION' AND locale IN ('en', 'lv'))
+        OR (card_id = 'FAQ-HOUSING-CHECKIN' AND locale IN ('en', 'nl'))
+      )
+    ORDER BY card_id, locale
+  `.execute(db);
+  assert.equal(cleanedV3.rows.length, 4);
+  for (const row of cleanedV3.rows) {
+    assert.equal(row.version, 3, `${row.card_id}/${row.locale} should be v3`);
+    assert.equal(row.synthetic, true, `${row.card_id}/${row.locale} must keep synthetic=true`);
+    assert.equal(/\[SYNTHETIC\]/i.test(row.text), false, `${row.card_id}/${row.locale} must not contain [SYNTHETIC]`);
+  }
+
+  const preservedV2 = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND version = 2
+      AND is_current = false
+      AND (
+        (card_id = 'FAQ-PAYSLIP-LOCATION' AND locale IN ('en', 'lv'))
+        OR (card_id = 'FAQ-HOUSING-CHECKIN' AND locale IN ('en', 'nl'))
+      )
+  `.execute(db);
+  assert.equal(Number(preservedV2.rows[0]?.cnt ?? "0"), 4, "v2 history rows must be preserved with is_current=false");
+
+  // Reversibility check: down removes v3 and restores v2 current, then up reapplies cleanly.
+  await migrateClarifyingIntakeAndCleanCards(db, "down");
+  const afterDown = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND version = 2
+      AND text ILIKE '%[SYNTHETIC]%'
+  `.execute(db);
+  assert.equal(Number(afterDown.rows[0]?.cnt ?? "0"), 4, "0012 down must restore v2 current rows");
+
+  await migrateClarifyingIntakeAndCleanCards(db, "up");
+  const afterReapplyEn = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND status = 'approved'
+      AND locale = 'en'
+      AND text ILIKE '%[SYNTHETIC]%'
+  `.execute(db);
+  assert.equal(Number(afterReapplyEn.rows[0]?.cnt ?? "0"), 0, "Reapplied 0012 must leave 0 current approved EN cards with [SYNTHETIC]");
+});
+
+test("9. T3C-01 + T3C-06: Clarifying intake (clarify_for_faq) resolves approved FAQ on Turn 2, falls back cleanly when unmapped, and honors OFF rollback", async () => {
+  const cards = await listRoutingFaqCards(db, "staging");
+  const stubClarifyProvider: ModelProvider = {
+    name: "fixed-test:clarify-3c",
+    classify: async (input) => {
+      const lower = input.raw_worker_text.toLowerCase();
+      if (lower.includes("question about pay stuff")) {
+        return {
+          type: "unknown",
+          topic: "pay",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+          language: "en",
+          risk_flags: [],
+          reason_code: "ambiguous_intent_needs_intake",
+        };
+      }
+      if (lower.includes("commute question")) {
+        return {
+          type: "unknown",
+          topic: "transport",
+          card_id: null,
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-TRANSPORT-V1",
+          language: "en",
+          risk_flags: [],
+          reason_code: "ambiguous_intent_needs_intake",
+        };
+      }
+      return {
+        type: "unknown",
+        topic: "transport",
+        card_id: null,
+        needs_intake: false,
+        intake_question_id: null,
+        language: "en",
+        risk_flags: [],
+        reason_code: "no_matching_card",
+      };
+    },
+  };
+
+  const ingressClarify = createStage1MetaIngress(metaConfig, {
+    db,
+    cards,
+    intakeEnabled: true,
+    classifier: { mode: "on", provider: stubClarifyProvider },
+    now: () => currentNow,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    onBeforeCommit: async (trx, { event, input }) => {
+      if (event.text_ref && input.transcript) {
+        await storeProtectedTranscript(trx as unknown as Kysely<PersistenceDatabase>, {
+          text_ref: event.text_ref,
+          conversation_id: event.conversation_id,
+          environment: event.environment,
+          body: input.transcript.body,
+        });
+      }
+    },
+  });
+
+  // Scenario A: Ambiguous EN message -> Turn 1 INTAKE-CLARIFY-PAY-V1 -> Turn 2 clarified "when is payday" -> FAQ-PAY-DAY verbatim
+  const sentA: OutboundSendRequest[] = [];
+  const rA1 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3A_1", "BSUID-INTK-CLRFY-FAQ", "question about pay stuff")));
+  assert.equal(rA1.status, 200);
+  await dispatchAll(sentA);
+  assert.ok(sentA.some((m) => m.kind === "follow_up" && !/\[SYNTHETIC\]/i.test(m.text)), "Turn 1 must send clean clarifying question");
+
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sentA2: OutboundSendRequest[] = [];
+  const rA2 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3A_2", "BSUID-INTK-CLRFY-FAQ", "when is payday")));
+  assert.equal(rA2.status, 200);
+  await dispatchAll(sentA2);
+  assert.ok(sentA2.some((m) => m.kind === "faq" && !/\[SYNTHETIC\]/i.test(m.text)), "Turn 2 clarified reply must send approved FAQ verbatim");
+
+  const resolvedSession = await sql<{ mode: string; status: string; resolved_faq_card_id: string | null }>`
+    SELECT mode, status, resolved_faq_card_id
+    FROM case_intake_sessions
+    WHERE card_id = 'INTAKE-CLARIFY-PAY-V1'
+    ORDER BY created_at DESC
+    LIMIT 1
+  `.execute(db);
+  assert.equal(resolvedSession.rows[0]?.mode, "clarify_for_faq");
+  assert.equal(resolvedSession.rows[0]?.status, "completed");
+  assert.equal(resolvedSession.rows[0]?.resolved_faq_card_id, "FAQ-PAY-DAY");
+
+  // Scenario B: Ambiguous EN message -> Turn 2 still unmapped -> scoped human case + clean hold notice, max 2 questions
+  const sentB1: OutboundSendRequest[] = [];
+  const rB1 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3B_1", "BSUID-INTK-CLRFY-ESC", "commute question")));
+  assert.equal(rB1.status, 200);
+  await dispatchAll(sentB1);
+  assert.ok(sentB1.some((m) => m.kind === "follow_up"));
+
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sentB2: OutboundSendRequest[] = [];
+  const rB2 = await ingressClarify(signedMeta(makeTextPayload("wamid.C3B_2", "BSUID-INTK-CLRFY-ESC", "how do I get to work tomorrow")));
+  assert.equal(rB2.status, 200);
+  await dispatchAll(sentB2);
+  for (const m of sentB2) {
+    assert.equal(/\[SYNTHETIC\]/i.test(m.text), false, "Hold/clarify notice must never contain literal [SYNTHETIC]");
+  }
+
+  // Scenario C (T3C-06 rollback): INTAKE_CONVERSATION_ENABLED=false + CLASSIFIER_MODE=off -> 0 new clarifying sessions
+  const beforeOffCount = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt FROM case_intake_sessions WHERE mode = 'clarify_for_faq'
+  `.execute(db);
+  const ingressOff = createStage1MetaIngress(metaConfig, {
+    db,
+    cards,
+    intakeEnabled: false,
+    classifier: { mode: "off", provider: stubClarifyProvider },
+    now: () => currentNow,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+  });
+  const rOff = await ingressOff(signedMeta(makeTextPayload("wamid.C3OFF_1", "BSUID-INTK-CLRFY-OFF", "question about pay stuff")));
+  assert.equal(rOff.status, 200);
+  const afterOffCount = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt FROM case_intake_sessions WHERE mode = 'clarify_for_faq'
+  `.execute(db);
+  assert.equal(afterOffCount.rows[0]?.cnt, beforeOffCount.rows[0]?.cnt, "Rollback OFF must create 0 new clarifying intake sessions");
 });
