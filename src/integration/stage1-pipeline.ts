@@ -472,7 +472,6 @@ async function commitReplyOrClarifyPlanAtomic(input: {
           action_id: actionId,
           event_id: event.event_id,
           envelope: JSON.stringify({
-            schema_version: "1.0",
             action_id: actionId,
             event_id: event.event_id,
             conversation_id: event.conversation_id,
@@ -542,7 +541,6 @@ async function commitReplyOrClarifyPlanAtomic(input: {
           action_id: actionId,
           event_id: event.event_id,
           envelope: JSON.stringify({
-            schema_version: "1.0",
             action_id: actionId,
             event_id: event.event_id,
             conversation_id: event.conversation_id,
@@ -580,7 +578,6 @@ async function commitReplyOrClarifyPlanAtomic(input: {
       } else {
         targetCaseId = nextId();
         const caseRecord: CaseEnvelopeRecord = {
-          schema_version: "1.0",
           case_id: targetCaseId,
           conversation_id: event.conversation_id,
           source_event_ids: [event.event_id],
@@ -752,7 +749,6 @@ async function commitReplyOrClarifyPlanAtomic(input: {
     const decisionEnvelope =
       plan.kind === "serve_faq"
         ? {
-            schema_version: "1.0",
             action_id: actionId,
             event_id: event.event_id,
             conversation_id: event.conversation_id,
@@ -769,7 +765,6 @@ async function commitReplyOrClarifyPlanAtomic(input: {
             created_at: createdAtIso,
           }
         : {
-            schema_version: "1.0",
             action_id: actionId,
             event_id: event.event_id,
             conversation_id: event.conversation_id,
@@ -1151,7 +1146,6 @@ export function createStage1InboundSink(
     const intakeInput: Stage1CaseIntakeInput = {
       event: toNormalizedEvent(event),
       decision: {
-        schema_version: "1.0",
         action_id: actionId,
         event_id: event.event_id,
         conversation_id: event.conversation_id,
@@ -1169,7 +1163,6 @@ export function createStage1InboundSink(
         created_at: createdAtIso,
       },
       caseRecord: {
-        schema_version: "1.0",
         case_id: nextId(),
         conversation_id: event.conversation_id,
         source_event_ids: [event.event_id],

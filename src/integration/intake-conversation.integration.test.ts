@@ -78,6 +78,9 @@ const validateReplyContract = ajv.compile(
 const validateActionContract = ajv.compile(
   JSON.parse(readFileSync(new URL("../../contracts/action.schema.json", import.meta.url), "utf8")) as Record<string, unknown>,
 );
+const validateCaseContract = ajv.compile(
+  JSON.parse(readFileSync(new URL("../../contracts/case.schema.json", import.meta.url), "utf8")) as Record<string, unknown>,
+);
 
 const BSUIDS = [
   "BSUID-INTK-OFF",
@@ -1782,5 +1785,16 @@ test("14. Ponytail shadow zero change, double-text complaint vs benign merge, fl
   for (const d of allDecisions) {
     const ok = validateActionContract(d.envelope);
     assert.equal(ok, true, `action.schema.json violation: ${JSON.stringify(validateActionContract.errors)}`);
+  }
+
+  const pipelineCases = await db
+    .selectFrom("persistence_cases")
+    .select(["envelope"])
+    .where("state", "=", "open")
+    .execute();
+  assert.ok(pipelineCases.length >= 10);
+  for (const c of pipelineCases) {
+    const ok = validateCaseContract(c.envelope);
+    assert.equal(ok, true, `case.schema.json violation: ${JSON.stringify(validateCaseContract.errors)}`);
   }
 });

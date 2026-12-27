@@ -728,7 +728,6 @@ export async function expireTimedOutIntakeSessions(
       } else {
         targetCaseId = randomUUID();
         const caseRecord = {
-          schema_version: "1.0",
           case_id: targetCaseId,
           conversation_id: conv.conversation_id,
           source_event_ids: [evRow.event_id],
