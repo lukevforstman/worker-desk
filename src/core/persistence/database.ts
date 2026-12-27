@@ -387,3 +387,14 @@ export async function migrateLlmUnderstandingTraces(
       : "0011_llm_understanding_traces.down.sql";
   await runMigrationFile(db, file);
 }
+
+export async function migrateCleanSyntheticFaqPrefix(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0012_clean_synthetic_faq_prefix.up.sql"
+      : "0012_clean_synthetic_faq_prefix.down.sql";
+  await runMigrationFile(db, file);
+}

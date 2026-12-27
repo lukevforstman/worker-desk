@@ -22,6 +22,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testconta
 import { sql } from "kysely";
 import {
   migrateCaseIntakeSessions,
+  migrateCleanSyntheticFaqPrefix,
   migrateFaqCards,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
@@ -733,6 +734,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
   await migrateFaqCardsV2(db, "up");
   await migrateCaseIntakeSessions(db, "up");
   await migrateLlmUnderstandingTraces(db, "up");
+  await migrateCleanSyntheticFaqPrefix(db, "up");
 
   // 2. Seed 1 failed Telegram reply (conv_tg_*) and 1 failed WhatsApp/WAHA reply (conv_waha_*)
   const inboxId = "inbox-b3-probe";
@@ -825,14 +827,15 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
       last_error_message: null,
     }),
   });
-  assert.equal(snap.migrations.total, 11);
-  assert.equal(snap.migrations.applied_count, 11);
+  assert.equal(snap.migrations.total, 12);
+  assert.equal(snap.migrations.applied_count, 12);
   assert.equal(snap.migrations.pending_count, 0);
   assert.equal(snap.migrations.applied.includes("0007_faq_cards_staging_seed"), true);
   assert.equal(snap.migrations.applied.includes("0008_faq_cards_staging_approved_seed"), true);
   assert.equal(snap.migrations.applied.includes("0009_faq_cards_v2"), true);
   assert.equal(snap.migrations.applied.includes("0010_case_intake_sessions"), true);
   assert.equal(snap.migrations.applied.includes("0011_llm_understanding_traces"), true);
+  assert.equal(snap.migrations.applied.includes("0012_clean_synthetic_faq_prefix"), true);
   assert.deepEqual(snap.dispatch.dead_letter_by_channel, { telegram: 1, whatsapp: 2 });
   assert.deepEqual(snap.recent_errors.failed_by_channel, { telegram: 1, whatsapp: 2 });
   assert.equal(snap.recent_errors.failed_outbox_count, 3);

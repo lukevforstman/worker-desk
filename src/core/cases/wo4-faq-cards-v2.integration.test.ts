@@ -19,6 +19,7 @@ import { ensureDeskTables } from "../../desk/desk-store.ts";
 import { dispatchPendingReplies, type OutboundSendRequest } from "../../integration/outbound-dispatch.ts";
 import { createStage1MetaIngress } from "../../integration/stage1-pipeline.ts";
 import {
+  migrateCleanSyntheticFaqPrefix,
   migrateFaqCards,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
@@ -523,4 +524,94 @@ test("WO-4 PG 4, 5, 6, 7: FAQ-WELCOME serves EN greeting, non-EN opens human + E
   } finally {
     await new Promise<void>((r) => deskServer.close(() => r()));
   }
+});
+
+test("SPEC-003-3C-A PG: Migration 0012 is idempotent & reversible and removes literal [SYNTHETIC] from current approved cards while keeping synthetic=true and v2 history", async () => {
+  await resetDb(true); // 0001..0009
+
+  const preClean = await sql<{ card_id: string; locale: string }>`
+    SELECT card_id, locale
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND status = 'approved'
+      AND text ILIKE '%[SYNTHETIC]%'
+    ORDER BY card_id, locale
+  `.execute(db);
+  assert.equal(preClean.rows.length, 4, "Expected 4 seeded v2 cards with literal [SYNTHETIC] before 0012");
+
+  // Up -> up (idempotent)
+  await migrateCleanSyntheticFaqPrefix(db, "up");
+  await migrateCleanSyntheticFaqPrefix(db, "up");
+
+  const currentCount = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging' AND is_current = true
+  `.execute(db);
+  assert.equal(Number(currentCount.rows[0]?.cnt ?? "0"), 35);
+
+  const remainingPrefix = await sql<{ card_id: string; locale: string }>`
+    SELECT card_id, locale
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND status = 'approved'
+      AND text ILIKE '%[SYNTHETIC]%'
+  `.execute(db);
+  assert.deepEqual(remainingPrefix.rows, [], "0 current approved staging cards may contain literal [SYNTHETIC]");
+
+  const cleanedV3 = await sql<{ card_id: string; locale: string; version: number; synthetic: boolean; text: string }>`
+    SELECT card_id, locale, version, synthetic, text
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND (
+        (card_id = 'FAQ-PAYSLIP-LOCATION' AND locale IN ('en', 'lv'))
+        OR (card_id = 'FAQ-HOUSING-CHECKIN' AND locale IN ('en', 'nl'))
+      )
+    ORDER BY card_id, locale
+  `.execute(db);
+  assert.equal(cleanedV3.rows.length, 4);
+  for (const row of cleanedV3.rows) {
+    assert.equal(row.version, 3);
+    assert.equal(row.synthetic, true);
+    assert.equal(/\[SYNTHETIC\]/i.test(row.text), false);
+  }
+
+  const v2History = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND version = 2
+      AND is_current = false
+      AND (
+        (card_id = 'FAQ-PAYSLIP-LOCATION' AND locale IN ('en', 'lv'))
+        OR (card_id = 'FAQ-HOUSING-CHECKIN' AND locale IN ('en', 'nl'))
+      )
+  `.execute(db);
+  assert.equal(Number(v2History.rows[0]?.cnt ?? "0"), 4);
+
+  // Reversible down restores v2 current rows, then up reapplies cleanly
+  await migrateCleanSyntheticFaqPrefix(db, "down");
+  const afterDown = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND version = 2
+      AND text ILIKE '%[SYNTHETIC]%'
+  `.execute(db);
+  assert.equal(Number(afterDown.rows[0]?.cnt ?? "0"), 4);
+
+  await migrateCleanSyntheticFaqPrefix(db, "up");
+  const afterReapply = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM faq_cards
+    WHERE environment = 'staging'
+      AND is_current = true
+      AND status = 'approved'
+      AND text ILIKE '%[SYNTHETIC]%'
+  `.execute(db);
+  assert.equal(Number(afterReapply.rows[0]?.cnt ?? "0"), 0);
 });
