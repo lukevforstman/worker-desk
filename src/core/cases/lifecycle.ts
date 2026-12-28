@@ -327,20 +327,51 @@ async function loadReplayReceipt(trx: Tx, event: NormalizedEvent): Promise<Multi
  *   never on replay.
  * - Replaying any committed event (first or converged) returns all original stored IDs.
  */
+export interface CaseIntakeLockedState {
+  globalAutomationEnabled: boolean;
+  automationState: "auto" | "human";
+}
+
 export async function persistStage1CaseIntake(
   db: Kysely<PersistenceDatabase>,
   input: Stage1CaseIntakeInput,
   checkpoint?: CaseIntakeCheckpoint,
-  onBeforeCommit?: (trx: Transaction<PersistenceDatabase>, receipt: MultiEffectReceipt) => Promise<void>,
-  options: { firstContactDisclosureText?: string } = {},
+  onBeforeCommit?: (
+    trx: Transaction<PersistenceDatabase>,
+    receipt: MultiEffectReceipt,
+    lockedState: CaseIntakeLockedState,
+  ) => Promise<void>,
+  options: { firstContactDisclosureText?: string; enforceControlsInTx?: boolean } = {},
 ): Promise<MultiEffectReceipt> {
   assertIntakeReferences(input);
   const { event, decision, caseRecord, acknowledgment } = input;
   const firstContactDisclosureText = options.firstContactDisclosureText;
+  const enforceControlsInTx = options.enforceControlsInTx === true;
 
   try {
     return await db.transaction().execute(async (trx) => {
       await assertInbox(trx, event);
+
+      // Strict global deadlock-free lock order:
+      //   persistence_controls (FOR SHARE) -> persistence_conversations (FOR UPDATE) -> persistence_cases -> effects.
+      let globalAutoOk = true;
+      const ctrlProbe = await sql<{ exists: boolean }>`
+        SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
+      `.execute(trx);
+      if (ctrlProbe.rows[0]?.exists) {
+        const ctrlRow = await sql<{ automation_enabled: boolean }>`
+          SELECT automation_enabled
+          FROM persistence_controls
+          WHERE environment = ${event.environment}
+          FOR SHARE
+        `.execute(trx);
+        if (ctrlRow.rows[0]) {
+          globalAutoOk = ctrlRow.rows[0].automation_enabled === true;
+        } else {
+          // Fail closed for pipeline callers (enforceControlsInTx=true); preserve direct lifecycle tests without seeded controls row.
+          globalAutoOk = !enforceControlsInTx;
+        }
+      }
 
       // Ensure conversation exists first so we can serialize concurrent arrivals on its row lock.
       // Use targetless ON CONFLICT DO NOTHING because persistence_conversations has two unique
@@ -371,6 +402,11 @@ export async function persistStage1CaseIntake(
       ) {
         throw new PersistenceRejected("scope");
       }
+
+      const lockedState: CaseIntakeLockedState = {
+        globalAutomationEnabled: globalAutoOk,
+        automationState: conv.automation_state,
+      };
 
       // Check dedupe replay under conversation lock (no last_inbound_at update on replay).
       const replay = await loadReplayReceipt(trx, event);
@@ -461,36 +497,21 @@ export async function persistStage1CaseIntake(
         ];
         // Spec Kit 001 (ID-6): rules-originated intake follow_up replies attach atomically on
         // converged open cases ONLY while conversation automation_state !== 'human' (I4) and
-        // global automation is enabled. Regular acknowledgments are never duplicated on convergence.
-        if (acknowledgment && acknowledgment.kind === "follow_up" && conv.automation_state !== "human") {
-          let globalAutoOk = true;
-          const ctrlProbe = await sql<{ exists: boolean }>`
-            SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
-          `.execute(trx);
-          if (ctrlProbe.rows[0]?.exists) {
-            const ctrlRow = await sql<{ automation_enabled: boolean }>`
-              SELECT automation_enabled
-              FROM persistence_controls
-              WHERE environment = ${event.environment}
-              FOR SHARE
-            `.execute(trx);
-            globalAutoOk = ctrlRow.rows[0]?.automation_enabled === true;
-          }
-          if (globalAutoOk) {
-            await trx
-              .insertInto("persistence_effects")
-              .values({
-                event_id: event.event_id,
-                action_id: decision.action_id,
-                kind: "reply",
-                effect_id: acknowledgment.reply_id,
-                idempotency_key: acknowledgment.idempotency_key,
-                envelope: JSON.stringify(acknowledgment),
-              })
-              .execute();
-            convergedEffects.push({ kind: "reply", id: acknowledgment.reply_id });
-            if (checkpoint) await checkpoint("after_ack");
-          }
+        // global automation is enabled (already locked BEFORE persistence_conversations).
+        if (acknowledgment && acknowledgment.kind === "follow_up" && conv.automation_state !== "human" && globalAutoOk) {
+          await trx
+            .insertInto("persistence_effects")
+            .values({
+              event_id: event.event_id,
+              action_id: decision.action_id,
+              kind: "reply",
+              effect_id: acknowledgment.reply_id,
+              idempotency_key: acknowledgment.idempotency_key,
+              envelope: JSON.stringify(acknowledgment),
+            })
+            .execute();
+          convergedEffects.push({ kind: "reply", id: acknowledgment.reply_id });
+          if (checkpoint) await checkpoint("after_ack");
         }
 
         const convergedReceipt: MultiEffectReceipt = {
@@ -501,13 +522,22 @@ export async function persistStage1CaseIntake(
           effect: { kind: "case", id: openCase.case_id },
           effects: convergedEffects,
         };
-        if (onBeforeCommit) await onBeforeCommit(trx, convergedReceipt);
+        if (onBeforeCommit) await onBeforeCommit(trx, convergedReceipt, lockedState);
         return convergedReceipt;
       }
+
+      // Enforce locked kill switch & takeover inside tx for new-case replies (fixes D-03).
+      // Only urgent SUP-12 safety replies still send during human takeover (when global kill switch is ON).
+      const canInsertNewCaseReply = Boolean(
+        acknowledgment &&
+          (!enforceControlsInTx ||
+            (globalAutoOk && (conv.automation_state !== "human" || acknowledgment.kind === "safety"))),
+      );
 
       // Atomic first-contact disclosure on new-case acknowledgment (never displaces 'Call 112' on safety replies).
       let finalDecision = decision;
       if (
+        canInsertNewCaseReply &&
         acknowledgment &&
         acknowledgment.kind === "acknowledgment" &&
         firstContactDisclosureText?.trim() &&
@@ -601,7 +631,7 @@ export async function persistStage1CaseIntake(
       if (checkpoint) await checkpoint("after_case");
 
       const effects: Array<{ kind: EffectKind; id: string }> = [{ kind: "case", id: caseRecord.case_id }];
-      if (acknowledgment) {
+      if (canInsertNewCaseReply && acknowledgment) {
         await trx
           .insertInto("persistence_effects")
           .values({
@@ -625,7 +655,7 @@ export async function persistStage1CaseIntake(
         effect: { kind: "case", id: caseRecord.case_id },
         effects,
       };
-      if (onBeforeCommit) await onBeforeCommit(trx, createdReceipt);
+      if (onBeforeCommit) await onBeforeCommit(trx, createdReceipt, lockedState);
       return createdReceipt;
     });
   } catch (error) {

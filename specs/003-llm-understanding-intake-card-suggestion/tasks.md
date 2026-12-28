@@ -5,9 +5,9 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 # Tasks: LLM Message Understanding, Clarifying Intake & Card Suggestion (`003-llm-understanding-intake-card-suggestion`)
 
 - **Input:** `assess.md`, `spec.md`, `clarify.md`, `contracts/llm-understanding-and-suggestions.md`, `data-model.md`, `eval-plan.md`, `plan.md`
-- **Status:** **SLICE 3A MERGED (`68501d1`); SLICE 3B IMPLEMENTED (`T3B-01`..`T3B-06`, 2026-12-27).** Slices 3C–3E remain pending separate authorization.
+- **Status:** **SLICE 3A MERGED (`68501d1`); SLICE 3B MERGED (`ac7105c`); SLICE 3C IMPLEMENTED UNDER APPROVED PONYTAIL ARCHITECTURE (`OD-1`..`OD-4`, split across Draft PR #74 / 73A & Draft PR 73B, 2026-12-27).** Slices 3D–3E remain pending separate authorization.
 - **Rollback Switches (Default OFF throughout):** `CLASSIFIER_MODE=off` and `INTAKE_CONVERSATION_ENABLED=false`.
-- **Protected Paths (NEVER edit without explicit separate ENG-00 authorization):** `contracts/**`, `migrations/0001`–`0010`, `.env`, `package-lock.json`.
+- **Protected Paths (NEVER edit without explicit separate ENG-00 authorization):** `contracts/**`, `migrations/0001`–`0011`, `.env`, `package-lock.json`.
 
 ---
 
@@ -47,24 +47,24 @@ description: "RED-first, dependency-ordered implementation tasks for Spec 003 (L
 
 ---
 
-## Slice 3C — Approved Clarifying Intake (Max 2) & Post-Intake Closed-List FAQ Re-Check
+## Slice 3C — Approved Clarifying Intake (Ponytail `OD-1`..`OD-4`: Pre-Case, Max 1 Q) & Post-Intake Closed-List FAQ Re-Check
 
-**Goal:** Enable unclear English messages (when `INTAKE_CONVERSATION_ENABLED=true`) to ask 1–2 approved static clarifying questions, re-check approved DB FAQ cards on the clarified context, and fall back to human case + clean approved hold notice with zero `[SYNTHETIC]` text.
+**Goal:** Enable unclear English messages (when `CLASSIFIER_MODE=on` and `INTAKE_CONVERSATION_ENABLED=true`) to start a pre-case clarifying session (`case_id NULL`), ask **strictly 1** approved static clarifying question (`reply.kind = 'follow_up'`, **no Turn 3**, `OD-2`), re-check approved DB FAQ cards on the combined Turn 1 + Turn 2 context via ONE pure central decision gate (`src/core/routing/decision-gate.ts`) and ONE transactional commit path (`controls → conversation → case → session → events/traces/transcripts`), creating **0 cases** on FAQ match or **1 scoped case** on escalation/timeout (`OD-1`), while parking Spec 001 `post_case_triage` (`OD-3`) and splitting `[SYNTHETIC]` prefix cleanup into standalone PR 73A (`OD-4`).
 
 ### RED Tests (Write & Verify FAIL First)
-- [ ] **T3C-01** `[RED]` Add unit & PG integration tests in `src/core/intake/intake-machine.test.ts` and `src/integration/intake-conversation.integration.test.ts` covering:
-  - Ambiguous English message → Turn 1 approved clarifying card (`INTAKE-CLARIFY-*-V1`) → Turn 2 clarified reply matches approved `FAQ-PAY-DAY` → verbatim card sent, clarification closed (`resolved_faq_card_id = 'FAQ-PAY-DAY'`).
-  - Ambiguous message → Turn 2 still unmapped (`"how do I get to work"`) or personal dispute → opens/keeps scoped human case + clean approved hold notice (zero SLA promise, zero `[SYNTHETIC]`), stops at max `2` questions.
-  - Hard stop preemption on Turn 2: staff takeover (`I4` suppresses pending `faq` + `follow_up`), `"human"`/`"help"`/`"stop"`/`"skip"`, `15m` silent timeout, global kill switch OFF, accident (`SUP-12`), sick (`SUP-08`), PII.
-- [ ] **T3C-02** `[RED]` Add GDPR & text hygiene test asserting zero `[SYNTHETIC]` prefix in any active English FAQ card body (`FAQ-PAYSLIP-LOCATION`, `FAQ-HOUSING-CHECKIN`) and all 5 `INTAKE-CLARIFY-*-V1` cards passing `desk/faq-gdpr-rules.cjs`.
+- [X] **T3C-01** `[RED]` Add exhaustive pure decision-gate unit matrix (`src/core/routing/decision-gate.test.ts`), intake unit tests, and real PG integration tests (`src/integration/intake-conversation.integration.test.ts`) covering:
+  - Pre-case clarifying Turn 1 (`case_id NULL`, `0` cases, `reply.kind = 'follow_up'`) → Turn 2 combined Turn 1 + Turn 2 context matches approved DB FAQ (`FAQ-HOUSING-CHECKIN`) → verbatim card sent, `0` cases, `resolved_faq_card_id` & `post_intake_recheck` trace persisted.
+  - Turn 2 escalation (fixed pay dispute, model `complaint`, or still unclear) → opens **1** scoped case (`SUP-02` restricted payroll with `I7` RBAC & `0` `SUP-11`, or `SUP-11` with `NEW_CASE_NOTICE_TEXT`, strict max `1` question / no Turn 3).
+  - Hard stops & concurrency: `OD-3` parks `post_case_triage`, Turn 1 PII/general complaints `0` intake, `fallback_intake` incl. `SUP-08`, model `sick` transcript redaction, staff takeover (`I4` suppresses `follow_up`), takeover/kill-switch during classifier & inside tx (`beforeTxCommit` downgrade), deadlock-free concurrency, `15m` silent timeout opening `1` `SUP-11` case with `0` nag replies, Telegram `STOP`, `shadow` zero change, double-text complaint vs benign merge, and frozen `reply`/`action` contract validation.
+- [X] **T3C-02** `[RED]` Add GDPR & text hygiene tests (`src/core/cases/clean-synthetic-prefix.test.ts`, `src/core/intake/intake-machine.test.ts`) asserting zero `[SYNTHETIC]` prefix in any active English FAQ card body (`FAQ-PAYSLIP-LOCATION`, `FAQ-HOUSING-CHECKIN`) and all 5 `INTAKE-CLARIFY-*-V1` cards passing `desk/faq-gdpr-rules.cjs` with strictly 1 question (`CLARIFY_INTAKE_MAX_QUESTIONS = 1`).
 
 ### Implementation
-- [ ] **T3C-03** Add the 5 approved static clarifying cards (`INTAKE-CLARIFY-GENERAL-V1`, `PAY`, `TRANSPORT`, `HOUSING`, `SCHEDULE`) to `src/core/intake/intake-cards.ts` (all GDPR-validated, `<= 280` chars, zero `[SYNTHETIC]`, zero SLA promise) and support `mode = 'clarify_for_faq'` with max `2` turns in `src/core/intake/intake-machine.ts` & `intake-store.ts`.
-- [ ] **T3C-04** Wire post-intake fixed-rules-first → understanding + closed-list FAQ re-check in `src/integration/stage1-pipeline.ts` (preserving `I1`, `I2`, `I4`, `I5`, `I6`, and `INTAKE_CONVERSATION_ENABLED=false` default OFF).
-- [ ] **T3C-05** Clean literal `[SYNTHETIC] ` prefix from staging v2 `FAQ-PAYSLIP-LOCATION` and `FAQ-HOUSING-CHECKIN` card bodies via additive versioned update (preserving `synthetic = true` boolean column until Flextalent4U approves real copy).
+- [X] **T3C-03** Add the 5 approved 1-question static clarifying cards (`INTAKE-CLARIFY-GENERAL-V1`, `PAY`, `TRANSPORT`, `HOUSING`, `SCHEDULE`) to `src/core/intake/intake-cards.ts` (all GDPR-validated, `<= 280` chars, zero `[SYNTHETIC]`, zero SLA promise), reversible `migrations/0013_clarifying_intake_precase.{up,down}.sql` (nullable `case_id`, `mode`, `resolved_faq_card_id`, `initial_text_redacted`, `topic='schedule'`), and pre-case store support in `src/core/intake/intake-machine.ts` & `intake-store.ts`.
+- [X] **T3C-04** Implement ONE pure central decision gate (`src/core/routing/decision-gate.ts`) and ONE transactional commit path in `src/integration/stage1-pipeline.ts` + `src/core/cases/lifecycle.ts` (global lock order `controls → conversation → case → session`, inside-tx kill-switch/takeover downgrade, model `sick`/`PII` transcript redaction override, Meta transcript wiring in `src/vps-start.ts`, Telegram `STOP` & Desk `escalateConversationToCase` session stop, Admin mirror restricted transcript scrubbing), deleting duplicated Turn 2 blocks and preserving `I1`, `I2`, `I4`, `I5`, `I6`, `I7`, and default-OFF flags.
+- [X] **T3C-05** Clean literal `[SYNTHETIC] ` prefix from staging v2 `FAQ-PAYSLIP-LOCATION` and `FAQ-HOUSING-CHECKIN` card bodies via standalone PR #74 (`migrations/0012_clean_synthetic_faq_prefix.{up,down}.sql`, preserving `synthetic = true` boolean column until Flextalent4U approves real copy).
 
 ### Verification Gate (Slice 3C)
-- [ ] **T3C-06** Run `npm run check`, `npm test`, full CI 4/4, and verify rollback by toggling `INTAKE_CONVERSATION_ENABLED=false` and `CLASSIFIER_MODE=off` in PG integration test.
+- [ ] **T3C-06** Run `npm run check`, `npm test`, full CI 4/4 on exact PR #73A (`#74`) & PR #73B head SHAs, and verify rollback by toggling `INTAKE_CONVERSATION_ENABLED=false` and `CLASSIFIER_MODE=off` in PG integration test.
 
 ---
 

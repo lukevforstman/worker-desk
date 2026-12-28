@@ -72,6 +72,7 @@ import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import { parseIntakeConversationEnabled } from "./core/intake/intake-cards.ts";
 import {
   migrateCaseIntakeSessions,
+  migrateClarifyingIntakePrecase,
   migrateCleanSyntheticFaqPrefix,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
@@ -332,6 +333,17 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
         });
         return result.ok;
       },
+      onBeforeCommit: async (trx, { event, input, transcriptRedactionOverride }) => {
+        if (event.text_ref && input.transcript) {
+          await storeProtectedTranscript(trx as unknown as Kysely<PersistenceDatabase>, {
+            text_ref: event.text_ref,
+            conversation_id: event.conversation_id,
+            environment: event.environment,
+            body: input.transcript.body,
+            redactionOverride: transcriptRedactionOverride,
+          });
+        }
+      },
       onStoreTranscript: async ({ event, transcript }) => {
         if (event.text_ref) {
           await storeProtectedTranscript(options.db, {
@@ -423,6 +435,17 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
       automation: (await isAutomationEnabled(options.db, event.environment)) ? "auto" : "human",
       firstContact: false,
     }),
+    onBeforeCommit: async (trx, { event, input, transcriptRedactionOverride }) => {
+      if (event.text_ref && input.transcript) {
+        await storeProtectedTranscript(trx as unknown as Kysely<PersistenceDatabase>, {
+          text_ref: event.text_ref,
+          conversation_id: event.conversation_id,
+          environment: event.environment,
+          body: input.transcript.body,
+          redactionOverride: transcriptRedactionOverride,
+        });
+      }
+    },
     statusSink: async (observation) => {
       // Translate incoming raw Meta wamid -> opaque core HMAC token via protected desk_meta_message_ids.
       const opaqueId = await getOpaqueMetaProviderMessageId(options.db, {
@@ -495,6 +518,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await migrateCaseIntakeSessions(db, "up");
   await migrateLlmUnderstandingTraces(db, "up");
   await migrateCleanSyntheticFaqPrefix(db, "up");
+  await migrateClarifyingIntakePrecase(db, "up");
 }
 
 async function main(): Promise<void> {
@@ -701,6 +725,17 @@ async function main(): Promise<void> {
       automation: (await isAutomationEnabled(db, event.environment)) ? "auto" : "human",
       firstContact: false,
     }),
+    onBeforeCommit: async (trx, { event, input, transcriptRedactionOverride }) => {
+      if (event.text_ref && input.transcript) {
+        await storeProtectedTranscript(trx as unknown as Kysely<PersistenceDatabase>, {
+          text_ref: event.text_ref,
+          conversation_id: event.conversation_id,
+          environment: event.environment,
+          body: input.transcript.body,
+          redactionOverride: transcriptRedactionOverride,
+        });
+      }
+    },
   });
 
   const ingress = createWahaIngress(

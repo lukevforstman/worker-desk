@@ -183,7 +183,9 @@ export interface AdminHealthConfig {
 interface MigrationCheckSpec {
   readonly id: string;
   readonly tables: readonly string[];
-  /** Optional read-only seed marker in faq_cards.updated_by for data-only migrations (0007-0009). */
+  /** Optional column checks for schema-altering migrations on existing tables (e.g. 0013). */
+  readonly columns?: readonly { readonly table: string; readonly column: string }[];
+  /** Optional read-only seed marker in faq_cards.updated_by for data-only migrations (0007-0009, 0012). */
   readonly faqSeedUpdatedBy?: string;
 }
 
@@ -203,6 +205,15 @@ const MIGRATION_TABLE_CHECKS: readonly MigrationCheckSpec[] = [
     id: "0012_clean_synthetic_faq_prefix",
     tables: ["public.faq_cards"],
     faqSeedUpdatedBy: "seed:migration-0012-clean-synthetic-prefix",
+  },
+  {
+    id: "0013_clarifying_intake_precase",
+    tables: ["public.case_intake_sessions", "public.case_intake_answers"],
+    columns: [
+      { table: "case_intake_sessions", column: "mode" },
+      { table: "case_intake_sessions", column: "resolved_faq_card_id" },
+      { table: "case_intake_sessions", column: "initial_text_redacted" },
+    ],
   },
 ];
 
@@ -512,6 +523,23 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
         if (!res.rows[0]?.exists) {
           allPresent = false;
           break;
+        }
+      }
+      if (allPresent && m.columns && m.columns.length > 0) {
+        for (const col of m.columns) {
+          const colRes = await sql<{ exists: boolean }>`
+            SELECT EXISTS (
+              SELECT 1
+              FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND table_name = ${col.table}
+                AND column_name = ${col.column}
+            ) AS exists
+          `.execute(cfg.db);
+          if (!colRes.rows[0]?.exists) {
+            allPresent = false;
+            break;
+          }
         }
       }
       if (allPresent && m.faqSeedUpdatedBy) {

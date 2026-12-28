@@ -450,7 +450,7 @@ test("Slice 4 Admin UI: strictly GET-only, shows aggregate Conversations & Cases
     services: { desk: { status: "ok", port: 3000 }, postgres: { status: "ok", latency_ms: 3 }, telegram_webhook: { status: "ok", http_status: 200 }, waha_bridge: { status: "ok", http_status: 200 } },
     telegram_webhook_info: { status: "ok", url_configured: true, url_host: "desk.example.invalid", url_path: "/webhooks/telegram", pending_update_count: 0, has_last_error: false, last_error_date: null, last_error_message: null },
     transports: { telegram_enabled: true, telegram_bot_handle: "@TestBot", whatsapp_transport: "waha", meta_cloud_configured: false },
-    migrations: { total: 12, applied_count: 12, pending_count: 0, applied: ["0001_slice_1_persistence"], pending: [] },
+    migrations: { total: 13, applied_count: 13, pending_count: 0, applied: ["0001_slice_1_persistence"], pending: [] },
     bot: { status: "on", automation_enabled: true, updated_at: "2026-12-26T16:00:00.000Z" },
     classifier: { mode: "off", model: null, last_latency_ms: null, last_error: null, calls_total: 0 },
     intake: { enabled: false, table_present: true, active_sessions: 0, completed_total: 0, timed_out_total: 0, stopped_by_takeover_total: 0, stopped_by_worker_total: 0, preempted_total: 0 },

@@ -30,8 +30,15 @@ import { claimCaseWithTakeover } from "../core/cases/takeover.ts";
 import {
   getBulkCaseIntakeBadges,
   getCaseIntakeSummary,
+  getConversationIntakeSummary,
+  stopActiveIntakeForConversationInTx,
 } from "../core/intake/intake-store.ts";
-import { sanitizeTranscriptForStorage } from "../core/policy/policy-engine.ts";
+import {
+  REDACTED_HEALTH_TRANSCRIPT_TEXT,
+  REDACTED_SENSITIVE_TRANSCRIPT_TEXT,
+  sanitizeTranscriptForStorage,
+} from "../core/policy/policy-engine.ts";
+import type { TranscriptRedactionOverride } from "../core/routing/decision-gate.ts";
 import {
   migrateTriageTaskDeskV1,
   type CaseQueue,
@@ -567,13 +574,32 @@ export async function backfillWorkerProfileMasks(
 
 export async function storeProtectedTranscript(
   db: Kysely<PersistenceDatabase>,
-  input: { text_ref: string; conversation_id: string; environment: Environment; body: string; created_at?: string },
+  input: {
+    text_ref: string;
+    conversation_id: string;
+    environment: Environment;
+    body: string;
+    created_at?: string;
+    redactionOverride?: TranscriptRedactionOverride;
+  },
 ): Promise<void> {
   const sanitized = sanitizeTranscriptForStorage(input.body);
+  const body =
+    input.redactionOverride === "sensitive_identifier"
+      ? REDACTED_SENSITIVE_TRANSCRIPT_TEXT
+      : input.redactionOverride === "health_details"
+        ? REDACTED_HEALTH_TRANSCRIPT_TEXT
+        : sanitized.body;
   await sql`
     INSERT INTO desk_transcripts (text_ref, conversation_id, environment, body, created_at)
-    VALUES (${input.text_ref}, ${input.conversation_id}, ${input.environment}, ${sanitized.body}, ${input.created_at ?? new Date().toISOString()}::timestamptz)
-    ON CONFLICT (text_ref) DO NOTHING
+    VALUES (${input.text_ref}, ${input.conversation_id}, ${input.environment}, ${body}, ${input.created_at ?? new Date().toISOString()}::timestamptz)
+    ON CONFLICT (text_ref) DO UPDATE SET body = CASE
+      WHEN desk_transcripts.body = ${REDACTED_SENSITIVE_TRANSCRIPT_TEXT} OR desk_transcripts.body = ${REDACTED_HEALTH_TRANSCRIPT_TEXT}
+        THEN desk_transcripts.body
+      WHEN EXCLUDED.body = ${REDACTED_SENSITIVE_TRANSCRIPT_TEXT} OR EXCLUDED.body = ${REDACTED_HEALTH_TRANSCRIPT_TEXT}
+        THEN EXCLUDED.body
+      ELSE desk_transcripts.body
+    END
   `.execute(db);
 }
 
@@ -2072,7 +2098,14 @@ async function buildConversationMirrorData(
 
   const caseIdByEventId = new Map<string, string>();
   const unauthorizedEventIds = new Set<string>();
+  const restrictedCaseIds = new Set<string>(
+    allCases.filter((c) => c.visibility === "restricted").map((c) => c.case_id),
+  );
+  const restrictedEventIdsForAdmin = new Set<string>();
   for (const link of caseEventLinks) {
+    if (restrictedCaseIds.has(link.case_id)) {
+      restrictedEventIdsForAdmin.add(link.event_id);
+    }
     if (unauthorizedCaseIds.has(link.case_id)) {
       unauthorizedEventIds.add(link.event_id);
     } else if (!caseIdByEventId.has(link.event_id)) {
@@ -2101,7 +2134,7 @@ async function buildConversationMirrorData(
     }
   }
 
-  const [sysRepliesRaw, decisionRowsRaw, staffRepliesRaw, tgTableProbe, understandingTracesRaw] = await Promise.all([
+  const [sysRepliesRaw, decisionRowsRaw, staffRepliesRaw, tgTableProbe, understandingTracesRaw, convIntakeSummary] = await Promise.all([
     sql<{
       effect_id: string;
       event_id: string;
@@ -2179,6 +2212,11 @@ async function buildConversationMirrorData(
         to_regclass('public.desk_telegram_updates') IS NOT NULL AS has_updates
     `.execute(db),
     listLlmUnderstandingTracesForConversation(db, conv.conversation_id),
+    getConversationIntakeSummary(
+      db,
+      conv.conversation_id,
+      opts.mode === "admin" ? restrictedCaseIds : unauthorizedCaseIds,
+    ),
   ]);
 
   const understandingByEventId = new Map<string, ConversationUnderstandingTrace>();
@@ -2349,12 +2387,15 @@ async function buildConversationMirrorData(
       const providerTs = toIsoOrNullShared(typeof eEnv.provider_timestamp === "string" ? eEnv.provider_timestamp : null);
       const receivedTs = toIsoOrNullShared(typeof eEnv.received_at === "string" ? eEnv.received_at : null);
       const transcriptBody = ref ? trMap.get(ref) : undefined;
+      const adminScrubbed = opts.mode === "admin" && restrictedEventIdsForAdmin.has(ev.event_id);
       return {
         id: `ev-${ev.event_id}`,
         kind: "worker" as const,
         at: providerTs ?? receivedTs ?? new Date().toISOString(),
         actor: workerProfile.display_name,
-        body: transcriptBody ?? (attachmentPresent ? "" : "[Protected transcript unavailable]"),
+        body: adminScrubbed
+          ? "[Restricted queue transcript withheld per I7]"
+          : (transcriptBody ?? (attachmentPresent ? "" : "[Protected transcript unavailable]")),
         text_ref: ref,
         attachment_present: attachmentPresent,
         message_type: messageType,
@@ -2408,7 +2449,20 @@ async function buildConversationMirrorData(
   for (const row of decisionRowsRaw.rows) {
     if (unauthorizedEventIds.has(row.event_id)) continue;
     const dec = row.decision_envelope ?? {};
-    const decQueue = typeof dec.queue === "string" ? dec.queue : null;
+    const decCase =
+      dec.case && typeof dec.case === "object" ? (dec.case as Record<string, unknown>) : null;
+    const decQueue =
+      typeof decCase?.queue === "string"
+        ? decCase.queue
+        : typeof dec.queue === "string"
+          ? dec.queue
+          : null;
+    const decSupId =
+      typeof decCase?.sup_id === "string"
+        ? decCase.sup_id
+        : typeof dec.sup_id === "string"
+          ? dec.sup_id
+          : null;
     const linkedCaseId =
       (row.reply_case_id && !unauthorizedCaseIds.has(row.reply_case_id) ? row.reply_case_id : null) ??
       caseIdByEventId.get(row.event_id) ??
@@ -2425,7 +2479,12 @@ async function buildConversationMirrorData(
       dec.validation && typeof dec.validation === "object" && typeof (dec.validation as Record<string, unknown>).result === "string"
         ? String((dec.validation as Record<string, unknown>).result)
         : null;
-    const faqObj = dec.faq && typeof dec.faq === "object" ? (dec.faq as Record<string, unknown>) : null;
+    const faqObj =
+      dec.faq_ref && typeof dec.faq_ref === "object"
+        ? (dec.faq_ref as Record<string, unknown>)
+        : dec.faq && typeof dec.faq === "object"
+          ? (dec.faq as Record<string, unknown>)
+          : null;
     const faqCardId =
       row.reply_faq_card_id ??
       (typeof faqObj?.card_id === "string" ? faqObj.card_id : null) ??
@@ -2438,7 +2497,7 @@ async function buildConversationMirrorData(
       source: rawSource,
       validation_result: validation,
       faq_card_id: faqCardId,
-      sup_id: typeof dec.sup_id === "string" ? dec.sup_id : null,
+      sup_id: decSupId,
       queue: decQueue,
       reply_state: row.reply_state ?? null,
       error_code: row.reply_error_code ?? null,
@@ -2482,6 +2541,7 @@ async function buildConversationMirrorData(
     })),
     timeline,
     decision_trace: decisionTrace,
+    intake_summary: convIntakeSummary,
   };
 }
 
@@ -2902,7 +2962,7 @@ export async function escalateConversationToCase(
         jsonb_set(pe.envelope, '{state}', '"suppressed"'::jsonb),
         '{history}',
         COALESCE(pe.envelope->'history', '[]'::jsonb) || jsonb_build_array(
-          jsonb_build_object('state', 'suppressed', 'source', 'takeover', 'at', ${input.at}::text)
+          jsonb_build_object('state', 'suppressed', 'source', 'core', 'at', ${input.at}::text)
         )
       )
       FROM persistence_events ev
@@ -2915,6 +2975,12 @@ export async function escalateConversationToCase(
         AND pe.envelope->>'kind' IN ('faq', 'follow_up')
       RETURNING pe.effect_id
     `.execute(trx);
+
+    await stopActiveIntakeForConversationInTx(trx, {
+      conversationId: conv.conversation_id,
+      status: "stopped_by_takeover",
+      at: input.at,
+    });
 
     await trx
       .insertInto("case_triage_meta")

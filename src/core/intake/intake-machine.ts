@@ -1,7 +1,10 @@
 // Spec Kit 001-worker-intake-conversation — Pure Deterministic Intake State Machine (T-1).
 // Zero DB or network calls; reuses src/core/policy/policy-engine.ts for every safety,
 // sick, handoff, attachment, PII, non-English, and GDPR transcript redaction check.
+import type { ModelClassification } from "../ai/model-provider.ts";
 import {
+  containsSensitiveIdentifier,
+  detectPersonalProblemTopic,
   evaluatePreRoutingPolicy,
   isLikelyNonEnglishMessage,
   isSickLeaveConcern,
@@ -19,6 +22,8 @@ import {
   type IntakeTopic,
 } from "./intake-cards.ts";
 
+export type IntakeSessionMode = "post_case_triage" | "clarify_for_faq";
+
 export type IntakeSessionStatus =
   | "active"
   | "completed"
@@ -29,10 +34,13 @@ export type IntakeSessionStatus =
 
 export interface ActiveIntakeSessionSnapshot {
   session_id: string;
-  case_id: string;
+  case_id: string | null;
   conversation_id: string;
   topic: IntakeTopic;
   card_id: string;
+  mode?: IntakeSessionMode;
+  resolved_faq_card_id?: string | null;
+  initial_text_redacted?: string;
   status: IntakeSessionStatus;
   current_step: number;
   max_steps: number;
@@ -72,7 +80,12 @@ const SKIP_PHRASES = new Set([
   "no more questions",
 ]);
 
-function isNonEnglishInput(input: {
+export function isSkipPhrase(rawText: string): boolean {
+  const norm = normalizePolicyText(rawText);
+  return norm !== "" && SKIP_PHRASES.has(norm);
+}
+
+export function isNonEnglishInput(input: {
   rawText: string;
   localeHint?: string | null;
   contextLocale?: string | null;
@@ -82,6 +95,27 @@ function isNonEnglishInput(input: {
   if (ctx !== "" && ctx !== "en") return true;
   if (hint !== "" && hint !== "en") return true;
   return isLikelyNonEnglishMessage(input.rawText);
+}
+
+/**
+ * Single central clarifying-intake eligibility gate (Ponytail OD-2, FR-007).
+ * Allows clarifying intake ONLY when ALL are true:
+ *   - needs_intake === true with an approved intake_question_id
+ *   - card_id === null (no direct FAQ match)
+ *   - language === "en" (D3 / DEC-02)
+ *   - zero risk_flags
+ *   - type is strictly "faq_question" or "unknown"
+ */
+export function isClassificationEligibleForClarifyingIntake(
+  classification: ModelClassification | null | undefined,
+): boolean {
+  if (!classification) return false;
+  if (classification.needs_intake !== true) return false;
+  if (!classification.intake_question_id) return false;
+  if (classification.card_id !== null) return false;
+  if (classification.language !== "en") return false;
+  if (classification.risk_flags.length > 0) return false;
+  return classification.type === "faq_question" || classification.type === "unknown";
 }
 
 /**
@@ -124,6 +158,9 @@ export function evaluateTurn1Intake(input: Turn1IntakeInput): Turn1IntakePlan | 
   if (input.conversationAutomationState === "human") return null;
   if (input.attachmentPresent) return null;
   if (isNonEnglishInput(input)) return null;
+  // D-02 & D-10: Sensitive PII (BSN/IBAN/ID) and general complaints (fired/harassment/bullying) NEVER start intake.
+  if (containsSensitiveIdentifier(input.rawText)) return null;
+  if (detectPersonalProblemTopic(input.rawText) === "complaint") return null;
 
   const card = getIntakeCardForSupId(input.supId);
   if (!card) return null;
