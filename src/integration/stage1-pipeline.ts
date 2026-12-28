@@ -381,6 +381,7 @@ async function applyPriorCloseInTx(
   input: {
     priorClose: PriorCloseSpec;
     conversationId: string;
+    excludeLinkCaseId?: string | null;
     at: string;
   },
 ): Promise<void> {
@@ -390,6 +391,7 @@ async function applyPriorCloseInTx(
       conversationId: input.conversationId,
       nowIso: input.at,
       requireExpired: true,
+      excludeLinkCaseId: input.excludeLinkCaseId,
     });
     if (expired) return;
   }
@@ -1025,6 +1027,7 @@ async function applyCaseSessionOpInTx(
         await applyPriorCloseInTx(trx, {
           priorClose: sessionOp.priorClose,
           conversationId: event.conversation_id,
+          excludeLinkCaseId: !converged ? caseId : null,
           at: createdAtIso,
         });
       }

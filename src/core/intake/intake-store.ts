@@ -619,6 +619,7 @@ export async function expirePrecaseSessionToSup11InTx(
     conversationId: string;
     nowIso: string;
     requireExpired?: boolean;
+    excludeLinkCaseId?: string | null;
   },
 ): Promise<boolean> {
   if (!(await hasCaseIntakeTables(trx))) return false;
@@ -790,10 +791,13 @@ export async function expirePrecaseSessionToSup11InTx(
     .onConflict((oc) => oc.column("event_id").doNothing())
     .execute();
 
-  const existingOwner = await sql<{ session_id: string }>`
-    SELECT session_id FROM case_intake_sessions WHERE case_id = ${targetCaseId} LIMIT 1
-  `.execute(trx);
-  const linkCaseId = existingOwner.rows[0] ? null : targetCaseId;
+  const excluded = Boolean(input.excludeLinkCaseId && input.excludeLinkCaseId === targetCaseId);
+  const existingOwner = excluded
+    ? { rows: [] }
+    : await sql<{ session_id: string }>`
+        SELECT session_id FROM case_intake_sessions WHERE case_id = ${targetCaseId} LIMIT 1
+      `.execute(trx);
+  const linkCaseId = excluded || existingOwner.rows[0] ? null : targetCaseId;
 
   await sql`
     UPDATE case_intake_sessions

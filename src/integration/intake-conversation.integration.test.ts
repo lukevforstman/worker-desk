@@ -127,6 +127,7 @@ const BSUIDS = [
   "BSUID-PNY-EXPFAQ",
   "BSUID-PNY-DBLTK",
   "BSUID-PNY-DBLKS",
+  "BSUID-PNY-EXPPOST",
 ];
 
 const metaConfig: MetaAdapterConfig = {
@@ -2068,7 +2069,7 @@ test("15. ENG-04 Blocker 1 & Blocker 2 PG proofs: pre-sweep expired session (sta
     .execute();
   assert.equal(dblKsReplies2.length, 0);
 
-  // Restore kill switch ON and validate all persisted envelopes against frozen contracts
+  // Restore kill switch ON before 15e and final contract validations
   const ctrlRestore = await getAutomationControl(db, "staging");
   await setAutomationEnabled(db, {
     environment: "staging",
@@ -2077,6 +2078,114 @@ test("15. ENG-04 Blocker 1 & Blocker 2 PG proofs: pre-sweep expired session (sta
     actor: "staff-joost",
     at: currentNow.toISOString(),
   });
+
+  // 15e. Residual Blocker 1: Pre-sweep expired pre-case S1 + unmatched EN under CLASSIFIER_MODE=off
+  //      with intake enabled -> start_post_case opens SUP-11 C_new, links Turn 1 event to C_new
+  //      (source_event_ids + persistence_case_events), marks S1 timed_out with case_id=NULL,
+  //      and inserts active S2 (case_id=C_new) so Q1 has a live backing session.
+  nextCls = makeCls({
+    type: "unknown",
+    topic: "housing",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-HOUSING-V1",
+    reason_code: "ambiguous_intent_needs_intake",
+  });
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_EXPPOST_1", "BSUID-PNY-EXPPOST", "question about my housing")));
+  await dispatchAll(sent);
+  const expPostEv1 = await db
+    .selectFrom("persistence_events")
+    .select(["event_id", "conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_EXPPOST_1")
+    .executeTakeFirstOrThrow();
+  const expPostS1 = await db
+    .selectFrom("case_intake_sessions")
+    .select(["session_id", "status", "case_id"])
+    .where("conversation_id", "=", expPostEv1.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(expPostS1.status, "active");
+  assert.equal(expPostS1.case_id, null);
+
+  // Advance clock past 15m WITHOUT running timer sweep, then send unmatched EN under CLASSIFIER_MODE=off
+  currentNow = new Date(currentNow.getTime() + INTAKE_TIMEOUT_MS + 5_000);
+  const ingressOff = await makeIngress(true, { classifier: { mode: "off", provider } });
+  const genCard = APPROVED_INTAKE_CARDS.find((c) => c.card_id === "INTAKE-GENERAL-V1")!;
+  const sentBeforeExpPost = sent.length;
+  const expPostRes2 = await ingressOff(
+    signedMeta(makeTextPayload("wamid.PNY_EXPPOST_2", "BSUID-PNY-EXPPOST", "I have a question about my onboarding")),
+  );
+  assert.equal(expPostRes2.status, 200);
+  await dispatchAll(sent);
+  assert.equal(sent.length, sentBeforeExpPost + 1, "start_post_case must send INTAKE-GENERAL-V1 Q1");
+  assert.equal(sent.at(-1)!.kind, "acknowledgment");
+  assert.equal(sent.at(-1)!.text, genCard.questions[0]!.prompt);
+
+  const expPostEv2 = await db
+    .selectFrom("persistence_events")
+    .select(["event_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_EXPPOST_2")
+    .executeTakeFirstOrThrow();
+  const expPostCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", expPostEv1.conversation_id)
+    .execute();
+  assert.equal(expPostCases.length, 1, "Must open exactly 1 SUP-11 case C_new");
+  const cNew = expPostCases[0]!;
+  assert.equal(cNew.sup_id, "SUP-11");
+  const cNewSources = ((cNew.envelope as Record<string, unknown>).source_event_ids ?? []) as string[];
+  assert.equal(cNewSources.includes(expPostEv1.event_id), true, "Turn 1 event must be in C_new source_event_ids");
+  assert.equal(cNewSources.includes(expPostEv2.event_id), true, "Turn 2 event must be in C_new source_event_ids");
+  const expPostLinks = await db
+    .selectFrom("persistence_case_events")
+    .select(["event_id", "case_id"])
+    .where("conversation_id", "=", expPostEv1.conversation_id)
+    .execute();
+  assert.equal(
+    expPostLinks.some((l) => l.event_id === expPostEv1.event_id && l.case_id === cNew.case_id),
+    true,
+    "Turn 1 event must be linked to C_new in persistence_case_events",
+  );
+  assert.equal(
+    expPostLinks.some((l) => l.event_id === expPostEv2.event_id && l.case_id === cNew.case_id),
+    true,
+    "Turn 2 event must be linked to C_new in persistence_case_events",
+  );
+
+  const expPostSessions = await db
+    .selectFrom("case_intake_sessions")
+    .selectAll()
+    .where("conversation_id", "=", expPostEv1.conversation_id)
+    .orderBy("created_at", "asc")
+    .execute();
+  assert.equal(expPostSessions.length, 2, "S2 MUST be inserted (never dropped by UNIQUE(case_id) conflict with S1)");
+  assert.equal(expPostSessions[0]!.session_id, expPostS1.session_id);
+  assert.equal(expPostSessions[0]!.status, "timed_out");
+  assert.equal(expPostSessions[0]!.case_id, null, "S1 must keep case_id=NULL so C_new belongs to S2");
+  assert.equal(expPostSessions[1]!.status, "active");
+  assert.equal(expPostSessions[1]!.mode, "post_case_triage");
+  assert.equal(expPostSessions[1]!.card_id, "INTAKE-GENERAL-V1");
+  assert.equal(expPostSessions[1]!.case_id, cNew.case_id);
+
+  // Answering S2 completes the backing session cleanly with handoff_text
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  const sentBeforeExpPost3 = sent.length;
+  const expPostRes3 = await ingressOff(
+    signedMeta(makeTextPayload("wamid.PNY_EXPPOST_3", "BSUID-PNY-EXPPOST", "It is about my schedule next week")),
+  );
+  assert.equal(expPostRes3.status, 200);
+  await dispatchAll(sent);
+  assert.equal(sent.length, sentBeforeExpPost3 + 1);
+  assert.equal(sent.at(-1)!.kind, "follow_up");
+  assert.equal(sent.at(-1)!.text, genCard.handoff_text);
+  const expPostS2After = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status"])
+    .where("session_id", "=", expPostSessions[1]!.session_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(expPostS2After.status, "completed");
+
   for (const d of await db.selectFrom("persistence_decisions").select(["envelope"]).execute()) {
     assert.equal(validateActionContract(d.envelope), true, `action.schema.json violation: ${JSON.stringify(validateActionContract.errors)}`);
   }
