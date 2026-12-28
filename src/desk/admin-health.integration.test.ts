@@ -1758,7 +1758,8 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
     const caseEffects = effects.filter((e) => e.kind === "case");
     assert.equal(caseEffects.length, 1, "Shadow mode must keep normal SUP-11 human case");
     assert.equal(replyEffects.length, 1, "Shadow mode must send normal hold notice only");
-    const replyEnv = JSON.parse(String(replyEffects[0]!.envelope)) as { kind: string };
+    const rawReplyEnv = replyEffects[0]!.envelope;
+    const replyEnv = (typeof rawReplyEnv === "string" ? JSON.parse(rawReplyEnv) : rawReplyEnv) as { kind: string };
     assert.equal(replyEnv.kind, "acknowledgment", "Shadow mode must NEVER change worker reply to FAQ");
 
     // Verify persisted redacted trace has mode=shadow, card_id=FAQ-PAY-DAY, applied=false
