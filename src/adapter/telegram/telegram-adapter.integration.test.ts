@@ -44,6 +44,7 @@ import { createMetaTemplateSender } from "../meta/meta-outbound.ts";
 import { FIXTURES, PHONE_NUMBER_ID, WABA, config as metaTestConfig, fixture as metaFixture, sign as signMeta } from "../meta/test-support.ts";
 import { loadTelegramConfigFromEnv, validateTelegramConfig } from "./config.ts";
 import {
+  TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
   deriveTelegramCallbackSecret,
   signTelegramCallbackData,
   type TelegramInlineKeyboardMarkup,
@@ -2717,8 +2718,9 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     assert.ok(
       mockTg.requests.some(
         (r) =>
-          r.url.endsWith("/editMessageReplyMarkup") &&
+          r.url.endsWith("/editMessageText") &&
           r.body.message_id === menuMsgId &&
+          r.body.text === "Bot\n\nSelected: Pay" &&
           JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
       ),
     );
@@ -2730,11 +2732,20 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     const clarifyMsgId = nextMsgId;
     const payslipCbData = findButtonData(clarifyKb, "Payslip");
 
-    // Tap Payslip -> serves approved FAQ-PAYSLIP-LOCATION with After-FAQ keyboard (0 cases!)
+    // Tap Payslip -> edits clarifying prompt with "Selected: Payslip" + serves approved FAQ-PAYSLIP-LOCATION with After-FAQ keyboard (0 cases!)
     const payslipTap = await postHook(makeCb(99004, "cq-payslip", w1Chat, w1Chat, clarifyMsgId, payslipCbData));
     assert.equal(payslipTap.outcome, "committed");
     await new Promise((r) => setTimeout(r, 80));
     assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageText") &&
+          r.body.message_id === clarifyMsgId &&
+          r.body.text === "Bot\n\nSelected: Payslip" &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+    );
 
     const faqSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w1Chat).at(-1);
     assert.ok(faqSend && String(faqSend.body.text).includes("worker portal"));
@@ -2744,15 +2755,33 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     const solvedCbData = findButtonData(faqKb, "Solved");
     const stillHumanCbData = findButtonData(faqKb, "Still need human");
 
-    // Tap Solved -> callback_solved, clears keyboard, 0 cases
+    // Tap Solved -> edits FAQ message with "Selected: Solved", sends exact approved closing message (no keyboard), 0 cases
+    const sendsBeforeSolved = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
     const solvedTap = await postHook(makeCb(99005, "cq-solved", w1Chat, w1Chat, faqMsgId, solvedCbData));
     assert.equal(solvedTap.outcome, "callback_solved");
     assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageText") &&
+          r.body.message_id === faqMsgId &&
+          r.body.text === "Bot\n\nSelected: Solved" &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+    );
+    const closingSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).at(-1);
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length, sendsBeforeSolved + 1);
+    assert.equal(closingSend?.body.text, TELEGRAM_FAQ_SOLVED_CLOSING_TEXT);
+    assert.equal(closingSend?.body.reply_markup, undefined);
 
-    // Duplicate/second tap on SAME FAQ message ("Still need human") -> replay, 0 cases!
+    // Duplicate/second tap on SAME FAQ message ("Still need human") -> replay, 0 cases, 0 second closing message, 0 editMessageText!
+    const editsBeforeDup = mockTg.requests.filter((r) => r.url.endsWith("/editMessageText")).length;
+    const sendsBeforeDup = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
     const dupTap = await postHook(makeCb(99006, "cq-dup", w1Chat, w1Chat, faqMsgId, stillHumanCbData));
     assert.equal(dupTap.outcome, "replay");
     assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/editMessageText")).length, editsBeforeDup);
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length, sendsBeforeDup);
 
     // Stale/expired callback (>15m later) -> ignored_callback_expired, 0 cases
     const expiredTap = await postHook(
@@ -2866,6 +2895,15 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     const w3HumanTap = await postHook(makeCb(99021, "cq-w3-human", w3Chat, w3Chat, w3FaqMsgId, w3HumanCb));
     assert.equal(w3HumanTap.outcome, "committed");
     await new Promise((r) => setTimeout(r, 80));
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageText") &&
+          r.body.message_id === w3FaqMsgId &&
+          r.body.text === "Bot\n\nSelected: Still need human" &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+    );
     const allCases = await db.selectFrom("persistence_cases").selectAll().execute();
     assert.ok(allCases.some((c) => c.sup_id === "SUP-10"), "Still need human must open SUP-10 case");
 

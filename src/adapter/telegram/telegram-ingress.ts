@@ -21,6 +21,7 @@ import {
   APPROVED_TELEGRAM_CALLBACK_ACKS,
   TELEGRAM_CALLBACK_DEFAULT_TTL_SECONDS,
   deriveTelegramCallbackSecret,
+  formatSelectedButtonMessageText,
   resolveTelegramButtonAction,
   verifyTelegramCallbackData,
 } from "./telegram-buttons.ts";
@@ -116,7 +117,7 @@ export interface TelegramBotNoticeInput {
   conversationId: string;
   text: string;
   idempotencyKey: string;
-  noticeKind: "disclosure" | "optout";
+  noticeKind: "disclosure" | "optout" | "callback_solved";
 }
 
 export interface TelegramIntakeMeta {
@@ -274,6 +275,8 @@ export interface TelegramIngressDeps {
   answerCallbackQuery?: (input: { callbackQueryId: string; text?: string }) => Promise<boolean | void>;
   /** Removes inline keyboard from the tapped Telegram message via editMessageReplyMarkup. */
   clearInlineKeyboard?: (input: { rawChatId: string; messageId: number }) => Promise<boolean | void>;
+  /** Edits the tapped bot message text to append "Selected: <label>" and remove inline buttons. */
+  editMessageSelected?: (input: { rawChatId: string; messageId: number; text: string }) => Promise<boolean | void>;
   newEventId?: () => string;
   now?: () => Date;
 }
@@ -944,6 +947,7 @@ export function createTelegramIngress(
     rawChatId: string;
     rawUserId: string;
     messageId: number;
+    originalMessageText?: string;
     msgDate: unknown;
     locale: TelegramLocale;
     workerRef: string;
@@ -956,6 +960,7 @@ export function createTelegramIngress(
       rawChatId,
       rawUserId,
       messageId,
+      originalMessageText,
       msgDate,
       locale,
       workerRef,
@@ -995,11 +1000,19 @@ export function createTelegramIngress(
           ackText?: string;
         }
       | {
+          kind: "solved";
+          response: TelegramIngressResponse;
+          ackText: string;
+          selectedLabel: string;
+          closingText: string;
+        }
+      | {
           kind: "committed";
           event: InboundEvent;
           transcript: Transcript;
           receipt: DurableReceipt;
           ackText: string;
+          selectedLabel: string;
           tryDisclosure: boolean;
           disclosureLocale: TelegramLocale;
           disclosureKey: string;
@@ -1124,8 +1137,10 @@ export function createTelegramIngress(
           return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
         }
         return {
-          kind: "ack_clear",
+          kind: "solved",
           ackText: resolution.ackText,
+          selectedLabel: resolution.label,
+          closingText: resolution.closingText,
           response: { status: 200, outcome: "callback_solved", disclosure_sent: false },
         };
       }
@@ -1235,6 +1250,7 @@ export function createTelegramIngress(
         transcript,
         receipt,
         ackText: resolution.ackText,
+        selectedLabel: resolution.label,
         tryDisclosure: !routeState?.disclosureDeliveredAt,
         disclosureLocale: routeState?.disclosureLocale ?? locale,
         disclosureKey: routeState?.disclosureNoticeKey ?? disclosureKey,
@@ -1245,17 +1261,60 @@ export function createTelegramIngress(
       return locked.response;
     }
 
-    // Phase 2 (OUTSIDE conversationLock): ack callback + remove inline keyboard from tapped message.
+    async function applySelectedEditOrClear(selectedLabel: string): Promise<void> {
+      const editedText = formatSelectedButtonMessageText(originalMessageText, selectedLabel);
+      if (editedText && deps.editMessageSelected) {
+        const edited = await deps
+          .editMessageSelected({ rawChatId, messageId, text: editedText })
+          .catch(() => false);
+        if (edited === true) {
+          return;
+        }
+      }
+      if (deps.clearInlineKeyboard) {
+        await deps.clearInlineKeyboard({ rawChatId, messageId }).catch(() => {});
+      }
+    }
+
+    // Phase 2 (OUTSIDE conversationLock): ack toast + edit/clear tapped message.
     const ackText = locked.ackText;
     if (deps.answerCallbackQuery) {
       await deps.answerCallbackQuery({ callbackQueryId, text: ackText }).catch(() => {});
     }
-    if (deps.clearInlineKeyboard) {
-      await deps.clearInlineKeyboard({ rawChatId, messageId }).catch(() => {});
-    }
 
     if (locked.kind === "ack_clear") {
+      if (deps.clearInlineKeyboard) {
+        await deps.clearInlineKeyboard({ rawChatId, messageId }).catch(() => {});
+      }
       return locked.response;
+    }
+
+    if (locked.kind === "solved") {
+      await applySelectedEditOrClear(locked.selectedLabel);
+      if (deps.sendBotNotice) {
+        try {
+          await deps.sendBotNotice({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            text: locked.closingText,
+            idempotencyKey: `tg:cb_solved:${resolved.environment}:${resolved.inboxId}:${conversationId}:${messageId}`,
+            noticeKind: "callback_solved",
+          });
+        } catch {
+          // Callback solved receipt is already durably committed.
+        }
+      }
+      return locked.response;
+    }
+
+    if (locked.receipt.status === "replay") {
+      if (deps.clearInlineKeyboard) {
+        await deps.clearInlineKeyboard({ rawChatId, messageId }).catch(() => {});
+      }
+    } else {
+      await applySelectedEditOrClear(locked.selectedLabel);
     }
 
     let disclosureSent = false;
@@ -1345,6 +1404,7 @@ export function createTelegramIngress(
         rawChatId,
         rawUserId,
         messageId: cqMsg.message_id,
+        originalMessageText: typeof cqMsg.text === "string" ? cqMsg.text : undefined,
         msgDate: cqMsg.date,
         locale,
         workerRef,

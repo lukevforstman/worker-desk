@@ -334,6 +334,7 @@ export interface TelegramCallbackResponderConfig {
 export interface TelegramCallbackResponder {
   answerCallbackQuery: (input: { callbackQueryId: string; text?: string }) => Promise<boolean>;
   clearInlineKeyboard: (input: { rawChatId: string; messageId: number }) => Promise<boolean>;
+  editMessageSelected: (input: { rawChatId: string; messageId: number; text: string }) => Promise<boolean>;
 }
 
 /**
@@ -406,6 +407,17 @@ export function createTelegramCallbackResponder(
       return postTelegramMethod("editMessageReplyMarkup", {
         chat_id: Number.isSafeInteger(Number(rawChatId)) ? Number(rawChatId) : rawChatId,
         message_id: messageId,
+        reply_markup: { inline_keyboard: [] },
+      });
+    },
+    editMessageSelected: async ({ rawChatId, messageId, text }) => {
+      if (!isValidPrivateTelegramId(rawChatId) || !isPositiveSafeInt(messageId)) return false;
+      const cleanText = typeof text === "string" ? text.trim() : "";
+      if (!cleanText) return false;
+      return postTelegramMethod("editMessageText", {
+        chat_id: Number.isSafeInteger(Number(rawChatId)) ? Number(rawChatId) : rawChatId,
+        message_id: messageId,
+        text: cleanText,
         reply_markup: { inline_keyboard: [] },
       });
     },

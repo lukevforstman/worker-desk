@@ -1463,6 +1463,7 @@ export function createStage1TelegramIngress(
     getAutomationControlState: deps.getAutomationControlState,
     answerCallbackQuery: deps.answerCallbackQuery,
     clearInlineKeyboard: deps.clearInlineKeyboard,
+    editMessageSelected: deps.editMessageSelected,
     newEventId: deps.newEventId,
     now: deps.now,
   });
