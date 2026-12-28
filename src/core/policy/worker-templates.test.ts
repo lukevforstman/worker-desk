@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   APPROVED_TELEGRAM_CALLBACK_ACKS,
+  TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
   buildAfterFaqKeyboard,
   deriveTelegramCallbackSecret,
 } from "../../adapter/telegram/telegram-buttons.ts";
@@ -67,6 +68,11 @@ test("Exact approved worker notice wording: acknowledges concern, short plain En
     const issues = findWorkerTemplateDriftIssues(text);
     assert.deepEqual(issues, [], `Approved template '${key}' failed drift check: ${issues.join(", ")}`);
   }
+  assert.equal(
+    TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
+    "Glad that helped. Send a message anytime if you need more help.",
+  );
+  assert.deepEqual(findWorkerTemplateDriftIssues(TELEGRAM_FAQ_SOLVED_CLOSING_TEXT), []);
   for (const [key, text] of Object.entries(APPROVED_TELEGRAM_CALLBACK_ACKS)) {
     const issues = findWorkerTemplateDriftIssues(text);
     assert.deepEqual(issues, [], `Approved Telegram ack '${key}' failed drift check: ${issues.join(", ")}`);

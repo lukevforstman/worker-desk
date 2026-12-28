@@ -70,12 +70,15 @@ export type TelegramButtonAction =
   | "faq_human";
 
 export type TelegramButtonResolution =
-  | { kind: "faq_solved"; ackText: string }
-  | { kind: "route_text"; text: string; ackText: string };
+  | { kind: "faq_solved"; label: string; ackText: string; closingText: string }
+  | { kind: "route_text"; label: string; text: string; ackText: string };
 
 interface ButtonActionSpec {
   readonly resolution: TelegramButtonResolution;
 }
+
+export const TELEGRAM_FAQ_SOLVED_CLOSING_TEXT =
+  "Glad that helped. Send a message anytime if you need more help.";
 
 export const APPROVED_TELEGRAM_CALLBACK_ACKS = {
   solved: "Marked as solved. Send a message anytime if you need more help.",
@@ -84,71 +87,165 @@ export const APPROVED_TELEGRAM_CALLBACK_ACKS = {
   already_handled: "Already handled. Send a text message anytime if you need more help.",
 } as const;
 
+const TELEGRAM_EDIT_MESSAGE_MAX_CHARS = 4096;
+
+/**
+ * Formats the edited original Telegram bot message text by appending "Selected: <label>"
+ * cleanly without duplicating an existing selection suffix or exceeding Telegram's 4096-char cap.
+ * Returns null when no original message text is available (caller falls back to clearing markup only).
+ */
+export function formatSelectedButtonMessageText(originalText: unknown, label: string): string | null {
+  if (typeof originalText !== "string") return null;
+  const base = originalText.trim();
+  const cleanLabel = label.trim();
+  if (!base || !cleanLabel) return null;
+  if (/\nSelected:\s+\S/u.test(base)) {
+    return base.slice(0, TELEGRAM_EDIT_MESSAGE_MAX_CHARS);
+  }
+  const suffix = `\n\nSelected: ${cleanLabel}`;
+  if (base.length + suffix.length <= TELEGRAM_EDIT_MESSAGE_MAX_CHARS) {
+    return `${base}${suffix}`;
+  }
+  const maxBaseLen = Math.max(0, TELEGRAM_EDIT_MESSAGE_MAX_CHARS - suffix.length - 3);
+  return `${base.slice(0, maxBaseLen)}...${suffix}`;
+}
+
 const ACTION_SPECS: Readonly<Record<TelegramButtonAction, ButtonActionSpec>> = {
   // Main Menu
-  m_pay: { resolution: { kind: "route_text", text: "I have a question about pay", ackText: "Pay selected." } },
-  m_sick: { resolution: { kind: "route_text", text: "I am sick", ackText: "Sick report received." } },
+  m_pay: {
+    resolution: { kind: "route_text", label: "Pay", text: "I have a question about pay", ackText: "Pay selected." },
+  },
+  m_sick: {
+    resolution: { kind: "route_text", label: "Sick", text: "I am sick", ackText: "Sick report received." },
+  },
   m_housing: {
-    resolution: { kind: "route_text", text: "I have a question about housing", ackText: "Housing selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Housing",
+      text: "I have a question about housing",
+      ackText: "Housing selected.",
+    },
   },
   m_transport: {
-    resolution: { kind: "route_text", text: "I have a question about transport", ackText: "Transport selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Transport",
+      text: "I have a question about transport",
+      ackText: "Transport selected.",
+    },
   },
   m_contract: {
-    resolution: { kind: "route_text", text: "I have a question about my contract", ackText: "Contract selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Contract",
+      text: "I have a question about my contract",
+      ackText: "Contract selected.",
+    },
   },
-  m_human: { resolution: { kind: "route_text", text: "human", ackText: "Connecting to a colleague." } },
+  m_human: {
+    resolution: { kind: "route_text", label: "Human", text: "human", ackText: "Connecting to a colleague." },
+  },
 
   // Clarifying: General
-  c_gen_pay: { resolution: { kind: "route_text", text: "I have a question about pay", ackText: "Pay selected." } },
+  c_gen_pay: {
+    resolution: { kind: "route_text", label: "Pay", text: "I have a question about pay", ackText: "Pay selected." },
+  },
   c_gen_hsg: {
-    resolution: { kind: "route_text", text: "I have a question about housing", ackText: "Housing selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Housing",
+      text: "I have a question about housing",
+      ackText: "Housing selected.",
+    },
   },
   c_gen_tr: {
-    resolution: { kind: "route_text", text: "I have a question about transport", ackText: "Transport selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Transport",
+      text: "I have a question about transport",
+      ackText: "Transport selected.",
+    },
   },
   c_gen_sch: {
-    resolution: { kind: "route_text", text: "I have a question about my schedule", ackText: "Schedule selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Schedule",
+      text: "I have a question about my schedule",
+      ackText: "Schedule selected.",
+    },
   },
 
   // Clarifying: Pay (exact approved FAQ aliases)
-  c_pay_day: { resolution: { kind: "route_text", text: "when do I get paid", ackText: "Pay day selected." } },
-  c_pay_slip: { resolution: { kind: "route_text", text: "where is my payslip", ackText: "Payslip selected." } },
-  c_pay_hol: { resolution: { kind: "route_text", text: "holiday pay", ackText: "Holiday pay selected." } },
-  c_pay_tax: { resolution: { kind: "route_text", text: "tax discount", ackText: "Tax discount selected." } },
+  c_pay_day: {
+    resolution: { kind: "route_text", label: "Pay day", text: "when do I get paid", ackText: "Pay day selected." },
+  },
+  c_pay_slip: {
+    resolution: { kind: "route_text", label: "Payslip", text: "where is my payslip", ackText: "Payslip selected." },
+  },
+  c_pay_hol: {
+    resolution: { kind: "route_text", label: "Holiday pay", text: "holiday pay", ackText: "Holiday pay selected." },
+  },
+  c_pay_tax: {
+    resolution: { kind: "route_text", label: "Tax discount", text: "tax discount", ackText: "Tax discount selected." },
+  },
 
   // Clarifying: Housing
-  c_hsg_in: { resolution: { kind: "route_text", text: "housing check in time", ackText: "Check-in selected." } },
+  c_hsg_in: {
+    resolution: {
+      kind: "route_text",
+      label: "Check-in",
+      text: "housing check in time",
+      ackText: "Check-in selected.",
+    },
+  },
   c_hsg_keys: {
     resolution: {
       kind: "route_text",
+      label: "Keys / access",
       text: "I need help with housing keys or access",
       ackText: "Keys / access selected.",
     },
   },
   c_hsg_fix: {
-    resolution: { kind: "route_text", text: "I need help with a housing repair", ackText: "Repair selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Repair",
+      text: "I need help with a housing repair",
+      ackText: "Repair selected.",
+    },
   },
 
   // Clarifying: Transport
   c_tr_work: {
     resolution: {
       kind: "route_text",
+      label: "Get to work",
       text: "I have a question about getting to work",
       ackText: "Get to work selected.",
     },
   },
   c_tr_miss: {
-    resolution: { kind: "route_text", text: "pickup has not arrived", ackText: "Missed pickup selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Missed pickup",
+      text: "pickup has not arrived",
+      ackText: "Missed pickup selected.",
+    },
   },
 
   // Clarifying: Schedule
   c_sch_day1: {
-    resolution: { kind: "route_text", text: "what to bring first day", ackText: "First day selected." },
+    resolution: {
+      kind: "route_text",
+      label: "First day",
+      text: "what to bring first day",
+      ackText: "First day selected.",
+    },
   },
   c_sch_shift: {
     resolution: {
       kind: "route_text",
+      label: "Shifts / time off",
       text: "I have a question about shifts or time off",
       ackText: "Shifts / time off selected.",
     },
@@ -156,13 +253,34 @@ const ACTION_SPECS: Readonly<Record<TelegramButtonAction, ButtonActionSpec>> = {
 
   // Clarifying: Shared
   c_other: {
-    resolution: { kind: "route_text", text: "My question is about something else", ackText: "Other selected." },
+    resolution: {
+      kind: "route_text",
+      label: "Other",
+      text: "My question is about something else",
+      ackText: "Other selected.",
+    },
   },
-  c_human: { resolution: { kind: "route_text", text: "human", ackText: "Connecting to a colleague." } },
+  c_human: {
+    resolution: { kind: "route_text", label: "Human", text: "human", ackText: "Connecting to a colleague." },
+  },
 
   // After FAQ
-  faq_solved: { resolution: { kind: "faq_solved", ackText: APPROVED_TELEGRAM_CALLBACK_ACKS.solved } },
-  faq_human: { resolution: { kind: "route_text", text: "human", ackText: "Connecting to a colleague." } },
+  faq_solved: {
+    resolution: {
+      kind: "faq_solved",
+      label: "Solved",
+      ackText: APPROVED_TELEGRAM_CALLBACK_ACKS.solved,
+      closingText: TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
+    },
+  },
+  faq_human: {
+    resolution: {
+      kind: "route_text",
+      label: "Still need human",
+      text: "human",
+      ackText: "Connecting to a colleague.",
+    },
+  },
 };
 
 const VALID_ACTIONS = new Set<string>(Object.keys(ACTION_SPECS));

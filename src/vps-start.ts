@@ -360,6 +360,7 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       getAutomationControlState: (lookup) => getTelegramAutomationControlState(options.db, lookup),
       answerCallbackQuery: (input) => callbackResponder.answerCallbackQuery(input),
       clearInlineKeyboard: (input) => callbackResponder.clearInlineKeyboard(input),
+      editMessageSelected: (input) => callbackResponder.editMessageSelected(input),
       sendBotNotice: async (notice) => {
         const sender = notice.noticeKind === "optout" ? telegramOptOutSender : telegramSender;
         const result = await sender({

@@ -9,12 +9,14 @@ import { NEW_CASE_NOTICE_TEXT, SAFETY_112_NOTICE_TEXT, SICK_CASE_NOTICE_TEXT } f
 import type { DurableReceipt } from "../meta/receipt.ts";
 import {
   TELEGRAM_CALLBACK_MAX_BYTES,
+  TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
   TELEGRAM_MAX_BUTTONS_PER_ROW,
   buildAfterFaqKeyboard,
   buildClarifyingKeyboard,
   buildMainMenuKeyboard,
   buildTelegramInlineKeyboardForOutbound,
   deriveTelegramCallbackSecret,
+  formatSelectedButtonMessageText,
   resolveClarifyingCardIdFromPrompt,
   resolveTelegramButtonAction,
   signTelegramCallbackData,
@@ -717,7 +719,7 @@ test("Telegram outbound sender & callback responder: attaches reply_markup only 
   });
   assert.equal(calls[1]!.body.reply_markup, undefined);
 
-  // Callback responder calls answerCallbackQuery + editMessageReplyMarkup with empty inline_keyboard
+  // Callback responder calls answerCallbackQuery, editMessageReplyMarkup, and editMessageText (with selected text + empty inline_keyboard)
   const responder = createTelegramCallbackResponder({
     botToken: TEST_BOT_TOKEN,
     apiBaseUrl: "https://api.telegram.test",
@@ -725,10 +727,21 @@ test("Telegram outbound sender & callback responder: attaches reply_markup only 
   });
   assert.equal(await responder.answerCallbackQuery({ callbackQueryId: "cq-1", text: "Marked as solved." }), true);
   assert.equal(await responder.clearInlineKeyboard({ rawChatId: String(RAW_CHAT_ID), messageId: 901 }), true);
+  assert.equal(
+    await responder.editMessageSelected({
+      rawChatId: String(RAW_CHAT_ID),
+      messageId: 901,
+      text: "Original prompt\n\nSelected: Pay day",
+    }),
+    true,
+  );
   assert.ok(calls[2]!.url.endsWith("/answerCallbackQuery"));
   assert.equal(calls[2]!.body.callback_query_id, "cq-1");
   assert.ok(calls[3]!.url.endsWith("/editMessageReplyMarkup"));
   assert.deepEqual(calls[3]!.body.reply_markup, { inline_keyboard: [] });
+  assert.ok(calls[4]!.url.endsWith("/editMessageText"));
+  assert.equal(calls[4]!.body.text, "Original prompt\n\nSelected: Pay day");
+  assert.deepEqual(calls[4]!.body.reply_markup, { inline_keyboard: [] });
 
   // Failing fetch on callback responder returns false cleanly and never throws/leaks botToken or chat_id
   const failingResponder = createTelegramCallbackResponder({
@@ -741,4 +754,206 @@ test("Telegram outbound sender & callback responder: attaches reply_markup only 
   });
   assert.equal(await failingResponder.answerCallbackQuery({ callbackQueryId: "cq-err" }), false);
   assert.equal(await failingResponder.clearInlineKeyboard({ rawChatId: String(RAW_CHAT_ID), messageId: 901 }), false);
+  assert.equal(
+    await failingResponder.editMessageSelected({ rawChatId: String(RAW_CHAT_ID), messageId: 901, text: "Selected: Pay day" }),
+    false,
+  );
+});
+
+test("Telegram button tap feedback: edits original message with Selected label + removes buttons, keeps toast, sends Solved closing once, falls back cleanly, and leaves duplicate/stale/takeover/kill-switch unchanged", async () => {
+  // Pure helper checks
+  assert.equal(formatSelectedButtonMessageText("Ask about pay?", "Pay day"), "Ask about pay?\n\nSelected: Pay day");
+  assert.equal(
+    formatSelectedButtonMessageText("Ask about pay?\n\nSelected: Pay day", "Pay day"),
+    "Ask about pay?\n\nSelected: Pay day",
+  );
+  assert.equal(formatSelectedButtonMessageText("", "Pay day"), null);
+  assert.equal(formatSelectedButtonMessageText(undefined, "Pay day"), null);
+  const longEdit = formatSelectedButtonMessageText("a".repeat(4095), "Pay day");
+  assert.ok(longEdit && longEdit.length <= 4096 && longEdit.endsWith("\n\nSelected: Pay day"));
+
+  const currentNow = new Date("2026-12-28T07:00:00.000Z");
+  const signingSecret = deriveTelegramCallbackSecret(TEST_WEBHOOK_SECRET, TEST_WORKER_SALT);
+  const scope = makeScope();
+  const consumed = new Set<string>();
+  const controlState = { globalAutomationEnabled: true, conversationAutomationState: "auto" as "auto" | "human" };
+
+  const acks: Array<{ callbackQueryId: string; text?: string }> = [];
+  const edits: Array<{ rawChatId: string; messageId: number; text: string }> = [];
+  const clears: Array<{ rawChatId: string; messageId: number }> = [];
+  const notices: Array<{ noticeKind: string; text: string; idempotencyKey: string }> = [];
+  let failEdit = false;
+
+  const ingress = createTelegramIngress(BASE_CONFIG, {
+    now: () => currentNow,
+    callbackTtlSeconds: 900,
+    getRouteState: async () => ({
+      disclosedAt: "2026-12-28T06:59:00.000Z",
+      disclosureDeliveredAt: "2026-12-28T06:59:01.000Z",
+      disclosureLocale: "en",
+      disclosureNoticeKey: `tg:disclosure:local:${scope.inboxId}:${scope.workerRef}`,
+      disclosureState: "delivered",
+      optedOutAt: null,
+    }),
+    hasCallbackDedupeReceipt: async ({ dedupeKey }) => consumed.has(dedupeKey),
+    recordCallbackReceipt: async (input) => {
+      consumed.add(input.dedupeKey);
+    },
+    getAutomationControlState: async () => ({ ...controlState }),
+    answerCallbackQuery: async (input) => {
+      acks.push(input);
+      return true;
+    },
+    editMessageSelected: async (input) => {
+      if (failEdit) return false;
+      edits.push(input);
+      return true;
+    },
+    clearInlineKeyboard: async (input) => {
+      clears.push(input);
+      return true;
+    },
+    sendBotNotice: async (notice) => {
+      notices.push({ noticeKind: notice.noticeKind, text: notice.text, idempotencyKey: notice.idempotencyKey });
+      return true;
+    },
+    inboundSink: async (input): Promise<DurableReceipt> => {
+      consumed.add(input.event.dedupe_key);
+      return {
+        status: "committed",
+        dedupe_key: input.event.dedupe_key,
+        environment: input.event.environment,
+        inbox_id: input.event.inbox_id,
+        worker_ref: input.event.worker_ref,
+        conversation_id: input.event.conversation_id,
+        event_id: input.event.event_id,
+        action_id: randomUUID(),
+        effect: { kind: "case", id: randomUUID() },
+      };
+    },
+  });
+
+  const post = (payload: unknown) =>
+    ingress({
+      rawBody: Buffer.from(JSON.stringify(payload), "utf8"),
+      secretTokenHeader: TEST_WEBHOOK_SECRET,
+    });
+
+  // 1. Pay day tap -> toast + edit original message appending "Selected: Pay day" (no separate clear needed)
+  await post(
+    makeCallbackUpdate({
+      updateId: 2001,
+      callbackQueryId: "cq-payday",
+      messageId: 801,
+      data: signTelegramCallbackData({ signingSecret, scope, action: "c_pay_day", issuedAt: currentNow }),
+    }),
+  );
+  assert.equal(acks.at(-1)?.text, "Pay day selected.");
+  assert.equal(edits.at(-1)?.text, "Bot prompt\n\nSelected: Pay day");
+  assert.equal(clears.length, 0);
+
+  // 2. Still need human / Human / Other -> clear selected labels on original message
+  for (const [idx, [action, expectedLabel]] of (
+    [
+      ["faq_human", "Still need human"],
+      ["c_human", "Human"],
+      ["c_other", "Other"],
+    ] as const
+  ).entries()) {
+    await post(
+      makeCallbackUpdate({
+        updateId: 2010 + idx,
+        callbackQueryId: `cq-lbl-${idx}`,
+        messageId: 810 + idx,
+        data: signTelegramCallbackData({ signingSecret, scope, action, issuedAt: currentNow }),
+      }),
+    );
+    assert.equal(edits.at(-1)?.text, `Bot prompt\n\nSelected: ${expectedLabel}`);
+  }
+
+  // 3. Solved tap -> toast + edit original message with "Selected: Solved" + sends exact approved closing message once
+  const solvedRes = await post(
+    makeCallbackUpdate({
+      updateId: 2020,
+      callbackQueryId: "cq-solved",
+      messageId: 820,
+      data: signTelegramCallbackData({ signingSecret, scope, action: "faq_solved", issuedAt: currentNow }),
+    }),
+  );
+  assert.equal(solvedRes.outcome, "callback_solved");
+  assert.equal(edits.at(-1)?.text, "Bot prompt\n\nSelected: Solved");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.noticeKind, "callback_solved");
+  assert.equal(notices[0]!.text, TELEGRAM_FAQ_SOLVED_CLOSING_TEXT);
+
+  // 4. Duplicate tap on SAME Solved message -> replay, 0 second edit, 0 second closing message, only ack + clear
+  const editsBeforeDup = edits.length;
+  const dupRes = await post(
+    makeCallbackUpdate({
+      updateId: 2021,
+      callbackQueryId: "cq-solved-dup",
+      messageId: 820,
+      data: signTelegramCallbackData({ signingSecret, scope, action: "faq_human", issuedAt: currentNow }),
+    }),
+  );
+  assert.equal(dupRes.outcome, "replay");
+  assert.equal(edits.length, editsBeforeDup);
+  assert.equal(notices.length, 1);
+  assert.equal(clears.at(-1)?.messageId, 820);
+
+  // 5. Fallback to clearInlineKeyboard if editMessageSelected returns false
+  failEdit = true;
+  await post(
+    makeCallbackUpdate({
+      updateId: 2022,
+      callbackQueryId: "cq-fallback",
+      messageId: 822,
+      data: signTelegramCallbackData({ signingSecret, scope, action: "m_pay", issuedAt: currentNow }),
+    }),
+  );
+  assert.equal(clears.at(-1)?.messageId, 822);
+  failEdit = false;
+
+  // 6. Stale, takeover, and kill switch OFF -> 0 Selected edit, 0 closing message, only ack + clearInlineKeyboard
+  const editsBeforeGuards = edits.length;
+  const staleRes = await post(
+    makeCallbackUpdate({
+      updateId: 2030,
+      callbackQueryId: "cq-stale",
+      messageId: 830,
+      data: signTelegramCallbackData({
+        signingSecret,
+        scope,
+        action: "c_pay_day",
+        issuedAt: new Date(currentNow.getTime() - 1_200_000),
+      }),
+    }),
+  );
+  assert.equal(staleRes.outcome, "ignored_callback_expired");
+
+  controlState.conversationAutomationState = "human";
+  const takeoverRes = await post(
+    makeCallbackUpdate({
+      updateId: 2031,
+      callbackQueryId: "cq-takeover",
+      messageId: 831,
+      data: signTelegramCallbackData({ signingSecret, scope, action: "c_pay_day", issuedAt: currentNow }),
+    }),
+  );
+  assert.equal(takeoverRes.outcome, "ignored_callback_takeover");
+
+  controlState.conversationAutomationState = "auto";
+  controlState.globalAutomationEnabled = false;
+  const killRes = await post(
+    makeCallbackUpdate({
+      updateId: 2032,
+      callbackQueryId: "cq-kill",
+      messageId: 832,
+      data: signTelegramCallbackData({ signingSecret, scope, action: "c_pay_day", issuedAt: currentNow }),
+    }),
+  );
+  assert.equal(killRes.outcome, "ignored_callback_automation_off");
+
+  assert.equal(edits.length, editsBeforeGuards, "Stale/takeover/kill-switch must NOT append Selected text");
+  assert.equal(notices.length, 1, "Stale/takeover/kill-switch must NOT send closing message");
 });
