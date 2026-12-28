@@ -100,17 +100,26 @@ Refresh the **LLM Status** panel in Staff Desk or `/admin`:
 
 ---
 
-## 5. Instant Rollback (Back to OFF)
+## 5. Promoting to `CLASSIFIER_MODE=on` (Approved English FAQ Only, Luke Approval Required)
 
-1. Stop the PC daemon (`Ctrl+C`).
-2. On the staging VPS `/srv/digitaltalent4/worker-desk/.env`, set:
-   ```bash
-   CLASSIFIER_MODE=off
-   MODEL_PROVIDER=
-   ```
-   (Optionally clear `LLM_BRIDGE_TOKEN=` as well.)
-3. Recreate the app container:
+Only after shadow verification passes:
+1. On the staging VPS `/srv/digitaltalent4/worker-desk/.env`, change `CLASSIFIER_MODE=shadow` to `CLASSIFIER_MODE=on` (keep `MODEL_PROVIDER=local_bridge`, `INTAKE_CONVERSATION_ENABLED=false`, WhatsApp frozen).
+2. Recreate only the app container:
    ```bash
    docker compose -f /srv/digitaltalent4/worker-desk/docker-compose.yml up -d --force-recreate app
    ```
-4. Confirm the panel returns to **`LLM OFF`** with grey dot.
+3. Behavior in `on` mode:
+   - Deterministic safety/112, sick, human handoff, attachment, PII/BSN/IBAN, complaints/pay disputes, and non-English rules **always run first** (zero model calls, zero FAQ replies).
+   - Eligible unmatched English messages matching a single approved unexpired FAQ card receive the **verbatim DB-approved card text** (`applied=true`).
+   - PC offline, timeout, or invalid JSON **fails closed** immediately to a normal human case + hold notice (zero hang, zero invented text).
+
+---
+
+## 6. Instant Rollback (Back to `shadow` or `off`)
+
+1. To revert replies immediately while keeping shadow traces: set `CLASSIFIER_MODE=shadow` in `/srv/digitaltalent4/worker-desk/.env` and recreate `app`.
+2. To turn off completely: stop the PC daemon (`Ctrl+C`), set `CLASSIFIER_MODE=off` and `MODEL_PROVIDER=` in `/srv/digitaltalent4/worker-desk/.env`, and recreate `app`:
+   ```bash
+   docker compose -f /srv/digitaltalent4/worker-desk/docker-compose.yml up -d --force-recreate app
+   ```
+3. Confirm the panel returns to **`LLM OFF`** with grey dot.

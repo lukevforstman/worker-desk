@@ -1797,3 +1797,311 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Local PC Qwen bridge CLASSIFIER_MODE=on: messy FAQ applied=true, offline/timeout/bad JSON fail-closed, restricted topics never FAQ, RBAC/panel ON, zero PII/token/IP leaks", async () => {
+  assert.ok(db);
+
+  const BRIDGE_TOKEN = "synth-on-mode-bridge-token-abcdef0123456789";
+  const PIN_IP_SENTINEL = "203.0.113.10";
+  const SECRET_MESSY_PAY = "when will my cash land in my bank account synth778899";
+  const SECRET_OFFLINE_MSG = "where can i check my weekly schedule synth445566";
+  let nowMs = Date.parse("2026-12-28T05:30:00.000Z");
+  const clock = () => new Date(nowMs);
+
+  const onEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    WORKER_DESK_ENV: "staging",
+    CLASSIFIER_MODE: "on",
+    MODEL_PROVIDER: "local_bridge",
+    OLLAMA_MODEL: "qwen3:8b",
+    LLM_BRIDGE_TOKEN: BRIDGE_TOKEN,
+    LLM_BRIDGE_HEARTBEAT_TTL_MS: "30000",
+    LLM_BRIDGE_JOB_TIMEOUT_MS: "1000",
+    INTAKE_CONVERSATION_ENABLED: "false",
+    DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
+    DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
+    DESK_STAFF_PASSWORD_ELVIJS: "elvijs-on-pass-9",
+  };
+
+  const rt = resolveClassifierRuntimeFromEnv(onEnv, { now: clock });
+  assert.equal(rt.mode, "on");
+  assert.ok(rt.provider !== null);
+  assert.ok(rt.bridgeHub !== null);
+
+  const onInboxId = "inbox-bridge-on-test";
+  const onPhoneNumberId = "900000000000099";
+  await db
+    .insertInto("persistence_inboxes")
+    .values({
+      environment: "staging",
+      inbox_id: onInboxId,
+      provider_account_id: "900000000000001",
+      phone_number_id: onPhoneNumberId,
+    })
+    .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
+    .execute();
+  await db
+    .insertInto("persistence_controls")
+    .values({
+      environment: "staging",
+      automation_enabled: true,
+      version: 1,
+      updated_by: "test:bridge-on",
+      updated_at: clock().toISOString(),
+    })
+    .onConflict((oc) => oc.column("environment").doUpdateSet({ automation_enabled: true }))
+    .execute();
+
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: onInboxId,
+    env: onEnv,
+    now: clock,
+    classifierTelemetry: rt.telemetry,
+    llmBridge: rt.bridgeHub,
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const cards = await listRoutingFaqCards(db, "staging");
+  const expectedPayCard = cards.find((c) => c.card_id === "FAQ-PAY-DAY" && c.locale === "en" && c.status === "approved");
+  assert.ok(expectedPayCard, "Staging must have approved English FAQ-PAY-DAY card");
+
+  const classifierEvents: Array<Record<string, unknown>> = [];
+  const sink = createStage1InboundSink({
+    db,
+    cards,
+    intakeEnabled: false,
+    resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+    classifier: {
+      mode: "on",
+      provider: rt.provider,
+      telemetry: rt.telemetry,
+      onClassifierEvent: (ev) => classifierEvents.push({ ...ev }),
+    },
+    now: clock,
+  });
+
+  const makeInbound = (body: string, localeHint = "en") => {
+    const eventId = randomUUID();
+    const providerMessageId = `wamid.ON_${eventId}`;
+    return {
+      eventId,
+      input: {
+        event: {
+          event_id: eventId,
+          dedupe_key: `staging:${onPhoneNumberId}:${providerMessageId}`,
+          environment: "staging" as const,
+          inbox_id: onInboxId,
+          provider: "meta_cloud_api" as const,
+          provider_account_id: "900000000000001",
+          provider_message_id: providerMessageId,
+          signature_verified: true as const,
+          worker_ref: `worker:on_${eventId.slice(0, 8)}`,
+          conversation_id: `conv_tg_on_${eventId.slice(0, 8)}`,
+          message_type: "text" as const,
+          attachment_present: false,
+          text_ref: `text_ref:on:${eventId}`,
+          locale_hint: localeHint,
+          provider_timestamp: clock().toISOString(),
+          received_at: clock().toISOString(),
+        },
+        transcript: { text_ref: `text_ref:on:${eventId}`, body },
+      },
+    };
+  };
+
+  try {
+    const login = async (username: string, password: string) => {
+      const r = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      assert.equal(r.status, 200);
+      return (r.headers.get("set-cookie") ?? "").split(";")[0]!;
+    };
+    const adminCookie = await login(TEST_ADMIN_USER, TEST_ADMIN_PASS);
+    const elvijsCookie = await login("elvijs", "elvijs-on-pass-9");
+
+    const daemon = createLocalQwenDaemon({
+      bridgeBaseUrl: baseUrl,
+      bridgeToken: BRIDGE_TOKEN,
+      workerId: "luke-pc",
+      ollamaBaseUrl: "http://127.0.0.1:11434",
+      ollamaModel: "qwen3:8b",
+      ollamaTimeoutMs: 4000,
+      pollIntervalMs: 250,
+      heartbeatIntervalMs: 10_000,
+      probeOllama: async () => true,
+      ollamaProvider: {
+        name: "ollama:qwen3:8b",
+        async classify() {
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+          };
+        },
+      },
+    });
+    assert.deepEqual(await daemon.sendHeartbeat(), { ok: true, ollamaOk: true });
+
+    // 1. CLASSIFIER_MODE=on messy FAQ -> verbatim approved FAQ-PAY-DAY reply, 0 cases, trace applied=true
+    const m1 = makeInbound(SECRET_MESSY_PAY);
+    const p1 = sink(m1.input);
+    let tick1: { processed: boolean; outcome: string } = { processed: false, outcome: "idle" };
+    for (let i = 0; i < 20; i++) {
+      tick1 = await daemon.pollOnce();
+      if (tick1.processed) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const r1 = await p1;
+    assert.equal(tick1.processed, true);
+    assert.ok(r1 !== null && r1.status === "committed");
+
+    const eff1 = await db.selectFrom("persistence_effects").selectAll().where("event_id", "=", m1.eventId).execute();
+    assert.equal(eff1.filter((e) => e.kind === "case").length, 0, "ON approved FAQ must open 0 human cases");
+    const faqReplies1 = eff1.filter((e) => e.kind === "reply");
+    assert.equal(faqReplies1.length, 1);
+    const faqEnv1 = (typeof faqReplies1[0]!.envelope === "string"
+      ? JSON.parse(faqReplies1[0]!.envelope)
+      : faqReplies1[0]!.envelope) as { kind: string; faq?: { card_id?: string } };
+    assert.equal(faqEnv1.kind, "faq");
+    assert.equal(faqEnv1.faq?.card_id, "FAQ-PAY-DAY");
+
+    const dec1 = await db.selectFrom("persistence_decisions").selectAll().where("event_id", "=", m1.eventId).executeTakeFirst();
+    const decEnv1 = (typeof dec1!.envelope === "string" ? JSON.parse(dec1!.envelope) : dec1!.envelope) as { text?: string };
+    assert.equal(decEnv1.text, expectedPayCard.text, "Reply text must be verbatim DB-approved card text");
+
+    const tr1 = await db.selectFrom("llm_understanding_traces").selectAll().where("event_id", "=", m1.eventId).executeTakeFirst();
+    assert.ok(tr1);
+    assert.equal(tr1.mode, "on");
+    assert.equal(tr1.card_id, "FAQ-PAY-DAY");
+    assert.equal(tr1.applied, true);
+    assert.equal(tr1.error_code, null);
+
+    // 2. Restricted topics NEVER serve FAQ and NEVER enqueue a bridge job (deterministic rules first!)
+    for (const [label, text, localeHint, expectedSup] of [
+      ["safety/112", "someone fell off the forklift and is bleeding", "en", "SUP-12"],
+      ["sick leave", "I am sick with fever and cannot come to work", "en", "SUP-08"],
+      ["pay complaint", "my salary is wrong, 200 euro missing from my pay", "en", "SUP-02"],
+      ["human request", "I want to talk to a human coordinator please", "en", "SUP-10"],
+      ["sensitive PII", "my bsn is 123456789 when do I get paid", "en", "SUP-11"],
+      ["non-English", "wanneer krijg ik mijn salaris betaald", "nl", "SUP-11"],
+    ] as const) {
+      const m = makeInbound(text, localeHint);
+      const rec = await sink(m.input);
+      assert.ok(rec !== null && rec.status === "committed", label);
+      assert.equal(rt.bridgeHub.snapshot(clock()).pending_jobs, 0, `${label}: must NEVER enqueue bridge job`);
+      const restrictedEffects: Array<{ kind: string; envelope: unknown }> = await db
+        .selectFrom("persistence_effects")
+        .select(["kind", "envelope"])
+        .where("event_id", "=", m.eventId)
+        .execute();
+      const faqCount = restrictedEffects.filter((row: { kind: string; envelope: unknown }) => {
+        if (row.kind !== "reply") return false;
+        const envObj = (typeof row.envelope === "string" ? JSON.parse(row.envelope) : row.envelope) as { kind?: string };
+        return envObj.kind === "faq";
+      }).length;
+      assert.equal(faqCount, 0, `${label}: restricted topic must NEVER serve FAQ`);
+      const cRow = await db.selectFrom("persistence_cases").selectAll().where("conversation_id", "=", m.input.event.conversation_id).executeTakeFirst();
+      assert.equal(cRow?.sup_id, expectedSup, `${label}: must route to ${expectedSup}`);
+    }
+
+    // 3. Bad JSON / unlisted card_id -> fail closed to SUP-11 human case + hold ack, 0 FAQ, trace applied=false + bad_shape
+    const mBad = makeInbound("how do i check my holiday balance this week");
+    const pBad = sink(mBad.input);
+    let claimedBad: { job_id: string; claim_id: string } | null = null;
+    for (let i = 0; i < 20; i++) {
+      const cRes = await fetch(`${baseUrl}/api/llm-bridge/jobs/claim`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${BRIDGE_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ worker_id: "luke-pc", model: "qwen3:8b", ollama_ok: true }),
+      });
+      const cJson = (await cRes.json()) as { job: { job_id: string; claim_id: string } | null };
+      if (cJson.job) {
+        claimedBad = cJson.job;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(claimedBad !== null);
+    await fetch(`${baseUrl}/api/llm-bridge/jobs/result`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${BRIDGE_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        job_id: claimedBad.job_id,
+        claim_id: claimedBad.claim_id,
+        ok: true,
+        classification: { type: "faq_question", card_id: "FAQ-INVENTED-CARD", free_text: "invented answer" },
+      }),
+    });
+    const rBad = await pBad;
+    assert.ok(rBad !== null && rBad.status === "committed");
+    const effBad = await db.selectFrom("persistence_effects").selectAll().where("event_id", "=", mBad.eventId).execute();
+    assert.equal(effBad.filter((e) => e.kind === "case").length, 1);
+    const badReplyEnv = (typeof effBad.find((e) => e.kind === "reply")!.envelope === "string"
+      ? JSON.parse(String(effBad.find((e) => e.kind === "reply")!.envelope))
+      : effBad.find((e) => e.kind === "reply")!.envelope) as { kind: string };
+    assert.equal(badReplyEnv.kind, "acknowledgment", "Bad JSON must fail closed to hold notice, never FAQ");
+    const trBad = await db.selectFrom("llm_understanding_traces").selectAll().where("event_id", "=", mBad.eventId).executeTakeFirst();
+    assert.equal(trBad?.applied, false);
+    assert.equal(trBad?.error_code, "bad_shape");
+
+    // 4. Timeout (PC online, no daemon claims job within 1000ms) -> fail closed to SUP-11 + hold ack, trace timeout
+    const mTo = makeInbound("where can I find my weekly work timesheet");
+    const rTo = await sink(mTo.input);
+    assert.ok(rTo !== null && rTo.status === "committed");
+    const trTo = await db.selectFrom("llm_understanding_traces").selectAll().where("event_id", "=", mTo.eventId).executeTakeFirst();
+    assert.equal(trTo?.applied, false);
+    assert.equal(trTo?.error_code, "timeout");
+    const cTo = await db.selectFrom("persistence_cases").selectAll().where("conversation_id", "=", mTo.input.event.conversation_id).executeTakeFirst();
+    assert.equal(cTo?.sup_id, "SUP-11");
+
+    // 5. Panel ON + RBAC + zero worker text / token / IP leaks while PC Online
+    const staffOnRaw = await (await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: elvijsCookie } })).text();
+    const adminOnRaw = await (await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: adminCookie } })).text();
+    for (const blob of [staffOnRaw, adminOnRaw, JSON.stringify(classifierEvents)]) {
+      assert.equal(blob.includes(BRIDGE_TOKEN), false, "Bridge token must never leak");
+      assert.equal(blob.includes(SECRET_MESSY_PAY), false, "Worker text must never leak");
+      assert.equal(blob.includes(PIN_IP_SENTINEL), false, "IP must never leak");
+    }
+    const staffOn = JSON.parse(staffOnRaw) as { mode: string; bridge: { online: boolean; status: string }; recent_actions: Array<{ applied: boolean; card_id: string | null }> };
+    const adminOn = JSON.parse(adminOnRaw) as { llm_status: { mode: string; bridge: { online: boolean } } };
+    assert.equal(staffOn.mode, "on");
+    assert.equal(staffOn.bridge.online, true);
+    assert.equal(staffOn.recent_actions.some((a) => a.card_id === "FAQ-PAY-DAY" && a.applied === true), true);
+    assert.equal(adminOn.llm_status.mode, "on");
+    assert.equal(adminOn.llm_status.bridge.online, true);
+    // RBAC unchanged
+    assert.equal((await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: adminCookie } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: elvijsCookie } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/cases`, { headers: { authorization: `Bearer ${BRIDGE_TOKEN}` } })).status, 401);
+
+    // 6. PC offline (advance clock past 30s TTL) -> immediate fail-closed SUP-11 + hold ack, trace model_offline
+    nowMs += 35_000;
+    const offlineStart = Date.now();
+    const mOff = makeInbound(SECRET_OFFLINE_MSG);
+    const rOff = await sink(mOff.input);
+    const offlineElapsed = Date.now() - offlineStart;
+    assert.ok(rOff !== null && rOff.status === "committed");
+    assert.ok(offlineElapsed < 800, `PC offline must fail closed immediately without waiting for timeout (took ${offlineElapsed}ms)`);
+    const trOff = await db.selectFrom("llm_understanding_traces").selectAll().where("event_id", "=", mOff.eventId).executeTakeFirst();
+    assert.equal(trOff?.mode, "on");
+    assert.equal(trOff?.applied, false);
+    assert.equal(trOff?.error_code, "model_offline");
+    assert.equal(JSON.stringify(trOff).includes(SECRET_OFFLINE_MSG), false, "Zero worker text in offline trace");
+    const cOff = await db.selectFrom("persistence_cases").selectAll().where("conversation_id", "=", mOff.input.event.conversation_id).executeTakeFirst();
+    assert.equal(cOff?.sup_id, "SUP-11");
+  } finally {
+    rt.bridgeHub.close();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

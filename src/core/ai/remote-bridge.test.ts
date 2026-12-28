@@ -15,7 +15,10 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import vm from "node:vm";
-import { resolveClassifierRuntimeFromEnv } from "./classifier-runtime.ts";
+import {
+  resolveClassifierHealthFromEnv,
+  resolveClassifierRuntimeFromEnv,
+} from "./classifier-runtime.ts";
 import {
   assertBridgeServerUrl,
   BridgeDaemonConfigError,
@@ -66,7 +69,7 @@ test("Bridge auth: fails closed when LLM_BRIDGE_TOKEN unset/short, rejects inval
   assert.equal(verifyBridgeBearerToken(`Bearer ${VALID_TOKEN}`, VALID_TOKEN), "ok");
 });
 
-test("Bridge runtime config: strictly shadow-only (OFF stays null, ON fails closed, shadow without token fails closed)", () => {
+test("Bridge runtime config: OFF stays null, shadow & on require valid token (fail-closed without token), hosted providers refused", () => {
   const offRt = resolveClassifierRuntimeFromEnv({
     CLASSIFIER_MODE: "off",
     MODEL_PROVIDER: "local_bridge",
@@ -75,39 +78,66 @@ test("Bridge runtime config: strictly shadow-only (OFF stays null, ON fails clos
   assert.equal(offRt.mode, "off");
   assert.equal(offRt.provider, null);
   assert.equal(offRt.bridgeHub, null);
+  assert.equal(resolveClassifierHealthFromEnv({ CLASSIFIER_MODE: "off", MODEL_PROVIDER: "local_bridge" }).mode, "off");
 
-  // local_bridge must NEVER run in CLASSIFIER_MODE=on (shadow-only guardrail)
-  const onRt = resolveClassifierRuntimeFromEnv({
-    CLASSIFIER_MODE: "on",
-    MODEL_PROVIDER: "local_bridge",
-    LLM_BRIDGE_TOKEN: VALID_TOKEN,
-  });
-  assert.equal(onRt.provider, null);
-  assert.equal(onRt.bridgeHub, null);
-  assert.equal(onRt.telemetry.snapshot().last_error, "unsupported_provider");
+  // shadow and on without valid token BOTH fail closed
+  for (const mode of ["shadow", "on"] as const) {
+    const noTokRt = resolveClassifierRuntimeFromEnv({
+      CLASSIFIER_MODE: mode,
+      MODEL_PROVIDER: "local_bridge",
+    });
+    assert.equal(noTokRt.mode, mode);
+    assert.equal(noTokRt.provider, null);
+    assert.equal(noTokRt.bridgeHub, null);
+    assert.equal(noTokRt.telemetry.snapshot().last_error, "provider_not_configured");
+    assert.equal(
+      resolveClassifierHealthFromEnv({ CLASSIFIER_MODE: mode, MODEL_PROVIDER: "local_bridge", LLM_BRIDGE_TOKEN: "short" }).last_error,
+      "provider_not_configured",
+    );
+  }
 
-  // shadow without valid token fails closed
-  const noTokRt = resolveClassifierRuntimeFromEnv({
-    CLASSIFIER_MODE: "shadow",
-    MODEL_PROVIDER: "local_bridge",
-  });
-  assert.equal(noTokRt.provider, null);
-  assert.equal(noTokRt.bridgeHub, null);
-  assert.equal(noTokRt.telemetry.snapshot().last_error, "provider_not_configured");
-
-  // shadow with valid token creates hub + provider
-  const okRt = resolveClassifierRuntimeFromEnv({
+  // shadow with valid token creates hub + provider (unchanged)
+  const shadowRt = resolveClassifierRuntimeFromEnv({
     CLASSIFIER_MODE: "shadow",
     MODEL_PROVIDER: "local_bridge",
     LLM_BRIDGE_TOKEN: VALID_TOKEN,
     OLLAMA_MODEL: "qwen3:8b",
   });
-  assert.equal(okRt.mode, "shadow");
-  assert.ok(okRt.provider !== null);
-  assert.ok(okRt.bridgeHub !== null);
-  assert.equal(okRt.provider.name, "local_bridge:qwen3:8b");
-  assert.equal(okRt.bridgeHub.snapshot().status, "offline");
-  okRt.bridgeHub.close();
+  assert.equal(shadowRt.mode, "shadow");
+  assert.ok(shadowRt.provider !== null);
+  assert.ok(shadowRt.bridgeHub !== null);
+  assert.equal(shadowRt.provider.name, "local_bridge:qwen3:8b");
+  assert.equal(shadowRt.bridgeHub.snapshot().status, "offline");
+  shadowRt.bridgeHub.close();
+
+  // on with valid token creates hub + provider with same security/token guardrails
+  const onRt = resolveClassifierRuntimeFromEnv({
+    CLASSIFIER_MODE: "on",
+    MODEL_PROVIDER: "local_bridge",
+    LLM_BRIDGE_TOKEN: VALID_TOKEN,
+    OLLAMA_MODEL: "qwen3:8b",
+  });
+  assert.equal(onRt.mode, "on");
+  assert.ok(onRt.provider !== null);
+  assert.ok(onRt.bridgeHub !== null);
+  assert.equal(onRt.provider.name, "local_bridge:qwen3:8b");
+  assert.equal(onRt.telemetry.snapshot().mode, "on");
+  assert.equal(onRt.telemetry.snapshot().provider, "local_bridge");
+  assert.equal(onRt.telemetry.snapshot().last_error, null);
+  assert.equal(
+    resolveClassifierHealthFromEnv({ CLASSIFIER_MODE: "on", MODEL_PROVIDER: "local_bridge", LLM_BRIDGE_TOKEN: VALID_TOKEN }).mode,
+    "on",
+  );
+  onRt.bridgeHub.close();
+
+  // Hosted providers stay strictly rejected even in mode=on
+  const hostedRt = resolveClassifierRuntimeFromEnv({
+    CLASSIFIER_MODE: "on",
+    MODEL_PROVIDER: "openai",
+    LLM_BRIDGE_TOKEN: VALID_TOKEN,
+  });
+  assert.equal(hostedRt.provider, null);
+  assert.equal(hostedRt.telemetry.snapshot().last_error, "unsupported_provider");
 });
 
 test("Bridge heartbeat stale -> PC offline fails closed immediately with model_offline", async () => {
@@ -403,6 +433,36 @@ test("LLM Status Panel: renders PC Online and PC Offline states accurately in me
   });
   assert.equal(onlineSnap.health, "ok");
   assert.equal(onlineSnap.empty_state_reason, "no_traces_yet");
+
+  // Also verify CLASSIFIER_MODE=on + local_bridge panel metrics (PC Online + applied=true vs PC Offline -> health=error)
+  const onModeOnlineSnap = computeLlmStatusMetrics(
+    [
+      {
+        created_at: "2026-12-28T05:30:00.000Z",
+        mode: "on",
+        stage: "initial",
+        msg_type: "faq_question",
+        card_id: "FAQ-PAY-DAY",
+        sup_id: null,
+        needs_intake: false,
+        applied: true,
+        final_outcome: "accepted_faq",
+        error_code: null,
+        latency_ms: 680,
+      },
+    ],
+    { ...baseCls, mode: "on" },
+    { bridge: onlineSnap.bridge },
+  );
+  assert.equal(onModeOnlineSnap.mode, "on");
+  assert.equal(onModeOnlineSnap.health, "ok");
+  assert.equal(onModeOnlineSnap.card_hit_pct, 100);
+  assert.equal(onModeOnlineSnap.recent_actions[0]?.applied, true);
+
+  const onModeOfflineSnap = computeLlmStatusMetrics([], { ...baseCls, mode: "on" }, { bridge: offlineSnap.bridge });
+  assert.equal(onModeOfflineSnap.mode, "on");
+  assert.equal(onModeOfflineSnap.health, "error");
+  assert.equal(onModeOfflineSnap.empty_state_reason, "bridge_offline");
 
   // Verify Admin VM renders both PC Offline (red banner + Offline tile) and PC Online (Online tile) in EN & NL
   const ADMIN_JS = readFileSync(new URL("../../../desk/admin/admin.js", import.meta.url), "utf8");
