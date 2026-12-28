@@ -6,6 +6,7 @@
 // Never logs raw Telegram chat/user IDs.
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
+import { isAutomationEnabled } from "../../core/cases/controls.ts";
 import { stopActiveIntakeForConversationInTx } from "../../core/intake/intake-store.ts";
 import {
   migrateTelegramRoutes,
@@ -709,21 +710,8 @@ export async function getTelegramAutomationControlState(
   db: Kysely<PersistenceDatabase>,
   lookup: { environment: Environment; conversationId: string },
 ): Promise<{ globalAutomationEnabled: boolean; conversationAutomationState: "auto" | "human" }> {
-  let globalAutomationEnabled = true;
-  const ctrlProbe = await sql<{ exists: boolean }>`
-    SELECT to_regclass('public.persistence_controls') IS NOT NULL AS exists
-  `.execute(db);
-  if (ctrlProbe.rows[0]?.exists) {
-    const ctrlRow = await sql<{ automation_enabled: boolean }>`
-      SELECT automation_enabled
-      FROM persistence_controls
-      WHERE environment = ${lookup.environment}
-      LIMIT 1
-    `.execute(db);
-    if (ctrlRow.rows[0]) {
-      globalAutomationEnabled = ctrlRow.rows[0].automation_enabled === true;
-    }
-  }
+  // Single source of truth: fails closed (false) if persistence_controls row is absent.
+  const globalAutomationEnabled = await isAutomationEnabled(db, lookup.environment);
 
   let conversationAutomationState: "auto" | "human" = "auto";
   const convRow = await sql<{ automation_state: string }>`

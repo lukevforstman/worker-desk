@@ -63,6 +63,7 @@ import {
 } from "./telegram-outbound.ts";
 import {
   ensureTelegramRoutesTable,
+  getTelegramAutomationControlState,
   getTelegramChatId,
   getTelegramRouteState,
   saveTelegramRoute,
@@ -2868,10 +2869,61 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     const allCases = await db.selectFrom("persistence_cases").selectAll().execute();
     assert.ok(allCases.some((c) => c.sup_id === "SUP-10"), "Still need human must open SUP-10 case");
 
+    // --- Fail-closed kill switch: missing persistence_controls row -> ignored_callback_automation_off, 0 side effects ---
+    await sql`DELETE FROM persistence_controls WHERE environment = 'local'`.execute(db);
+    const w4Chat = 770091004;
+    const w4WorkerRef = deriveTelegramWorkerRef(String(w4Chat), TEST_WORKER_SALT);
+    const w4ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w4WorkerRef);
+    const absentCtrlState = await getTelegramAutomationControlState(db, {
+      environment: "local",
+      conversationId: w4ConvId,
+    });
+    assert.deepEqual(absentCtrlState, { globalAutomationEnabled: false, conversationAutomationState: "auto" });
+
+    const casesBeforeAbsent = (await db.selectFrom("persistence_cases").selectAll().execute()).length;
+    const eventsBeforeAbsent = (await db.selectFrom("persistence_events").selectAll().execute()).length;
+    const sendsBeforeAbsent = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
+
+    const absentRowTap = await postHook(
+      makeCb(
+        99030,
+        "cq-absent-ctrl",
+        w4Chat,
+        w4Chat,
+        998,
+        signTelegramCallbackData({
+          signingSecret: deriveTelegramCallbackSecret(TEST_WEBHOOK_SECRET, TEST_WORKER_SALT),
+          scope: {
+            environment: "local",
+            inboxId: inbox.inbox_id,
+            workerRef: w4WorkerRef,
+            conversationId: w4ConvId,
+          },
+          action: "c_pay_day",
+          issuedAt: currentNow,
+        }),
+      ),
+    );
+    assert.equal(absentRowTap.outcome, "ignored_callback_automation_off");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, casesBeforeAbsent);
+    assert.equal((await db.selectFrom("persistence_events").selectAll().execute()).length, eventsBeforeAbsent);
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length, sendsBeforeAbsent);
+    assert.ok(
+      mockTg.requests.some((r) => r.url.endsWith("/answerCallbackQuery") && r.body.callback_query_id === "cq-absent-ctrl"),
+    );
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageReplyMarkup") &&
+          r.body.message_id === 998 &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+    );
+
     // Zero raw Telegram chat/user IDs or bot token in core tables
     const eventsDump = JSON.stringify(await db.selectFrom("persistence_events").selectAll().execute());
     const casesDump = JSON.stringify(allCases);
-    for (const forbidden of [String(w1Chat), String(w2Chat), String(w3Chat), TEST_BOT_TOKEN]) {
+    for (const forbidden of [String(w1Chat), String(w2Chat), String(w3Chat), String(w4Chat), TEST_BOT_TOKEN]) {
       assert.equal(eventsDump.includes(forbidden), false, `Core events must not contain ${forbidden}`);
       assert.equal(casesDump.includes(forbidden), false, `Core cases must not contain ${forbidden}`);
     }
