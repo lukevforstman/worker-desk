@@ -26,11 +26,16 @@ import {
 import { verifySignature } from "./adapter/meta/signature.ts";
 import { loadTelegramConfigFromEnv, parseTelegramEnabled } from "./adapter/telegram/config.ts";
 import {
+  buildTelegramInlineKeyboardForOutbound,
+  deriveTelegramCallbackSecret,
+} from "./adapter/telegram/telegram-buttons.ts";
+import {
   TELEGRAM_DISCLOSURE_TEXT,
   type TelegramInboundRateLimiter,
 } from "./adapter/telegram/telegram-ingress.ts";
 import {
   TelegramConversationLock,
+  createTelegramCallbackResponder,
   createTelegramOptOutConfirmationSender,
   createTelegramOutboundSender,
   type TelegramOutboundRateLimiter,
@@ -40,14 +45,17 @@ import {
   claimTelegramDisclosureForSend,
   completeTelegramDisclosureClaim,
   ensureTelegramRoutesTable,
+  getTelegramAutomationControlState,
   getTelegramChatId,
   getTelegramRouteState,
   getTelegramUpdateReceipt,
+  hasTelegramCallbackDedupeReceipt,
   isTelegramWorkerOptedOut,
   listPendingTelegramDisclosures,
   markTelegramDisclosed,
   markTelegramDisclosureDelivered,
   markTelegramOptedOut,
+  recordTelegramCallbackReceipt,
   recordTelegramStartContact,
   recordTelegramStartUpdateReceipt,
   recordTelegramUpdateReceipt,
@@ -180,6 +188,7 @@ export interface TelegramLiveRuntimeOptions {
   conversationLock?: TelegramConversationLock;
   caseCheckpoint?: CaseIntakeCheckpoint;
   faqCheckpoint?: FaqIntakeCheckpoint;
+  callbackTtlSeconds?: number;
   onRateLimited?: (info: { workerRef: string; cooldownSeconds: number }) => void;
 }
 
@@ -262,6 +271,13 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
 } {
   const now = options.now ?? (() => new Date());
   const conversationLock = options.conversationLock ?? new TelegramConversationLock();
+  const callbackSigningSecret = deriveTelegramCallbackSecret(options.webhookSecret, options.workerRefSalt);
+  const callbackResponder = createTelegramCallbackResponder({
+    botToken: options.botToken,
+    apiBaseUrl: options.apiBaseUrl,
+    timeoutMs: options.timeoutMs,
+    fetchImpl: options.fetchImpl,
+  });
   const sharedOutboundConfig = {
     botToken: options.botToken,
     apiBaseUrl: options.apiBaseUrl,
@@ -274,7 +290,23 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
     isOptedOut: (lookup: { environment: Environment; inboxId: string; workerRef: string; conversationId: string }) =>
       isTelegramWorkerOptedOut(options.db, lookup),
   };
-  const telegramSender = createTelegramOutboundSender(sharedOutboundConfig);
+  const telegramSender = createTelegramOutboundSender({
+    ...sharedOutboundConfig,
+    inlineKeyboardForReply: (req) =>
+      buildTelegramInlineKeyboardForOutbound({
+        signingSecret: callbackSigningSecret,
+        scope: {
+          environment: req.environment === "local" ? "local" : "staging",
+          inboxId: req.inbox_id,
+          workerRef: req.worker_ref,
+          conversationId: req.conversation_id,
+        },
+        kind: req.kind,
+        idempotencyKey: req.idempotency_key,
+        text: req.text,
+        issuedAt: now(),
+      }),
+  });
   const telegramOptOutSender = createTelegramOptOutConfirmationSender({
     ...sharedOutboundConfig,
     rateLimiter: undefined,
@@ -322,6 +354,12 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       onMarkOptedOut: (input) => markTelegramOptedOut(options.db, input),
       getUpdateReceipt: (lookup) => getTelegramUpdateReceipt(options.db, lookup),
       recordUpdateReceipt: (input) => recordTelegramUpdateReceipt(options.db, input),
+      callbackTtlSeconds: options.callbackTtlSeconds,
+      hasCallbackDedupeReceipt: (lookup) => hasTelegramCallbackDedupeReceipt(options.db, lookup),
+      recordCallbackReceipt: (input) => recordTelegramCallbackReceipt(options.db, input),
+      getAutomationControlState: (lookup) => getTelegramAutomationControlState(options.db, lookup),
+      answerCallbackQuery: (input) => callbackResponder.answerCallbackQuery(input),
+      clearInlineKeyboard: (input) => callbackResponder.clearInlineKeyboard(input),
       sendBotNotice: async (notice) => {
         const sender = notice.noticeKind === "optout" ? telegramOptOutSender : telegramSender;
         const result = await sender({

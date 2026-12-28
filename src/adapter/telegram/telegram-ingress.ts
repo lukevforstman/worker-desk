@@ -17,6 +17,12 @@ import type { InboundSinkInput } from "../meta/ingress.ts";
 import type { InboundEvent, Transcript } from "../meta/normalize.ts";
 import { isValidReceipt, type DurableReceipt } from "../meta/receipt.ts";
 import { validateTelegramConfig, type TelegramAdapterConfig } from "./config.ts";
+import {
+  TELEGRAM_CALLBACK_DEFAULT_TTL_SECONDS,
+  deriveTelegramCallbackSecret,
+  resolveTelegramButtonAction,
+  verifyTelegramCallbackData,
+} from "./telegram-buttons.ts";
 import { TelegramConversationLock } from "./telegram-outbound.ts";
 import type {
   ClaimedTelegramDisclosure,
@@ -50,6 +56,7 @@ export interface TelegramIngressResponse {
     | "replay"
     | "start_disclosed"
     | "start_ignored"
+    | "callback_solved"
     | "opted_out"
     | "ignored_opted_out"
     | "rate_limited"
@@ -57,6 +64,10 @@ export interface TelegramIngressResponse {
     | "ignored_non_private_chat"
     | "ignored_bot"
     | "ignored_non_text"
+    | "ignored_callback_invalid"
+    | "ignored_callback_expired"
+    | "ignored_callback_takeover"
+    | "ignored_callback_automation_off"
     | "no_effect"
     | "invalid_secret"
     | "invalid_payload"
@@ -233,6 +244,35 @@ export interface TelegramIngressDeps {
   /** Optional opaque-only warning logger (never logs raw chat/user IDs, tokens, or message text). */
   onRateLimited?: (info: { workerRef: string; cooldownSeconds: number }) => void;
   rateLimiter?: TelegramInboundRateLimiter;
+  /** Inline callback TTL in seconds (default 900s / 15m). */
+  callbackTtlSeconds?: number;
+  /** Durable single-use check for callback_query dedupe_key (per tapped message). */
+  hasCallbackDedupeReceipt?: (lookup: {
+    environment: "local" | "staging";
+    inboxId: string;
+    dedupeKey: string;
+  }) => Promise<boolean>;
+  /** Records non-pipeline callback_query consumption (e.g., Solved or stopped by takeover). */
+  recordCallbackReceipt?: (input: {
+    environment: "local" | "staging";
+    inboxId: string;
+    updateId: number;
+    dedupeKey: string;
+    workerRef: string;
+    conversationId: string;
+    effectKind: "callback_solved" | "callback_stopped";
+    effectId: string;
+    at: string;
+  }) => Promise<void>;
+  /** Checks live global kill switch + per-conversation staff takeover state before acting on bot buttons. */
+  getAutomationControlState?: (lookup: {
+    environment: "local" | "staging";
+    conversationId: string;
+  }) => Promise<{ globalAutomationEnabled: boolean; conversationAutomationState: "auto" | "human" }>;
+  /** Sends Telegram answerCallbackQuery acknowledgment. */
+  answerCallbackQuery?: (input: { callbackQueryId: string; text?: string }) => Promise<boolean | void>;
+  /** Removes inline keyboard from the tapped Telegram message via editMessageReplyMarkup. */
+  clearInlineKeyboard?: (input: { rawChatId: string; messageId: number }) => Promise<boolean | void>;
   newEventId?: () => string;
   now?: () => Date;
 }
@@ -326,6 +366,24 @@ export function deriveTelegramProviderMessageId(rawChatId: string, rawMessageId:
   return `wamid.tg_${digest}`;
 }
 
+/**
+ * Derives a deterministic single-use provider message ID for a callback tap on a specific
+ * Telegram bot message (chat_id, message_id). Separate prefix ("wamid.tgcb_") ensures zero
+ * collision with inbound free-text message IDs ("wamid.tg_"), while guaranteeing that any
+ * second tap on the same message shares the exact same dedupe_key.
+ */
+export function deriveTelegramCallbackProviderMessageId(
+  rawChatId: string,
+  rawMessageId: number,
+  salt: string,
+): string {
+  const digest = createHmac("sha256", salt)
+    .update(`tg:cb:${rawChatId}:${rawMessageId}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  return `wamid.tgcb_${digest}`;
+}
+
 export function deriveTelegramDisclosureNoticeKey(environment: string, inboxId: string, workerRef: string): string {
   return `tg:disclosure:${environment}:${inboxId}:${workerRef}`;
 }
@@ -341,7 +399,11 @@ export function createTelegramIngress(
   const conversationLock = deps.conversationLock ?? new TelegramConversationLock();
   const seenMemoryUpdates = new Map<number, DurableReceipt>();
   const seenMemoryStartUpdates = new Set<number>();
+  const seenMemoryCallbackUpdates = new Set<number>();
+  const seenMemoryCallbackDedupeKeys = new Set<string>();
   const deliveredNoticeKeys = new Set<string>();
+  const callbackSigningSecret = deriveTelegramCallbackSecret(resolved.webhookSecret, resolved.workerRefSalt);
+  const callbackTtlSeconds = deps.callbackTtlSeconds ?? TELEGRAM_CALLBACK_DEFAULT_TTL_SECONDS;
 
   /**
    * Claims the disclosure durably ONCE before sending (shared across initial webhook,
@@ -497,7 +559,11 @@ export function createTelegramIngress(
       const persistedDup = deps.getUpdateReceipt
         ? await deps.getUpdateReceipt({ environment: resolved.environment, inboxId: resolved.inboxId, updateId })
         : null;
-      if ((persistedDup && "kind" in persistedDup && persistedDup.kind === "start") || seenMemoryStartUpdates.has(updateId)) {
+      if (
+        (persistedDup && "kind" in persistedDup && (persistedDup.kind === "start" || persistedDup.kind === "callback")) ||
+        seenMemoryStartUpdates.has(updateId) ||
+        seenMemoryCallbackUpdates.has(updateId)
+      ) {
         const retryDisclosure = Boolean(
           routeState?.disclosedAt && !routeState.disclosureDeliveredAt && !routeState.optedOutAt,
         );
@@ -870,6 +936,362 @@ export function createTelegramIngress(
     };
   }
 
+  async function processCallbackQuery(params: {
+    updateId: number;
+    callbackQueryId: string;
+    rawData: unknown;
+    rawChatId: string;
+    rawUserId: string;
+    messageId: number;
+    msgDate: unknown;
+    locale: TelegramLocale;
+    workerRef: string;
+    conversationId: string;
+  }): Promise<TelegramIngressResponse> {
+    const {
+      updateId,
+      callbackQueryId,
+      rawData,
+      rawChatId,
+      rawUserId,
+      messageId,
+      msgDate,
+      locale,
+      workerRef,
+      conversationId,
+    } = params;
+
+    const currentNow = now();
+    const receivedAt = currentNow.toISOString();
+    const scope = {
+      environment: resolved.environment,
+      inboxId: resolved.inboxId,
+      workerRef,
+      conversationId,
+    };
+
+    // 1. Verify HMAC signature + scope BEFORE expiry or any side effects (fail closed on tamper/wrong worker/wrong chat).
+    const verified = verifyTelegramCallbackData({
+      raw: rawData,
+      signingSecret: callbackSigningSecret,
+      scope,
+      now: currentNow,
+      ttlSeconds: callbackTtlSeconds,
+    });
+    if (!verified.ok && verified.reason !== "expired") {
+      return { status: 200, outcome: "ignored_callback_invalid" };
+    }
+
+    const providerMessageId = deriveTelegramCallbackProviderMessageId(rawChatId, messageId, resolved.workerRefSalt);
+    const dedupeKey = `${resolved.environment}:${resolved.phoneNumberId}:${providerMessageId}`;
+    const disclosureKey = deriveTelegramDisclosureNoticeKey(resolved.environment, resolved.inboxId, workerRef);
+
+    type LockedCallbackOutcome =
+      | { kind: "done"; response: TelegramIngressResponse }
+      | {
+          kind: "ack_clear";
+          response: TelegramIngressResponse;
+          ackText?: string;
+        }
+      | {
+          kind: "committed";
+          event: InboundEvent;
+          transcript: Transcript;
+          receipt: DurableReceipt;
+          ackText: string;
+          tryDisclosure: boolean;
+          disclosureLocale: TelegramLocale;
+          disclosureKey: string;
+        };
+
+    const locked: LockedCallbackOutcome = await conversationLock.run(conversationId, async () => {
+      const routeState = deps.getRouteState
+        ? await deps.getRouteState({ environment: resolved.environment, inboxId: resolved.inboxId, workerRef })
+        : null;
+
+      // 2. Opted-out workers -> ignore completely (0 cases, 0 sends, 0 API calls).
+      if (routeState?.optedOutAt) {
+        return { kind: "done", response: { status: 200, outcome: "ignored_opted_out" } };
+      }
+
+      // 3. Duplicate update_id OR single-use per-message consumption check BEFORE rate-limit charge.
+      const persistedDup = deps.getUpdateReceipt
+        ? await deps.getUpdateReceipt({ environment: resolved.environment, inboxId: resolved.inboxId, updateId })
+        : null;
+      const persistedMsgUsed = deps.hasCallbackDedupeReceipt
+        ? await deps.hasCallbackDedupeReceipt({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            dedupeKey,
+          })
+        : false;
+      if (
+        persistedDup ||
+        persistedMsgUsed ||
+        seenMemoryUpdates.has(updateId) ||
+        seenMemoryCallbackUpdates.has(updateId) ||
+        seenMemoryCallbackDedupeKeys.has(dedupeKey)
+      ) {
+        const dupReceipt = persistedDup && !("kind" in persistedDup) ? { ...persistedDup, status: "replay" as const } : undefined;
+        return {
+          kind: "ack_clear",
+          ackText: "Already handled.",
+          response: {
+            status: 200,
+            outcome: "replay",
+            ...(dupReceipt ? { receipt: dupReceipt } : {}),
+            disclosure_sent: false,
+          },
+        };
+      }
+
+      // 4. Legitimately signed but expired / stale button -> ack + remove buttons, 0 pipeline side effects.
+      if (!verified.ok) {
+        return {
+          kind: "ack_clear",
+          ackText: "This button has expired. You can type your message anytime.",
+          response: { status: 200, outcome: "ignored_callback_expired" },
+        };
+      }
+
+      // 5. Per-user inbound rate limit.
+      if (!rateLimiter.checkAndRecord(workerRef)) {
+        if (deps.onRateLimited) {
+          deps.onRateLimited({ workerRef, cooldownSeconds: 300 });
+        } else {
+          console.warn(`[telegram] inbound rate limit exceeded worker_ref=${workerRef} cooldown_sec=300`);
+        }
+        return { kind: "done", response: { status: 200, outcome: "rate_limited" } };
+      }
+
+      // 6. Staff takeover or global kill switch OFF stops bot buttons -> ack + remove buttons, 0 bot replies/cases.
+      if (deps.getAutomationControlState) {
+        const ctrl = await deps.getAutomationControlState({
+          environment: resolved.environment,
+          conversationId,
+        });
+        if (!ctrl.globalAutomationEnabled || ctrl.conversationAutomationState === "human") {
+          seenMemoryCallbackUpdates.add(updateId);
+          seenMemoryCallbackDedupeKeys.add(dedupeKey);
+          if (deps.recordCallbackReceipt) {
+            await deps.recordCallbackReceipt({
+              environment: resolved.environment,
+              inboxId: resolved.inboxId,
+              updateId,
+              dedupeKey,
+              workerRef,
+              conversationId,
+              effectKind: "callback_stopped",
+              effectId: `cb_stop:${messageId}`,
+              at: receivedAt,
+            });
+          }
+          return {
+            kind: "ack_clear",
+            ackText: "A colleague is handling this chat. Please send a text message.",
+            response: {
+              status: 200,
+              outcome: !ctrl.globalAutomationEnabled
+                ? "ignored_callback_automation_off"
+                : "ignored_callback_takeover",
+            },
+          };
+        }
+      }
+
+      const resolution = resolveTelegramButtonAction(verified.action);
+
+      // 7. After-FAQ "Solved" -> single-use durable receipt + ack + remove buttons, 0 cases, 0 LLM calls.
+      if (resolution.kind === "faq_solved") {
+        try {
+          if (deps.recordCallbackReceipt) {
+            await deps.recordCallbackReceipt({
+              environment: resolved.environment,
+              inboxId: resolved.inboxId,
+              updateId,
+              dedupeKey,
+              workerRef,
+              conversationId,
+              effectKind: "callback_solved",
+              effectId: `cb_solved:${messageId}`,
+              at: receivedAt,
+            });
+          }
+          seenMemoryCallbackUpdates.add(updateId);
+          seenMemoryCallbackDedupeKeys.add(dedupeKey);
+        } catch {
+          return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+        }
+        return {
+          kind: "ack_clear",
+          ackText: resolution.ackText,
+          response: { status: 200, outcome: "callback_solved", disclosure_sent: false },
+        };
+      }
+
+      // 8. All other verified buttons route canonical English text through the EXACT existing pipeline.
+      const eventId = newEventId();
+      const textRef = `text_ref:${eventId}`;
+      const occurredAt = isPositiveSafeInt(msgDate) ? new Date(msgDate * 1000).toISOString() : receivedAt;
+      const event: InboundEvent = {
+        event_id: eventId,
+        environment: resolved.environment,
+        inbox_id: resolved.inboxId,
+        provider: "meta_cloud_api",
+        provider_account_id: resolved.providerAccountId,
+        provider_message_id: providerMessageId,
+        dedupe_key: dedupeKey,
+        signature_verified: true,
+        worker_ref: workerRef,
+        conversation_id: conversationId,
+        message_type: "text",
+        attachment_present: false,
+        text_ref: textRef,
+        locale_hint: "en",
+        provider_timestamp: occurredAt,
+        received_at: receivedAt,
+      };
+      const transcript: Transcript = {
+        text_ref: textRef,
+        body: resolution.text,
+      };
+
+      const telegramMeta: TelegramIntakeMeta = {
+        updateId,
+        rawChatId,
+        rawUserId,
+        locale: routeState?.disclosureLocale ?? locale,
+        disclosureNoticeKey: routeState?.disclosureNoticeKey ?? disclosureKey,
+      };
+
+      let receipt: DurableReceipt | null;
+      try {
+        if (!deps.atomicIntakeTransaction && deps.onTelegramRoute) {
+          await deps.onTelegramRoute({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            telegramChatId: rawChatId,
+            telegramUserId: rawUserId,
+          });
+        }
+        if (!deps.atomicIntakeTransaction && !routeState?.disclosedAt && deps.onMarkDisclosed) {
+          await deps.onMarkDisclosed({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            workerRef,
+            conversationId,
+            language: telegramMeta.locale,
+            noticeKey: telegramMeta.disclosureNoticeKey,
+            at: receivedAt,
+          });
+        }
+        receipt = await deps.inboundSink({
+          event,
+          transcript,
+          telegramMeta,
+        });
+      } catch {
+        return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+      }
+
+      if (receipt === null) {
+        return { kind: "done", response: { status: 200, outcome: "no_effect" } };
+      }
+      if (!isValidReceipt(receipt, event)) {
+        return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+      }
+
+      if (!deps.atomicIntakeTransaction && deps.recordUpdateReceipt) {
+        try {
+          await deps.recordUpdateReceipt({
+            environment: resolved.environment,
+            inboxId: resolved.inboxId,
+            updateId,
+            receipt,
+            at: receivedAt,
+          });
+        } catch {
+          return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+        }
+      }
+
+      seenMemoryUpdates.set(updateId, receipt);
+      seenMemoryCallbackDedupeKeys.add(dedupeKey);
+
+      if (!deps.atomicIntakeTransaction && deps.onStoreTranscript) {
+        try {
+          await deps.onStoreTranscript({ event, transcript, receipt });
+        } catch {
+          // Receipt is already durably committed.
+        }
+      }
+
+      return {
+        kind: "committed",
+        event,
+        transcript,
+        receipt,
+        ackText: resolution.ackText,
+        tryDisclosure: !routeState?.disclosureDeliveredAt,
+        disclosureLocale: routeState?.disclosureLocale ?? locale,
+        disclosureKey: routeState?.disclosureNoticeKey ?? disclosureKey,
+      };
+    });
+
+    if (locked.kind === "done") {
+      return locked.response;
+    }
+
+    // Phase 2 (OUTSIDE conversationLock): ack callback + remove inline keyboard from tapped message.
+    const ackText = locked.ackText;
+    if (deps.answerCallbackQuery) {
+      await deps.answerCallbackQuery({ callbackQueryId, text: ackText }).catch(() => {});
+    }
+    if (deps.clearInlineKeyboard) {
+      await deps.clearInlineKeyboard({ rawChatId, messageId }).catch(() => {});
+    }
+
+    if (locked.kind === "ack_clear") {
+      return locked.response;
+    }
+
+    let disclosureSent = false;
+    let disclosureDelivered = !locked.tryDisclosure;
+    if (locked.tryDisclosure) {
+      const res = await claimAndDeliverDisclosure({
+        workerRef,
+        conversationId,
+        locale: locked.disclosureLocale,
+        noticeKey: locked.disclosureKey,
+        at: receivedAt,
+      });
+      disclosureSent = res.sent;
+      disclosureDelivered = res.sent || res.alreadyDelivered;
+    }
+
+    if (deps.onTranscript) {
+      try {
+        await deps.onTranscript({
+          event: locked.event,
+          transcript: locked.transcript,
+          receipt: locked.receipt,
+          disclosureDelivered,
+        });
+      } catch {
+        // Post-commit dispatch errors must not turn a committed receipt into 503.
+      }
+    }
+
+    return {
+      status: 200,
+      outcome: locked.receipt.status === "replay" ? "replay" : "committed",
+      receipt: locked.receipt,
+      disclosure_sent: disclosureSent,
+    };
+  }
+
   return async function handleTelegramWebhook(request: TelegramWebhookRequest): Promise<TelegramIngressResponse> {
     if (!verifyTelegramSecretHeader(request.secretTokenHeader, resolved.webhookSecret)) {
       return { status: 401, outcome: "invalid_secret" };
@@ -887,7 +1309,49 @@ export function createTelegramIngress(
 
     const updateId = parsed.update_id;
 
-    // Ignore non-message updates (edited_message, channel_post, callback_query, etc.) with 0 writes.
+    // Handle signed Telegram inline button callbacks (private 1:1 non-bot chats only).
+    if ("callback_query" in parsed && parsed.callback_query !== undefined) {
+      if (!isPlainRecord(parsed.callback_query)) {
+        return { status: 200, outcome: "ignored_callback_invalid" };
+      }
+      const cq = parsed.callback_query;
+      if (typeof cq.id !== "string" || !cq.id.trim() || !isPlainRecord(cq.from) || !isPlainRecord(cq.message)) {
+        return { status: 200, outcome: "ignored_callback_invalid" };
+      }
+      if (cq.from.is_bot === true) {
+        return { status: 200, outcome: "ignored_bot" };
+      }
+      const cqMsg = cq.message;
+      if (!isPlainRecord(cqMsg.chat) || cqMsg.chat.type !== "private") {
+        return { status: 200, outcome: "ignored_non_private_chat" };
+      }
+      if (
+        !isPositiveSafeInt(cqMsg.chat.id) ||
+        !isPositiveSafeInt(cq.from.id) ||
+        !isPositiveSafeInt(cqMsg.message_id)
+      ) {
+        return { status: 200, outcome: "ignored_callback_invalid" };
+      }
+      const rawChatId = String(cqMsg.chat.id);
+      const rawUserId = String(cq.from.id);
+      const workerRef = deriveTelegramWorkerRef(rawUserId, resolved.workerRefSalt);
+      const conversationId = deriveTelegramConversationId(resolved.environment, resolved.inboxId, workerRef);
+      const locale = resolveTelegramLocale(cq.from.language_code);
+      return processCallbackQuery({
+        updateId,
+        callbackQueryId: cq.id,
+        rawData: cq.data,
+        rawChatId,
+        rawUserId,
+        messageId: cqMsg.message_id,
+        msgDate: cqMsg.date,
+        locale,
+        workerRef,
+        conversationId,
+      });
+    }
+
+    // Ignore non-message updates (edited_message, channel_post, etc.) with 0 writes.
     if (!("message" in parsed) || parsed.message === undefined) {
       return { status: 200, outcome: "ignored_update" };
     }
