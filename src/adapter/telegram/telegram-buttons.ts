@@ -77,6 +77,13 @@ interface ButtonActionSpec {
   readonly resolution: TelegramButtonResolution;
 }
 
+export const APPROVED_TELEGRAM_CALLBACK_ACKS = {
+  solved: "Marked as solved. Send a message anytime if you need more help.",
+  expired: "This button has expired. Send a text message anytime and we will help.",
+  takeover: "A colleague is handling this chat. Please send a text message here.",
+  already_handled: "Already handled. Send a text message anytime if you need more help.",
+} as const;
+
 const ACTION_SPECS: Readonly<Record<TelegramButtonAction, ButtonActionSpec>> = {
   // Main Menu
   m_pay: { resolution: { kind: "route_text", text: "I have a question about pay", ackText: "Pay selected." } },
@@ -154,7 +161,7 @@ const ACTION_SPECS: Readonly<Record<TelegramButtonAction, ButtonActionSpec>> = {
   c_human: { resolution: { kind: "route_text", text: "human", ackText: "Connecting to a colleague." } },
 
   // After FAQ
-  faq_solved: { resolution: { kind: "faq_solved", ackText: "Marked as solved." } },
+  faq_solved: { resolution: { kind: "faq_solved", ackText: APPROVED_TELEGRAM_CALLBACK_ACKS.solved } },
   faq_human: { resolution: { kind: "route_text", text: "human", ackText: "Connecting to a colleague." } },
 };
 

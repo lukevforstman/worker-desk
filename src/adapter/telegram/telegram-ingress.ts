@@ -18,6 +18,7 @@ import type { InboundEvent, Transcript } from "../meta/normalize.ts";
 import { isValidReceipt, type DurableReceipt } from "../meta/receipt.ts";
 import { validateTelegramConfig, type TelegramAdapterConfig } from "./config.ts";
 import {
+  APPROVED_TELEGRAM_CALLBACK_ACKS,
   TELEGRAM_CALLBACK_DEFAULT_TTL_SECONDS,
   deriveTelegramCallbackSecret,
   resolveTelegramButtonAction,
@@ -1035,7 +1036,7 @@ export function createTelegramIngress(
         const dupReceipt = persistedDup && !("kind" in persistedDup) ? { ...persistedDup, status: "replay" as const } : undefined;
         return {
           kind: "ack_clear",
-          ackText: "Already handled.",
+          ackText: APPROVED_TELEGRAM_CALLBACK_ACKS.already_handled,
           response: {
             status: 200,
             outcome: "replay",
@@ -1049,7 +1050,7 @@ export function createTelegramIngress(
       if (!verified.ok) {
         return {
           kind: "ack_clear",
-          ackText: "This button has expired. You can type your message anytime.",
+          ackText: APPROVED_TELEGRAM_CALLBACK_ACKS.expired,
           response: { status: 200, outcome: "ignored_callback_expired" },
         };
       }
@@ -1088,7 +1089,7 @@ export function createTelegramIngress(
           }
           return {
             kind: "ack_clear",
-            ackText: "A colleague is handling this chat. Please send a text message.",
+            ackText: APPROVED_TELEGRAM_CALLBACK_ACKS.takeover,
             response: {
               status: 200,
               outcome: !ctrl.globalAutomationEnabled

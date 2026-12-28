@@ -24,7 +24,10 @@ export const SAFETY_112_NOTICE_TEXT =
   "Call 112 now if someone is hurt or in danger. I also sent your message to a colleague as urgent.";
 
 export const NEW_CASE_NOTICE_TEXT =
-  "Thank you. I can't answer this myself, so I passed your message to a colleague. They will reply to you here.";
+  "We received your message. This automated helper cannot answer this question, so it has been sent to a colleague. A colleague will review it and reply to you here.";
+
+export const HUMAN_HANDOFF_NOTICE_TEXT =
+  "We received your request to speak with a colleague. Your message has been sent to our team, and a colleague will reply to you here.";
 
 export const SICK_CASE_NOTICE_TEXT =
   "Thank you for telling us. A colleague will contact you. Please don't send medical details here.";
@@ -33,7 +36,7 @@ export const ENGLISH_ONLY_NOTICE_TEXT =
   "Automated answers are currently in English only. A coordinator will help you in your language.";
 
 export const SYNTHETIC_PAYROLL_ACK_TEXT =
-  "Thank you for letting us know about your pay question. Please do not share documents, BSN, or bank details here. A payroll colleague will review it and reply to you here.";
+  "We received your pay question and sent it to our payroll team. A payroll colleague will review it and reply to you here. Please do not share documents, BSN, or bank details here.";
 
 export const SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT =
   "Welcome to Flextalent4U Worker Desk. This is an automated support assistant using approved information; reply 'human' anytime to speak with a coordinator.";
@@ -58,6 +61,111 @@ export const FORBIDDEN_PII_REQUEST_PATTERN =
 
 export const FORBIDDEN_INVENTED_POLICY_PATTERN =
   /(€\s*\d+|https?:\/\/|\+31\s*\d{2}|\b06[-\s]?\d{8}\b)/iu;
+
+export const FORBIDDEN_FAKE_EMPATHY_PATTERN =
+  /\b(i['’]?m\s+sorry|sorry\s+to\s+hear|i\s+apologize|i\s+apologise|i\s+understand\s+how\s+you\s+feel|i\s+feel\s+(?:bad|sorry|for\s+you)|i\s+personally|as\s+a\s+human|i\s+am\s+a\s+real\s+person|my\s+heart|i\s+really\s+care)\b/iu;
+
+export const FORBIDDEN_INVENTED_SLA_PATTERN =
+  /\b(\d+\s*(?:min|minute|minutes|hour|hours|hr|hrs|day|days)|same\s+day|within\s+an?\s+hour|by\s+tomorrow|guaranteed\s+reply)\b/iu;
+
+export const FORBIDDEN_POLICY_PROMISE_PATTERN =
+  /\b(you\s+are\s+entitled\s+to|we\s+will\s+pay\s+you|your\s+contract\s+(?:guarantees|allows|requires)|guaranteed\s+(?:pay|sick\s+pay|housing|refund)|100%\s+paid|70%\s+of\s+your\s+wage)\b/iu;
+
+// Rejects any prompt asking a worker to send/share/upload sensitive data (warnings saying "do not share" remain allowed).
+export const FORBIDDEN_SENSITIVE_DATA_REQUEST_PATTERN =
+  /(?<!\b(?:do\s+not|don't|don’t|never|avoid)\s+)(?:\b(?:send|share|provide|upload|give(?:\s+us)?|reply\s+with|enter)\b.{0,24}\b(?:bsn|iban|bank\s+(?:details|account)|passport|id\s+(?:photo|card|copy)|payslip|medical\s+(?:details|diagnosis)|diagnosis|date\s+of\s+birth)\b)/iu;
+
+export const WORKER_TEMPLATE_MAX_CHARS = 280;
+
+export const APPROVED_WORKER_TEMPLATES = {
+  safety_112: SAFETY_112_NOTICE_TEXT,
+  sick_private: SICK_CASE_NOTICE_TEXT,
+  human_handoff: HUMAN_HANDOFF_NOTICE_TEXT,
+  payroll_ack: SYNTHETIC_PAYROLL_ACK_TEXT,
+  new_case: NEW_CASE_NOTICE_TEXT,
+  english_only: ENGLISH_ONLY_NOTICE_TEXT,
+  attachment_en: ATTACHMENT_NOTICE_TEXT.en,
+  attachment_nl: ATTACHMENT_NOTICE_TEXT.nl,
+  first_contact_disclosure: SYNTHETIC_FIRST_CONTACT_DISCLOSURE_TEXT,
+  welcome_card: FAQ_WELCOME_CARD_TEXT,
+} as const;
+
+export interface ApprovedExpectedTimeSpec {
+  readonly approved: true;
+  readonly text: string;
+}
+
+/**
+ * Validates any worker-facing template text against conversation-quality and no-policy-drift guards:
+ * short plain English, no literal [SYNTHETIC], no fake human/empathy claims, no invented policy/money/contact/SLA,
+ * and no sensitive data collection requests.
+ */
+export function findWorkerTemplateDriftIssues(
+  rawText: string,
+  options: { allowApprovedExpectedTime?: boolean; maxChars?: number } = {},
+): string[] {
+  const text = String(rawText ?? "").trim();
+  const issues: string[] = [];
+  if (!text) {
+    issues.push("empty_template");
+    return issues;
+  }
+  const maxChars = options.maxChars ?? WORKER_TEMPLATE_MAX_CHARS;
+  if (Array.from(text).length > maxChars) {
+    issues.push(`exceeds_${maxChars}_chars`);
+  }
+  if (/\[SYNTHETIC\]/i.test(text)) {
+    issues.push("contains_synthetic_prefix");
+  }
+  if (FORBIDDEN_FAKE_EMPATHY_PATTERN.test(text)) {
+    issues.push("fake_empathy_or_human_claim");
+  }
+  if (FORBIDDEN_INVENTED_POLICY_PATTERN.test(text)) {
+    issues.push("invented_policy_money_url_or_phone");
+  }
+  if (FORBIDDEN_POLICY_PROMISE_PATTERN.test(text)) {
+    issues.push("invented_policy_promise");
+  }
+  if (!options.allowApprovedExpectedTime && FORBIDDEN_INVENTED_SLA_PATTERN.test(text)) {
+    issues.push("unapproved_sla_promise");
+  }
+  if (FORBIDDEN_SENSITIVE_DATA_REQUEST_PATTERN.test(text)) {
+    issues.push("sensitive_data_request");
+  }
+  return issues;
+}
+
+/**
+ * Formats an approved worker notice template and appends an expected response time ONLY when an
+ * explicitly approved time spec is supplied (omitted by default — never invents an SLA).
+ */
+export function formatApprovedWorkerNotice(
+  baseTemplate: string,
+  options: { approvedExpectedTime?: ApprovedExpectedTimeSpec | null } = {},
+): string {
+  const base = baseTemplate.trim();
+  const baseIssues = findWorkerTemplateDriftIssues(base);
+  if (baseIssues.length > 0) {
+    throw new Error(`unapproved_worker_template:${baseIssues[0]}`);
+  }
+  const expected = options.approvedExpectedTime;
+  if (!expected) {
+    return base;
+  }
+  const expectedText = expected.text.trim();
+  if (!expectedText) {
+    return base;
+  }
+  const expectedIssues = findWorkerTemplateDriftIssues(expectedText, { allowApprovedExpectedTime: true });
+  if (expectedIssues.length > 0) {
+    throw new Error(`unapproved_expected_time:${expectedIssues[0]}`);
+  }
+  const combined = `${base} ${expectedText}`;
+  if (Array.from(combined).length > WORKER_TEMPLATE_MAX_CHARS + 80) {
+    throw new Error("unapproved_expected_time:too_long");
+  }
+  return combined;
+}
 
 // Exact canonical sick-procedure questions allowed to answer FAQ-SICK-PROCEDURE.
 // Punctuation (commas, em/en-dashes, hyphens, question marks) normalizes identically to single spaces.
@@ -190,6 +298,9 @@ export function selectCaseWorkerNotice(input: {
     (contextLocale !== "" && contextLocale !== "en") || (localeHint !== "" && localeHint !== "en");
   if (nonEnglishLocale || isLikelyNonEnglishMessage(input.rawText ?? "")) {
     return { kind: "acknowledgment", text: ENGLISH_ONLY_NOTICE_TEXT };
+  }
+  if (input.supId === "SUP-10") {
+    return { kind: "acknowledgment", text: HUMAN_HANDOFF_NOTICE_TEXT };
   }
   return { kind: "acknowledgment", text: NEW_CASE_NOTICE_TEXT };
 }
