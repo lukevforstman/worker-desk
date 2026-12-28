@@ -30,6 +30,7 @@ import {
   type TelegramWebhookProbeResult,
 } from "./admin-health.ts";
 import { resolveClassifierHealthFromEnv, type ClassifierTelemetry } from "../core/ai/classifier-runtime.ts";
+import { verifyBridgeBearerToken, type LlmBridgeHub } from "../core/ai/remote-bridge.ts";
 import { loadLlmStatusPanelSnapshot } from "../core/ai/understanding-trace-store.ts";
 import type { DispatchTimerTelemetry } from "../integration/dispatch-timer.ts";
 import {
@@ -81,6 +82,8 @@ export interface DeskServerConfig {
   templateSender?: MetaTemplateSender;
   /** Optional read-only Stage 2 classifier telemetry for GET /api/admin/health (WO-6). */
   classifierTelemetry?: ClassifierTelemetry;
+  /** Optional outbound-polled local PC Qwen shadow bridge hub. */
+  llmBridge?: LlmBridgeHub | null;
   /** Optional read-only outbound dispatch timer telemetry for GET /api/admin/health (WO-7). */
   dispatchTimerTelemetry?: DispatchTimerTelemetry;
   /** Optional probe overrides for deterministic tests of GET /api/admin/health. */
@@ -310,6 +313,66 @@ export function createDeskServer(config: DeskServerConfig): Server {
         return;
       }
 
+      // Authenticated outbound-polled local PC Qwen shadow bridge API (Bearer LLM_BRIDGE_TOKEN ONLY; never cookie auth).
+      if (path === "/api/llm-bridge" || path.startsWith("/api/llm-bridge/")) {
+        const authStatus = verifyBridgeBearerToken(req.headers.authorization, env.LLM_BRIDGE_TOKEN);
+        if (authStatus === "not_configured" || !config.llmBridge) {
+          sendJson(res, 503, { error: "bridge_not_configured" });
+          return;
+        }
+        if (authStatus === "unauthorized") {
+          sendJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "method_not_allowed" });
+          return;
+        }
+        const body = await readJson(req);
+        if (path === "/api/llm-bridge/heartbeat") {
+          const snap = config.llmBridge.recordHeartbeat({
+            worker_id: body.worker_id,
+            model: body.model,
+            ollama_ok: body.ollama_ok,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            server_time: now().toISOString(),
+            online: snap.online,
+            heartbeat_ttl_ms: snap.heartbeat_ttl_ms,
+          });
+          return;
+        }
+        if (path === "/api/llm-bridge/jobs/claim") {
+          const job = config.llmBridge.claimNextJob({
+            worker_id: body.worker_id,
+            model: body.model,
+            ollama_ok: body.ollama_ok,
+          });
+          sendJson(res, 200, { job });
+          return;
+        }
+        if (path === "/api/llm-bridge/jobs/result") {
+          const result = config.llmBridge.submitResult({
+            job_id: typeof body.job_id === "string" ? body.job_id : "",
+            claim_id: typeof body.claim_id === "string" ? body.claim_id : "",
+            ok: body.ok === true,
+            classification: body.classification,
+            error_code: typeof body.error_code === "string" ? body.error_code : null,
+            latency_ms: typeof body.latency_ms === "number" ? body.latency_ms : null,
+            model: typeof body.model === "string" ? body.model : null,
+          });
+          if (result.status === "claim_mismatch") {
+            sendJson(res, 409, { error: "claim_mismatch" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, ...result });
+          return;
+        }
+        sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+
       // Admin read-only API: role === "admin" ONLY; disabled completely when admin env creds are unset.
       if (path === "/api/admin" || path.startsWith("/api/admin/")) {
         if (!adminCreds) {
@@ -341,6 +404,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             probeTelegramWebhook: config.adminHealthProbes?.probeTelegramWebhook,
             classifierTelemetry: config.classifierTelemetry,
             dispatchTimerTelemetry: config.dispatchTimerTelemetry,
+            llmBridge: config.llmBridge,
           });
           sendJson(res, 200, snapshot);
           return;
@@ -390,8 +454,10 @@ export function createDeskServer(config: DeskServerConfig): Server {
               db,
               environment,
               env,
+              now,
               classifierTelemetry: config.classifierTelemetry,
               dispatchTimerTelemetry: config.dispatchTimerTelemetry,
+              llmBridge: config.llmBridge,
               probeTelegramWebhook: cachedProbeTelegramWebhook,
             }),
           ]);
@@ -412,6 +478,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             environment,
             classifier: clsSnap,
             allowedQueues: staff.allowedQueues,
+            bridge: config.llmBridge ? config.llmBridge.snapshot(currentNow) : null,
           });
           sendJson(res, 200, llmStatus);
           return;

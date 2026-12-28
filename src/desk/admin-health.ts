@@ -14,6 +14,7 @@ import {
   type ClassifierHealthState,
   type ClassifierTelemetry,
 } from "../core/ai/classifier-runtime.ts";
+import type { LlmBridgeHub } from "../core/ai/remote-bridge.ts";
 import {
   computeLlmStatusMetrics,
   loadLlmStatusPanelSnapshot,
@@ -186,6 +187,7 @@ export interface AdminHealthConfig {
   probeTelegramWebhook?: (botToken: string) => Promise<TelegramWebhookProbeResult>;
   classifierTelemetry?: ClassifierTelemetry;
   dispatchTimerTelemetry?: DispatchTimerTelemetry;
+  llmBridge?: LlmBridgeHub | null;
 }
 
 interface MigrationCheckSpec {
@@ -952,13 +954,15 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
   const classifierSnap = cfg.classifierTelemetry
     ? cfg.classifierTelemetry.snapshot()
     : resolveClassifierHealthFromEnv(env);
+  const bridgeSnap = cfg.llmBridge ? cfg.llmBridge.snapshot(nowDate) : null;
   const llmStatus: LlmStatusPanelSnapshot =
     pgStatus === "ok"
       ? await loadLlmStatusPanelSnapshot(cfg.db, {
           environment: cfg.environment,
           classifier: classifierSnap,
+          bridge: bridgeSnap,
         })
-      : computeLlmStatusMetrics([], classifierSnap, { tablePresent: false });
+      : computeLlmStatusMetrics([], classifierSnap, { tablePresent: false, bridge: bridgeSnap });
 
   return {
     checked_at: nowDate.toISOString(),
@@ -1050,8 +1054,10 @@ export async function collectDeskRuntimeStatus(cfg: {
   db: Kysely<PersistenceDatabase>;
   environment: Environment;
   env?: NodeJS.ProcessEnv;
+  now?: () => Date;
   classifierTelemetry?: ClassifierTelemetry;
   dispatchTimerTelemetry?: DispatchTimerTelemetry;
+  llmBridge?: LlmBridgeHub | null;
   probeTelegramWebhook?: (botToken: string) => Promise<TelegramWebhookProbeResult>;
 }): Promise<DeskRuntimeStatus> {
   const env = cfg.env ?? process.env;
@@ -1119,14 +1125,17 @@ export async function collectDeskRuntimeStatus(cfg: {
     dispatchStatus = "unavailable";
   }
 
+  const bridgeSnap = cfg.llmBridge ? cfg.llmBridge.snapshot((cfg.now ?? (() => new Date()))()) : null;
   const llmHealth: LlmHealthDotState =
     clsSnap.mode === "off"
       ? "off"
-      : clsSnap.last_error
+      : bridgeSnap && bridgeSnap.configured && !bridgeSnap.online
         ? "error"
-        : clsSnap.fallback_total > 0
-          ? "warn"
-          : "ok";
+        : clsSnap.last_error
+          ? "error"
+          : clsSnap.fallback_total > 0
+            ? "warn"
+            : "ok";
 
   return {
     classifier_mode: clsSnap.mode,

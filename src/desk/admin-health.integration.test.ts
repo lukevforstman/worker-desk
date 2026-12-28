@@ -36,6 +36,10 @@ import {
   migrateTriageTaskDeskV1,
   openPersistenceDatabase,
 } from "../core/persistence/database.ts";
+import { resolveClassifierRuntimeFromEnv } from "../core/ai/classifier-runtime.ts";
+import { createLocalQwenDaemon } from "../core/ai/local-qwen-daemon.ts";
+import { listRoutingFaqCards } from "../core/cases/faq-store.ts";
+import { createStage1InboundSink } from "../integration/stage1-pipeline.ts";
 import { collectAdminHealthSnapshot, sanitizePublicUrl } from "./admin-health.ts";
 import { createDeskServer } from "./desk-server.ts";
 import { ensureDeskTables, loadDeskAdminCredentials, STAFF_DIRECTORY } from "./desk-store.ts";
@@ -1521,6 +1525,247 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
     assert.equal(adminHealth2.llm_status.recent_actions.some((a) => a.sup_id === "SUP-02"), true);
     assert.equal(adminHealth2.llm_status.recent_actions.some((a) => a.sup_id === "SUP-08"), true);
   } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat stale, claim/result idempotency, zero reply change, applied=false trace, zero PII", async () => {
+  assert.ok(db);
+
+  const BRIDGE_TOKEN = "synth-integration-bridge-token-9876543210";
+  const SECRET_MSG = "when will my cash land in my bank account synth991122";
+  let nowMs = Date.parse("2026-12-28T03:10:00.000Z");
+  const clock = () => new Date(nowMs);
+
+  const bridgeEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    WORKER_DESK_ENV: "staging",
+    CLASSIFIER_MODE: "shadow",
+    MODEL_PROVIDER: "local_bridge",
+    OLLAMA_MODEL: "qwen3:8b",
+    LLM_BRIDGE_TOKEN: BRIDGE_TOKEN,
+    LLM_BRIDGE_HEARTBEAT_TTL_MS: "30000",
+    LLM_BRIDGE_JOB_TIMEOUT_MS: "5000",
+    DESK_ADMIN_USERNAME: TEST_ADMIN_USER,
+    DESK_ADMIN_PASSWORD: TEST_ADMIN_PASS,
+    DESK_STAFF_PASSWORD_ELVIJS: "elvijs-bridge-pass-9",
+  };
+
+  const rt = resolveClassifierRuntimeFromEnv(bridgeEnv, { now: clock });
+  assert.equal(rt.mode, "shadow");
+  assert.ok(rt.provider !== null);
+  assert.ok(rt.bridgeHub !== null);
+
+  const server = createDeskServer({
+    db,
+    environment: "staging",
+    inboxId: "inbox-b3-probe",
+    env: bridgeEnv,
+    now: clock,
+    classifierTelemetry: rt.telemetry,
+    llmBridge: rt.bridgeHub,
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const login = async (username: string, password: string) => {
+      const r = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      assert.equal(r.status, 200);
+      return (r.headers.get("set-cookie") ?? "").split(";")[0]!;
+    };
+    const adminCookie = await login(TEST_ADMIN_USER, TEST_ADMIN_PASS);
+    const elvijsCookie = await login("elvijs", "elvijs-bridge-pass-9");
+
+    // 1. Auth & RBAC isolation
+    assert.equal((await fetch(`${baseUrl}/api/llm-bridge/heartbeat`, { method: "POST", body: "{}" })).status, 401);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/llm-bridge/heartbeat`, {
+        method: "POST",
+        headers: { authorization: "Bearer wrong-token-0000000000", "content-type": "application/json" },
+        body: "{}",
+      })).status,
+      401,
+    );
+    // Staff & Admin cookies are NOT accepted on /api/llm-bridge/*
+    assert.equal(
+      (await fetch(`${baseUrl}/api/llm-bridge/heartbeat`, { method: "POST", headers: { cookie: elvijsCookie }, body: "{}" })).status,
+      401,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/llm-bridge/heartbeat`, { method: "POST", headers: { cookie: adminCookie }, body: "{}" })).status,
+      401,
+    );
+    // Bridge Bearer token is NOT accepted on Staff or Admin APIs
+    assert.equal(
+      (await fetch(`${baseUrl}/api/cases`, { headers: { authorization: `Bearer ${BRIDGE_TOKEN}` } })).status,
+      401,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/admin/health`, { headers: { authorization: `Bearer ${BRIDGE_TOKEN}` } })).status,
+      401,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/llm-status`, { headers: { authorization: `Bearer ${BRIDGE_TOKEN}` } })).status,
+      401,
+    );
+    // Non-POST on bridge route -> 405
+    assert.equal(
+      (await fetch(`${baseUrl}/api/llm-bridge/heartbeat`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${BRIDGE_TOKEN}` },
+      })).status,
+      405,
+    );
+
+    // 2. Before heartbeat: panel reports bridge offline
+    const beforeSnap = (await (await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: elvijsCookie } })).json()) as {
+      health: string;
+      bridge: { configured: boolean; online: boolean; status: string } | null;
+    };
+    assert.equal(beforeSnap.bridge?.configured, true);
+    assert.equal(beforeSnap.bridge?.online, false);
+    assert.equal(beforeSnap.bridge?.status, "offline");
+    assert.equal(beforeSnap.health, "error");
+
+    // 3. Daemon sends heartbeat -> panel reports PC Online
+    const daemon = createLocalQwenDaemon({
+      bridgeBaseUrl: baseUrl,
+      bridgeToken: BRIDGE_TOKEN,
+      workerId: "luke-pc",
+      ollamaBaseUrl: "http://127.0.0.1:11434",
+      ollamaModel: "qwen3:8b",
+      ollamaTimeoutMs: 4000,
+      pollIntervalMs: 500,
+      heartbeatIntervalMs: 10_000,
+      probeOllama: async () => true,
+      ollamaProvider: {
+        name: "ollama:qwen3:8b",
+        async classify() {
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+          };
+        },
+      },
+    });
+    const hb = await daemon.sendHeartbeat();
+    assert.deepEqual(hb, { ok: true, ollamaOk: true });
+
+    const onlineSnap = (await (await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: elvijsCookie } })).json()) as {
+      bridge: { online: boolean; status: string; worker_id: string | null; last_heartbeat_at: string | null } | null;
+    };
+    assert.equal(onlineSnap.bridge?.online, true);
+    assert.equal(onlineSnap.bridge?.status, "online");
+    assert.equal(onlineSnap.bridge?.worker_id, "luke-pc");
+    assert.ok(onlineSnap.bridge?.last_heartbeat_at);
+
+    // 4. End-to-end shadow inbound through stage1-pipeline: worker reply unchanged + trace applied=false
+    const cards = await listRoutingFaqCards(db, "staging");
+    const sink = createStage1InboundSink({
+      db,
+      cards,
+      resolveContext: () => ({ automation: "auto", firstContact: false, locale: "en" }),
+      classifier: {
+        mode: "shadow",
+        provider: rt.provider,
+        telemetry: rt.telemetry,
+      },
+      now: clock,
+    });
+
+    const eventId = randomUUID();
+    const convId = `conv_tg_bridge_${eventId.slice(0, 8)}`;
+    const sinkPromise = sink({
+      event: {
+        event_id: eventId,
+        dedupe_key: `staging:bridge:${eventId}`,
+        environment: "staging",
+        inbox_id: "inbox-b3-probe",
+        provider: "meta_cloud_api",
+        provider_account_id: "900000000000001",
+        provider_message_id: `tg-${eventId}`,
+        signature_verified: true,
+        worker_ref: `worker:bridge_${eventId.slice(0, 8)}`,
+        conversation_id: convId,
+        message_type: "text",
+        attachment_present: false,
+        text_ref: `text_ref:bridge:${eventId}`,
+        locale_hint: "en",
+        provider_timestamp: clock().toISOString(),
+        received_at: clock().toISOString(),
+      },
+      transcript: {
+        text_ref: `text_ref:bridge:${eventId}`,
+        body: SECRET_MSG,
+      },
+    });
+
+    // Wait briefly for job to enqueue, then run one daemon poll tick over live HTTP
+    await new Promise((r) => setTimeout(r, 30));
+    const tick = await daemon.pollOnce();
+    assert.equal(tick.processed, true);
+    assert.equal(tick.outcome, "ok");
+
+    const receipt = await sinkPromise;
+    assert.ok(receipt !== null);
+    assert.equal(receipt.status, "committed");
+
+    // Verify worker reply is 100% UNCHANGED (normal SUP-11 human case + hold ack, ZERO FAQ reply!)
+    const effects = await db
+      .selectFrom("persistence_effects")
+      .selectAll()
+      .where("event_id", "=", eventId)
+      .execute();
+    const replyEffects = effects.filter((e) => e.kind === "reply");
+    const caseEffects = effects.filter((e) => e.kind === "case");
+    assert.equal(caseEffects.length, 1, "Shadow mode must keep normal SUP-11 human case");
+    assert.equal(replyEffects.length, 1, "Shadow mode must send normal hold notice only");
+    const replyEnv = JSON.parse(String(replyEffects[0]!.envelope)) as { kind: string };
+    assert.equal(replyEnv.kind, "acknowledgment", "Shadow mode must NEVER change worker reply to FAQ");
+
+    // Verify persisted redacted trace has mode=shadow, card_id=FAQ-PAY-DAY, applied=false
+    const traces = await db
+      .selectFrom("llm_understanding_traces")
+      .selectAll()
+      .where("event_id", "=", eventId)
+      .execute();
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0]!.mode, "shadow");
+    assert.equal(traces[0]!.card_id, "FAQ-PAY-DAY");
+    assert.equal(traces[0]!.applied, false);
+    assert.equal(JSON.stringify(traces[0]).includes(SECRET_MSG), false, "Zero worker text in trace");
+
+    // Verify HTTP result idempotency & claim_mismatch
+    assert.ok(tick.jobId);
+    const mismatchRes = await fetch(`${baseUrl}/api/llm-bridge/jobs/result`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${BRIDGE_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ job_id: tick.jobId, claim_id: "wrong-claim", ok: true }),
+    });
+    assert.equal(mismatchRes.status, 409);
+
+    // 5. Advance clock past heartbeat TTL -> panel flips back to PC Offline; zero token or worker text leaked
+    nowMs += 35_000;
+    const adminText = await (await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: adminCookie } })).text();
+    assert.equal(adminText.includes(BRIDGE_TOKEN), false, "Bridge token must NEVER appear in /api/admin/health");
+    assert.equal(adminText.includes(SECRET_MSG), false, "Worker text must NEVER appear in /api/admin/health");
+    const adminJson = JSON.parse(adminText) as { llm_status: { health: string; bridge: { online: boolean; status: string } } };
+    assert.equal(adminJson.llm_status.bridge.online, false);
+    assert.equal(adminJson.llm_status.bridge.status, "offline");
+    assert.equal(adminJson.llm_status.health, "error");
+  } finally {
+    rt.bridgeHub.close();
     await new Promise<void>((r) => server.close(() => r()));
   }
 });

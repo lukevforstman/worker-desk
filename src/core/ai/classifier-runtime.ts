@@ -8,6 +8,13 @@ import {
   createOllamaProvider,
   type OllamaLogEntry,
 } from "./ollama-provider.ts";
+import {
+  createBridgeModelProvider,
+  LlmBridgeHub,
+  MIN_BRIDGE_TOKEN_LENGTH,
+  parseBridgeHeartbeatTtlMs,
+  parseBridgeJobTimeoutMs,
+} from "./remote-bridge.ts";
 
 export type ClassifierMode = "off" | "shadow" | "on";
 
@@ -30,7 +37,7 @@ export type ClassifierErrorCode =
 
 export interface ClassifierHealthState {
   mode: ClassifierMode;
-  provider: "ollama" | "none";
+  provider: "ollama" | "local_bridge" | "none";
   model: string | null;
   timeout_ms: number;
   calls_total: number;
@@ -96,7 +103,7 @@ export function parseModelIdentity(providerName: string): { provider: string; na
 
 export class ClassifierTelemetry {
   private readonly mode: ClassifierMode;
-  private readonly provider: "ollama" | "none";
+  private readonly provider: "ollama" | "local_bridge" | "none";
   private readonly model: string | null;
   private readonly timeoutMs: number;
   private callsTotal = 0;
@@ -107,11 +114,11 @@ export class ClassifierTelemetry {
   private lastLatencyMs: number | null = null;
   private lastError: ClassifierErrorCode | null = null;
   private lastCalledAt: string | null = null;
-  private lastProviderOutcome: OllamaLogEntry["outcome"] | null = null;
+  private lastProviderOutcome: ClassifierErrorCode | "ok" | null = null;
 
   constructor(init: {
     mode: ClassifierMode;
-    provider: "ollama" | "none";
+    provider: "ollama" | "local_bridge" | "none";
     model: string | null;
     timeoutMs: number;
     initialError?: ClassifierErrorCode | null;
@@ -128,6 +135,14 @@ export class ClassifierTelemetry {
     this.lastLatencyMs = Math.max(0, Math.round(entry.latency_ms));
     if (entry.outcome !== "ok") {
       this.lastError = entry.outcome;
+    }
+  }
+
+  recordBridgeOutcome(entry: { errorCode: ClassifierErrorCode | null; latencyMs: number }): void {
+    this.lastProviderOutcome = entry.errorCode ?? "ok";
+    this.lastLatencyMs = Math.max(0, Math.round(entry.latencyMs));
+    if (entry.errorCode) {
+      this.lastError = entry.errorCode;
     }
   }
 
@@ -171,22 +186,30 @@ export interface ResolvedClassifierRuntime {
   mode: ClassifierMode;
   provider: ModelProvider | null;
   telemetry: ClassifierTelemetry;
+  bridgeHub: LlmBridgeHub | null;
 }
 
 /**
  * Resolves the WO-6 classifier runtime strictly from environment variables.
- * - Default mode is "off" (zero Ollama calls even if MODEL_PROVIDER=ollama is set).
- * - Only local loopback Ollama is supported (no hosted fallback, no non-loopback exposure).
+ * - Default mode is "off" (zero Ollama or bridge calls even if MODEL_PROVIDER is set).
+ * - Permitted providers:
+ *   1) "ollama": local loopback Ollama only.
+ *   2) "local_bridge": outbound-polled PC Ollama bridge, STRICTLY shadow-only + LLM_BRIDGE_TOKEN >= 16 chars.
+ * - No hosted fallback is ever accepted.
  */
 export function resolveClassifierRuntimeFromEnv(
   env: Readonly<Record<string, string | undefined>>,
-  opts: { fetchImpl?: typeof fetch; log?: (entry: OllamaLogEntry) => void } = {},
+  opts: { fetchImpl?: typeof fetch; log?: (entry: OllamaLogEntry) => void; now?: () => Date } = {},
 ): ResolvedClassifierRuntime {
   const mode = parseClassifierMode(env.CLASSIFIER_MODE);
   const rawProvider = (env.MODEL_PROVIDER ?? "").trim().toLowerCase();
   const model = sanitizeModelName(env.OLLAMA_MODEL) ?? "qwen3:8b";
   const parsedTimeout = Number.parseInt(env.OLLAMA_TIMEOUT_MS ?? "", 10);
   const timeoutMs = Number.isSafeInteger(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 8000;
+  const bridgeToken = (env.LLM_BRIDGE_TOKEN ?? "").trim();
+  const hasValidBridgeToken = bridgeToken.length >= MIN_BRIDGE_TOKEN_LENGTH;
+  const bridgeHeartbeatTtlMs = parseBridgeHeartbeatTtlMs(env.LLM_BRIDGE_HEARTBEAT_TTL_MS);
+  const bridgeJobTimeoutMs = parseBridgeJobTimeoutMs(env.LLM_BRIDGE_JOB_TIMEOUT_MS, timeoutMs);
 
   // Validate loopback URL eagerly whenever MODEL_PROVIDER=ollama and OLLAMA_BASE_URL is supplied.
   const baseUrl = (env.OLLAMA_BASE_URL ?? "").trim() || "http://127.0.0.1:11434";
@@ -195,13 +218,15 @@ export function resolveClassifierRuntimeFromEnv(
   }
 
   if (mode === "off") {
+    const providerKind =
+      rawProvider === "ollama" ? "ollama" : rawProvider === "local_bridge" ? "local_bridge" : "none";
     const telemetry = new ClassifierTelemetry({
       mode: "off",
-      provider: rawProvider === "ollama" ? "ollama" : "none",
-      model: rawProvider === "ollama" ? model : null,
-      timeoutMs,
+      provider: providerKind,
+      model: providerKind !== "none" ? model : null,
+      timeoutMs: providerKind === "local_bridge" ? bridgeJobTimeoutMs : timeoutMs,
     });
-    return { mode: "off", provider: null, telemetry };
+    return { mode: "off", provider: null, telemetry, bridgeHub: null };
   }
 
   if (!rawProvider) {
@@ -212,11 +237,55 @@ export function resolveClassifierRuntimeFromEnv(
       timeoutMs,
       initialError: "provider_not_configured",
     });
-    return { mode, provider: null, telemetry };
+    return { mode, provider: null, telemetry, bridgeHub: null };
+  }
+
+  if (rawProvider === "local_bridge") {
+    // Safety guardrail: local PC bridge is strictly SHADOW-ONLY (never modifies live worker replies).
+    if (mode !== "shadow") {
+      const telemetry = new ClassifierTelemetry({
+        mode,
+        provider: "none",
+        model: null,
+        timeoutMs: bridgeJobTimeoutMs,
+        initialError: "unsupported_provider",
+      });
+      return { mode, provider: null, telemetry, bridgeHub: null };
+    }
+    if (!hasValidBridgeToken) {
+      const telemetry = new ClassifierTelemetry({
+        mode,
+        provider: "local_bridge",
+        model,
+        timeoutMs: bridgeJobTimeoutMs,
+        initialError: "provider_not_configured",
+      });
+      return { mode, provider: null, telemetry, bridgeHub: null };
+    }
+    const bridgeHub = new LlmBridgeHub({
+      configured: true,
+      configuredModel: model,
+      heartbeatTtlMs: bridgeHeartbeatTtlMs,
+      jobTimeoutMs: bridgeJobTimeoutMs,
+      now: opts.now,
+    });
+    const telemetry = new ClassifierTelemetry({
+      mode: "shadow",
+      provider: "local_bridge",
+      model,
+      timeoutMs: bridgeJobTimeoutMs,
+    });
+    const provider = createBridgeModelProvider({
+      hub: bridgeHub,
+      model,
+      timeoutMs: bridgeJobTimeoutMs,
+      onOutcome: (entry) => telemetry.recordBridgeOutcome(entry),
+    });
+    return { mode: "shadow", provider, telemetry, bridgeHub };
   }
 
   if (rawProvider !== "ollama") {
-    // No hosted fallback — only loopback Ollama is permitted (D5 / ADR-002).
+    // No hosted fallback — only loopback Ollama or shadow-only local_bridge is permitted (D5 / ADR-002).
     const telemetry = new ClassifierTelemetry({
       mode,
       provider: "none",
@@ -224,7 +293,7 @@ export function resolveClassifierRuntimeFromEnv(
       timeoutMs,
       initialError: "unsupported_provider",
     });
-    return { mode, provider: null, telemetry };
+    return { mode, provider: null, telemetry, bridgeHub: null };
   }
 
   // Strictly validate loopback URL before creating provider.
@@ -245,7 +314,7 @@ export function resolveClassifierRuntimeFromEnv(
       opts.log?.(entry);
     },
   });
-  return { mode, provider, telemetry };
+  return { mode, provider, telemetry, bridgeHub: null };
 }
 
 /** Read-only health derivation when no live ClassifierTelemetry instance was injected. */
@@ -257,13 +326,17 @@ export function resolveClassifierHealthFromEnv(
   const model = sanitizeModelName(env.OLLAMA_MODEL) ?? "qwen3:8b";
   const parsedTimeout = Number.parseInt(env.OLLAMA_TIMEOUT_MS ?? "", 10);
   const timeoutMs = Number.isSafeInteger(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 8000;
+  const bridgeToken = (env.LLM_BRIDGE_TOKEN ?? "").trim();
+  const bridgeJobTimeoutMs = parseBridgeJobTimeoutMs(env.LLM_BRIDGE_JOB_TIMEOUT_MS, timeoutMs);
 
   if (mode === "off") {
+    const providerKind =
+      rawProvider === "ollama" ? "ollama" : rawProvider === "local_bridge" ? "local_bridge" : "none";
     return new ClassifierTelemetry({
       mode: "off",
-      provider: rawProvider === "ollama" ? "ollama" : "none",
-      model: rawProvider === "ollama" ? model : null,
-      timeoutMs,
+      provider: providerKind,
+      model: providerKind !== "none" ? model : null,
+      timeoutMs: providerKind === "local_bridge" ? bridgeJobTimeoutMs : timeoutMs,
     }).snapshot();
   }
   if (!rawProvider) {
@@ -273,6 +346,24 @@ export function resolveClassifierHealthFromEnv(
       model: null,
       timeoutMs,
       initialError: "provider_not_configured",
+    }).snapshot();
+  }
+  if (rawProvider === "local_bridge") {
+    if (mode !== "shadow") {
+      return new ClassifierTelemetry({
+        mode,
+        provider: "none",
+        model: null,
+        timeoutMs: bridgeJobTimeoutMs,
+        initialError: "unsupported_provider",
+      }).snapshot();
+    }
+    return new ClassifierTelemetry({
+      mode: "shadow",
+      provider: "local_bridge",
+      model,
+      timeoutMs: bridgeJobTimeoutMs,
+      initialError: bridgeToken.length >= MIN_BRIDGE_TOKEN_LENGTH ? null : "provider_not_configured",
     }).snapshot();
   }
   if (rawProvider !== "ollama") {
