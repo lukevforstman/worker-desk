@@ -14,6 +14,12 @@ import {
   type ClassifierHealthState,
   type ClassifierTelemetry,
 } from "../core/ai/classifier-runtime.ts";
+import {
+  computeLlmStatusMetrics,
+  loadLlmStatusPanelSnapshot,
+  type LlmHealthDotState,
+  type LlmStatusPanelSnapshot,
+} from "../core/ai/understanding-trace-store.ts";
 import { evaluateFaqCardEligibility, getFaqExpiryStatus } from "../core/faq/faq-resolver.ts";
 import { parseIntakeConversationEnabled } from "../core/intake/intake-cards.ts";
 import {
@@ -51,6 +57,7 @@ export interface DeadLetterChannelSplit {
 
 export interface DeskRuntimeStatus {
   classifier_mode: "off" | "shadow" | "on";
+  llm_health: LlmHealthDotState;
   intake_enabled: boolean;
   webhook: {
     status: "ok" | "error" | "disabled" | "unconfigured";
@@ -110,6 +117,7 @@ export interface AdminHealthSnapshot {
     updated_at: string | null;
   };
   classifier: ClassifierHealthState;
+  llm_status: LlmStatusPanelSnapshot;
   intake: AdminIntakeHealthStats;
   dispatch: {
     status: "ok" | "unavailable";
@@ -941,6 +949,17 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
     }
   }
 
+  const classifierSnap = cfg.classifierTelemetry
+    ? cfg.classifierTelemetry.snapshot()
+    : resolveClassifierHealthFromEnv(env);
+  const llmStatus: LlmStatusPanelSnapshot =
+    pgStatus === "ok"
+      ? await loadLlmStatusPanelSnapshot(cfg.db, {
+          environment: cfg.environment,
+          classifier: classifierSnap,
+        })
+      : computeLlmStatusMetrics([], classifierSnap, { tablePresent: false });
+
   return {
     checked_at: nowDate.toISOString(),
     read_only: true,
@@ -985,7 +1004,8 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       pending,
     },
     bot,
-    classifier: cfg.classifierTelemetry ? cfg.classifierTelemetry.snapshot() : resolveClassifierHealthFromEnv(env),
+    classifier: classifierSnap,
+    llm_status: llmStatus,
     intake: intakeStats,
     dispatch: {
       status: outboxErrorsStatus,
@@ -1099,8 +1119,18 @@ export async function collectDeskRuntimeStatus(cfg: {
     dispatchStatus = "unavailable";
   }
 
+  const llmHealth: LlmHealthDotState =
+    clsSnap.mode === "off"
+      ? "off"
+      : clsSnap.last_error
+        ? "error"
+        : clsSnap.fallback_total > 0
+          ? "warn"
+          : "ok";
+
   return {
     classifier_mode: clsSnap.mode,
+    llm_health: llmHealth,
     intake_enabled: intakeEnabled,
     webhook,
     dispatch: {

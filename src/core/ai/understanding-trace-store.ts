@@ -1,9 +1,9 @@
 // Durable redacted LLM understanding trace store (Spec 003 Slice 3B).
 // Stores ONLY closed enum values, card/question IDs, and millisecond timings in llm_understanding_traces.
 // ZERO raw worker text, ZERO prompts, ZERO model free text, ZERO phone numbers, BSUIDs, BSN/IBAN, or secrets.
-import type { Kysely, Transaction } from "kysely";
-import type { Environment, PersistenceDatabase } from "../persistence/database.ts";
-import { sanitizeModelName, type ClassifierErrorCode } from "./classifier-runtime.ts";
+import { sql, type Kysely, type Transaction } from "kysely";
+import type { CaseQueue, Environment, PersistenceDatabase } from "../persistence/database.ts";
+import { sanitizeModelName, type ClassifierErrorCode, type ClassifierHealthState } from "./classifier-runtime.ts";
 import type {
   ClassifierIntakeQuestionId,
   ClassifierLanguage,
@@ -185,6 +185,287 @@ export async function listLlmUnderstandingTracesForConversation(
     }));
   } catch (err) {
     if (isUndefinedTableError(err)) return [];
+    throw err;
+  }
+}
+
+export type LlmHealthDotState = "off" | "ok" | "warn" | "error";
+
+export interface LlmRecentActionItem {
+  created_at: string;
+  mode: "shadow" | "on";
+  stage: "initial" | "post_intake_recheck";
+  msg_type: ClassifierMessageType | null;
+  card_id: string | null;
+  sup_id: string | null;
+  applied: boolean;
+  latency_ms: number;
+  error_code: ClassifierErrorCode | null;
+}
+
+export interface LlmStatusTraceRow {
+  created_at: string;
+  mode: "shadow" | "on";
+  stage: "initial" | "post_intake_recheck";
+  msg_type: ClassifierMessageType | null;
+  card_id: string | null;
+  sup_id: string | null;
+  needs_intake: boolean;
+  applied: boolean;
+  final_outcome: string;
+  error_code: ClassifierErrorCode | null;
+  latency_ms: number;
+}
+
+export interface LlmStatusPanelSnapshot {
+  mode: "off" | "shadow" | "on";
+  health: LlmHealthDotState;
+  provider: string;
+  model: string | null;
+  timeout_ms: number;
+  table_present: boolean;
+  traces_total: number;
+  last_trace_at: string | null;
+  latency_avg_ms: number | null;
+  latency_p95_ms: number | null;
+  errors_total: number;
+  timeouts_total: number;
+  card_hit_count: number;
+  card_hit_pct: number | null;
+  human_fallback_count: number;
+  human_fallback_pct: number | null;
+  recent_actions: LlmRecentActionItem[];
+  empty_state_reason: "classifier_off_no_vps_model" | "no_traces_yet" | null;
+}
+
+function roundPct(part: number, total: number): number | null {
+  if (total <= 0) return null;
+  return Math.round((part / total) * 1000) / 10;
+}
+
+/**
+ * Pure metrics & redacted feed builder over durable llm_understanding_traces rows.
+ * Input rows MUST be ordered newest-first (created_at DESC).
+ * Strictly zero worker text, zero PII, zero fake local PC health when OFF.
+ */
+export function computeLlmStatusMetrics(
+  rowsNewestFirst: readonly LlmStatusTraceRow[],
+  classifier: ClassifierHealthState,
+  opts: { tablePresent?: boolean; recentLimit?: number } = {},
+): LlmStatusPanelSnapshot {
+  const tablePresent = opts.tablePresent ?? true;
+  const recentLimit = Math.max(1, Math.min(50, opts.recentLimit ?? 20));
+  const total = rowsNewestFirst.length;
+
+  let latencySum = 0;
+  const latencies: number[] = [];
+  let errorsTotal = 0;
+  let timeoutsTotal = 0;
+  let cardHitCount = 0;
+  let humanFallbackCount = 0;
+
+  for (const row of rowsNewestFirst) {
+    const ms = Math.max(0, Math.round(Number.isFinite(row.latency_ms) ? row.latency_ms : 0));
+    latencySum += ms;
+    latencies.push(ms);
+    if (row.error_code) {
+      errorsTotal += 1;
+      if (row.error_code === "timeout") timeoutsTotal += 1;
+    }
+    const isCardHit = Boolean(row.card_id) && !row.error_code;
+    if (isCardHit) {
+      cardHitCount += 1;
+    } else if (row.error_code || !row.needs_intake) {
+      humanFallbackCount += 1;
+    }
+  }
+
+  latencies.sort((a, b) => a - b);
+  const latencyAvgMs = total > 0 ? Math.round(latencySum / total) : null;
+  const p95Idx = total > 0 ? Math.min(total - 1, Math.max(0, Math.ceil(total * 0.95) - 1)) : -1;
+  const latencyP95Ms = p95Idx >= 0 ? latencies[p95Idx]! : null;
+  const lastTraceAt = rowsNewestFirst[0]?.created_at ?? classifier.last_called_at ?? null;
+
+  let health: LlmHealthDotState;
+  if (classifier.mode === "off") {
+    health = "off";
+  } else if (classifier.last_error || rowsNewestFirst[0]?.error_code) {
+    health = "error";
+  } else if (errorsTotal > 0 || timeoutsTotal > 0) {
+    health = "warn";
+  } else {
+    health = "ok";
+  }
+
+  const recentActions: LlmRecentActionItem[] = rowsNewestFirst.slice(0, recentLimit).map((r) => ({
+    created_at: r.created_at,
+    mode: r.mode,
+    stage: r.stage,
+    msg_type: r.msg_type,
+    card_id: r.card_id,
+    sup_id: r.sup_id,
+    applied: Boolean(r.applied),
+    latency_ms: Math.max(0, Math.round(Number.isFinite(r.latency_ms) ? r.latency_ms : 0)),
+    error_code: r.error_code,
+  }));
+
+  const emptyStateReason =
+    total === 0
+      ? classifier.mode === "off"
+        ? "classifier_off_no_vps_model"
+        : "no_traces_yet"
+      : null;
+
+  return {
+    mode: classifier.mode,
+    health,
+    provider: classifier.provider,
+    model: classifier.model,
+    timeout_ms: classifier.timeout_ms,
+    table_present: tablePresent,
+    traces_total: total,
+    last_trace_at: lastTraceAt,
+    latency_avg_ms: latencyAvgMs,
+    latency_p95_ms: latencyP95Ms,
+    errors_total: errorsTotal,
+    timeouts_total: timeoutsTotal,
+    card_hit_count: cardHitCount,
+    card_hit_pct: roundPct(cardHitCount, total),
+    human_fallback_count: humanFallbackCount,
+    human_fallback_pct: roundPct(humanFallbackCount, total),
+    recent_actions: recentActions,
+    empty_state_reason: emptyStateReason,
+  };
+}
+
+/**
+ * Loads durable redacted LLM status metrics + recent actions feed directly from
+ * llm_understanding_traces (no new table, no new daemon).
+ * When allowedQueues is provided (Staff Desk I7 RBAC), excludes any trace linked to a case
+ * outside allowedQueues (bot-only traces with no linked case remain visible, matching traces RBAC).
+ */
+export async function loadLlmStatusPanelSnapshot(
+  db: Kysely<PersistenceDatabase>,
+  opts: {
+    environment: Environment;
+    classifier: ClassifierHealthState;
+    allowedQueues?: readonly CaseQueue[];
+    maxWindowRows?: number;
+    recentLimit?: number;
+  },
+): Promise<LlmStatusPanelSnapshot> {
+  const maxWindowRows = Math.max(20, Math.min(500, opts.maxWindowRows ?? 200));
+  const recentLimit = opts.recentLimit ?? 20;
+  try {
+    const tableCheck = await sql<{ has_traces: boolean; has_cases: boolean }>`
+      SELECT
+        to_regclass('public.llm_understanding_traces') IS NOT NULL AS has_traces,
+        to_regclass('public.persistence_cases') IS NOT NULL AS has_cases
+    `.execute(db);
+    if (!tableCheck.rows[0]?.has_traces) {
+      return computeLlmStatusMetrics([], opts.classifier, { tablePresent: false, recentLimit });
+    }
+    const hasCases = tableCheck.rows[0]?.has_cases === true;
+
+    const rawRows = hasCases
+      ? (
+          await sql<{
+            created_at: Date | string;
+            mode: "shadow" | "on";
+            stage: "initial" | "post_intake_recheck";
+            msg_type: ClassifierMessageType | null;
+            card_id: string | null;
+            sup_id: string | null;
+            case_queue: CaseQueue | null;
+            needs_intake: boolean;
+            applied: boolean;
+            final_outcome: string;
+            error_code: ClassifierErrorCode | null;
+            latency_ms: number;
+          }>`
+            SELECT
+              t.created_at,
+              t.mode,
+              t.stage,
+              t.msg_type,
+              t.card_id,
+              COALESCE(c_direct.sup_id, c_ev.sup_id) AS sup_id,
+              COALESCE(c_direct.queue, c_ev.queue) AS case_queue,
+              t.needs_intake,
+              t.applied,
+              t.final_outcome,
+              t.error_code,
+              t.latency_ms
+            FROM llm_understanding_traces t
+            LEFT JOIN persistence_cases c_direct ON c_direct.case_id = t.case_id
+            LEFT JOIN persistence_case_events pce ON pce.event_id = t.event_id
+            LEFT JOIN persistence_cases c_ev ON c_ev.case_id = pce.case_id
+            WHERE t.environment = ${opts.environment}
+            ORDER BY t.created_at DESC
+            LIMIT ${maxWindowRows}
+          `.execute(db)
+        ).rows
+      : (
+          await sql<{
+            created_at: Date | string;
+            mode: "shadow" | "on";
+            stage: "initial" | "post_intake_recheck";
+            msg_type: ClassifierMessageType | null;
+            card_id: string | null;
+            sup_id: string | null;
+            case_queue: CaseQueue | null;
+            needs_intake: boolean;
+            applied: boolean;
+            final_outcome: string;
+            error_code: ClassifierErrorCode | null;
+            latency_ms: number;
+          }>`
+            SELECT
+              t.created_at,
+              t.mode,
+              t.stage,
+              t.msg_type,
+              t.card_id,
+              NULL::text AS sup_id,
+              NULL::text AS case_queue,
+              t.needs_intake,
+              t.applied,
+              t.final_outcome,
+              t.error_code,
+              t.latency_ms
+            FROM llm_understanding_traces t
+            WHERE t.environment = ${opts.environment}
+            ORDER BY t.created_at DESC
+            LIMIT ${maxWindowRows}
+          `.execute(db)
+        ).rows;
+
+    const allowedSet = opts.allowedQueues ? new Set<string>(opts.allowedQueues) : null;
+    const scopedRows: LlmStatusTraceRow[] = [];
+    for (const r of rawRows) {
+      if (allowedSet && r.case_queue && !allowedSet.has(r.case_queue)) {
+        continue;
+      }
+      scopedRows.push({
+        created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+        mode: r.mode,
+        stage: r.stage,
+        msg_type: r.msg_type ?? null,
+        card_id: r.card_id ?? null,
+        sup_id: r.sup_id ?? null,
+        needs_intake: Boolean(r.needs_intake),
+        applied: Boolean(r.applied),
+        final_outcome: r.final_outcome,
+        error_code: r.error_code ?? null,
+        latency_ms: Number(r.latency_ms) || 0,
+      });
+    }
+
+    return computeLlmStatusMetrics(scopedRows, opts.classifier, { tablePresent: true, recentLimit });
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      return computeLlmStatusMetrics([], opts.classifier, { tablePresent: false, recentLimit });
+    }
     throw err;
   }
 }

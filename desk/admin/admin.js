@@ -137,6 +137,32 @@
       clsLatency: "Last latency",
       clsLastError: "Last error",
       clsCalls: "Calls",
+      llmBadgeOff: "LLM OFF",
+      llmBadgeShadow: "LLM SHADOW",
+      llmBadgeOn: "LLM ON",
+      llmPanelTitle: "LLM Status",
+      llmInspectBtn: "Open LLM status panel",
+      llmClose: "Close",
+      llmPanelNote: "Read-only environment overview from durable understanding traces (zero worker text or PII).",
+      llmEmptyOffTitle: "LLM is OFF — no traces yet",
+      llmEmptyOffBody: "Local Qwen is not connected to this VPS. Automated replies use deterministic fixed rules only.",
+      llmEmptyIdleTitle: "No LLM traces recorded yet",
+      llmEmptyIdleBody: "Waiting for eligible unmatched English messages in this environment.",
+      llmProviderModel: "Provider / Model",
+      llmLastTrace: "Last trace",
+      llmLatencyAvgP95: "Latency avg / p95",
+      llmErrorsTimeouts: "Errors / Timeouts",
+      llmCardHitPct: "Card hit %",
+      llmFallbackPct: "Human fallback %",
+      llmRecentTitle: "Recent redacted actions",
+      llmRecentEmpty: "No redacted LLM actions recorded yet.",
+      llmColTime: "Time",
+      llmColMode: "Mode",
+      llmColType: "Type",
+      llmColTarget: "Card / SUP",
+      llmColApplied: "Applied",
+      llmColLatency: "Latency",
+      llmColError: "Error",
       cardIntake: "Worker Intake",
       intakeFlag: "Intake feature",
       intakeActive: "Active sessions",
@@ -311,6 +337,32 @@
       clsLatency: "Laatste reactietijd",
       clsLastError: "Laatste fout",
       clsCalls: "Aanroepen",
+      llmBadgeOff: "LLM UIT",
+      llmBadgeShadow: "LLM SCHADUW",
+      llmBadgeOn: "LLM AAN",
+      llmPanelTitle: "LLM-status",
+      llmInspectBtn: "Open LLM-statuspaneel",
+      llmClose: "Sluiten",
+      llmPanelNote: "Alleen-lezen overzicht uit opgeslagen understanding-traces (geen medewerkertekst of PII).",
+      llmEmptyOffTitle: "LLM staat UIT — nog geen traces",
+      llmEmptyOffBody: "Lokale Qwen is niet gekoppeld aan deze VPS. Automatische antwoorden gebruiken alleen vaste regels.",
+      llmEmptyIdleTitle: "Nog geen LLM-traces opgeslagen",
+      llmEmptyIdleBody: "Wacht op geschikte niet-herkende Engelse berichten in deze omgeving.",
+      llmProviderModel: "Provider / Model",
+      llmLastTrace: "Laatste trace",
+      llmLatencyAvgP95: "Reactietijd gem. / p95",
+      llmErrorsTimeouts: "Fouten / Timeouts",
+      llmCardHitPct: "Kaartmatch %",
+      llmFallbackPct: "Naar medewerker %",
+      llmRecentTitle: "Recente geanonimiseerde acties",
+      llmRecentEmpty: "Nog geen geanonimiseerde LLM-acties opgeslagen.",
+      llmColTime: "Tijd",
+      llmColMode: "Modus",
+      llmColType: "Type",
+      llmColTarget: "Kaart / SUP",
+      llmColApplied: "Toegepast",
+      llmColLatency: "Tijd (ms)",
+      llmColError: "Fout",
       cardIntake: "Intake-gesprekken",
       intakeFlag: "Intake-functie",
       intakeActive: "Actieve sessies",
@@ -356,6 +408,7 @@
   let lang = "en";
   let activeView = "health";
   let lastData = null;
+  let llmDrawerOpen = false;
   let mirrorListData = null;
   let mirrorDetailData = null;
   let selectedConvId = null;
@@ -420,6 +473,119 @@
     document.querySelectorAll("[data-lang]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.lang === lang));
     });
+    renderLlmStatusChrome();
+  }
+
+  function resolveLlmSnapshot(data) {
+    if (data && data.llm_status) return data.llm_status;
+    const cls = (data && data.classifier) || { mode: "off", provider: "none", model: null, timeout_ms: 8000, last_error: null, last_called_at: null };
+    const mode = cls.mode || "off";
+    return {
+      mode,
+      health: mode === "off" ? "off" : cls.last_error ? "error" : "ok",
+      provider: cls.provider || "none",
+      model: cls.model || null,
+      timeout_ms: cls.timeout_ms || 8000,
+      table_present: true,
+      traces_total: 0,
+      last_trace_at: cls.last_called_at || null,
+      latency_avg_ms: null,
+      latency_p95_ms: null,
+      errors_total: 0,
+      timeouts_total: 0,
+      card_hit_count: 0,
+      card_hit_pct: null,
+      human_fallback_count: 0,
+      human_fallback_pct: null,
+      recent_actions: [],
+      empty_state_reason: mode === "off" ? "classifier_off_no_vps_model" : "no_traces_yet",
+    };
+  }
+
+  function renderLlmStatusChrome() {
+    const t = L();
+    const snap = resolveLlmSnapshot(lastData);
+    const mode = snap.mode || "off";
+    const health = snap.health || (mode === "off" ? "off" : "ok");
+    const badgeLabel = mode === "on" ? t.llmBadgeOn : mode === "shadow" ? t.llmBadgeShadow : t.llmBadgeOff;
+    const dotCls = health === "error" ? "is-err" : health === "warn" ? "is-warn" : health === "ok" ? "is-ok" : "is-off";
+
+    const btn = $("#admLlmBtn");
+    if (btn) {
+      btn.innerHTML = `<i class="adm-llm-dot ${dotCls}" aria-hidden="true"></i><span>${esc(badgeLabel)}</span>`;
+      btn.setAttribute("aria-expanded", String(llmDrawerOpen));
+    }
+
+    const drawer = $("#admLlmDrawer");
+    if (!drawer) return;
+    drawer.hidden = !llmDrawerOpen;
+    if (!llmDrawerOpen) {
+      drawer.innerHTML = "";
+      return;
+    }
+
+    const providerModel = snap.model
+      ? `${snap.provider} / ${snap.model}`
+      : snap.provider && snap.provider !== "none"
+        ? snap.provider
+        : t.notConfigured;
+    const latencyText = snap.latency_avg_ms != null && snap.latency_p95_ms != null
+      ? `${snap.latency_avg_ms} ms / ${snap.latency_p95_ms} ms`
+      : "—";
+    const hitText = snap.card_hit_pct != null ? `${snap.card_hit_pct}% (${snap.card_hit_count}/${snap.traces_total})` : "—";
+    const fbText = snap.human_fallback_pct != null ? `${snap.human_fallback_pct}% (${snap.human_fallback_count}/${snap.traces_total})` : "—";
+    const emptyHtml = snap.empty_state_reason === "classifier_off_no_vps_model"
+      ? `<div class="adm-llm-empty" data-llm-empty="off"><b>${esc(t.llmEmptyOffTitle)}</b>${esc(t.llmEmptyOffBody)}</div>`
+      : snap.empty_state_reason === "no_traces_yet"
+        ? `<div class="adm-llm-empty" data-llm-empty="idle"><b>${esc(t.llmEmptyIdleTitle)}</b>${esc(t.llmEmptyIdleBody)}</div>`
+        : "";
+    const actions = Array.isArray(snap.recent_actions) ? snap.recent_actions : [];
+    const feedHtml = actions.length > 0
+      ? `<div class="adm-llm-feed-wrap"><table class="adm-llm-feed">
+          <thead><tr>
+            <th>${esc(t.llmColTime)}</th><th>${esc(t.llmColMode)}</th><th>${esc(t.llmColType)}</th>
+            <th>${esc(t.llmColTarget)}</th><th>${esc(t.llmColApplied)}</th><th>${esc(t.llmColLatency)}</th><th>${esc(t.llmColError)}</th>
+          </tr></thead>
+          <tbody>${actions.map((a) => `<tr>
+            <td data-label="${esc(t.llmColTime)}">${esc(formatTime(a.created_at))}</td>
+            <td data-label="${esc(t.llmColMode)}">${esc(a.mode === "on" ? t.clsModeOn : t.clsModeShadow)}</td>
+            <td data-label="${esc(t.llmColType)}">${esc(a.msg_type || "—")}</td>
+            <td data-label="${esc(t.llmColTarget)}">${esc(a.card_id || a.sup_id || "—")}</td>
+            <td data-label="${esc(t.llmColApplied)}">${esc(a.applied ? t.yes : t.no)}</td>
+            <td data-label="${esc(t.llmColLatency)}">${esc(`${a.latency_ms} ms`)}</td>
+            <td data-label="${esc(t.llmColError)}" class="${a.error_code ? "adm-llm-err-cell" : ""}">${esc(a.error_code || "—")}</td>
+          </tr>`).join("")}</tbody>
+        </table></div>`
+      : `<p class="adm-note">${esc(t.llmRecentEmpty)}</p>`;
+
+    drawer.innerHTML = `
+      <div class="adm-drawer-panel" role="dialog" aria-modal="true" aria-label="${esc(t.llmPanelTitle)}">
+        <div class="adm-drawer-head">
+          <div class="adm-drawer-head-l">
+            <i class="adm-llm-dot ${dotCls}" aria-hidden="true"></i>
+            <h2>${esc(t.llmPanelTitle)}</h2>
+            ${badge(health === "ok" ? "ok" : health === "warn" ? "warn" : health === "error" ? "err" : "muted", badgeLabel)}
+          </div>
+          <div class="adm-drawer-head-r">
+            <button type="button" class="adm-drawer-btn" data-adm-llm-act="refresh">${esc(t.refresh)}</button>
+            <button type="button" class="adm-drawer-btn" data-adm-llm-act="close">${esc(t.llmClose)}</button>
+          </div>
+        </div>
+        <p class="adm-note">${esc(t.llmPanelNote)}</p>
+        ${emptyHtml}
+        <div class="adm-llm-grid">
+          <div class="adm-llm-stat"><small>${esc(t.llmProviderModel)}</small><b>${esc(providerModel)}</b></div>
+          <div class="adm-llm-stat"><small>${esc(t.llmLastTrace)}</small><b>${esc(snap.last_trace_at ? formatTime(snap.last_trace_at) : "—")}</b></div>
+          <div class="adm-llm-stat"><small>${esc(t.llmLatencyAvgP95)}</small><b>${esc(latencyText)}</b></div>
+          <div class="adm-llm-stat"><small>${esc(t.llmErrorsTimeouts)}</small><b>${esc(`${snap.errors_total} / ${snap.timeouts_total}`)}</b></div>
+          <div class="adm-llm-stat"><small>${esc(t.llmCardHitPct)}</small><b>${esc(hitText)}</b></div>
+          <div class="adm-llm-stat"><small>${esc(t.llmFallbackPct)}</small><b>${esc(fbText)}</b></div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px;font-size:13px">${esc(t.llmRecentTitle)}</h3>
+          ${feedHtml}
+        </div>
+      </div>`;
   }
 
   function renderCards(data) {
@@ -637,6 +803,7 @@
           <dt>${esc(t.clsLastError)}</dt><dd>${esc(cls.last_error || t.none)}</dd>
           <dt>${esc(t.clsCalls)}</dt><dd>${esc(cls.calls_total)}</dd>
         </dl>
+        <div><button type="button" class="adm-drawer-btn" data-adm-open-llm="1">${esc(t.llmInspectBtn)}</button></div>
       </section>
 
       <section class="adm-card" data-card="intake">
@@ -990,6 +1157,7 @@
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       lastData = await res.json();
+      renderLlmStatusChrome();
       renderCards(lastData);
     } catch {
       errBanner.textContent = L().loadError;
@@ -1029,6 +1197,50 @@
     if (activeView === "mirror") void loadAdminConversations(selectedConvId);
     else void loadHealth();
   };
+  const admLlmBtn = $("#admLlmBtn");
+  if (admLlmBtn) {
+    admLlmBtn.onclick = () => {
+      llmDrawerOpen = !llmDrawerOpen;
+      renderLlmStatusChrome();
+    };
+  }
+  const admLlmDrawer = $("#admLlmDrawer");
+  if (admLlmDrawer) {
+    admLlmDrawer.onclick = (e) => {
+      if (e.target && e.target.id === "admLlmDrawer") {
+        llmDrawerOpen = false;
+        renderLlmStatusChrome();
+        return;
+      }
+      const btn = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-adm-llm-act]") : null;
+      if (!btn) return;
+      if (btn.dataset.admLlmAct === "close") {
+        llmDrawerOpen = false;
+        renderLlmStatusChrome();
+      } else if (btn.dataset.admLlmAct === "refresh") {
+        void loadHealth();
+      }
+    };
+  }
+  const admGridEl = $("#admGrid");
+  if (admGridEl) {
+    admGridEl.onclick = (e) => {
+      const btn = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-adm-open-llm]") : null;
+      if (btn) {
+        llmDrawerOpen = true;
+        renderLlmStatusChrome();
+      }
+    };
+  }
+
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && llmDrawerOpen) {
+        llmDrawerOpen = false;
+        renderLlmStatusChrome();
+      }
+    });
+  }
 
   renderStaticChrome();
   $("#admGrid").innerHTML = `<p class="adm-note">${esc(L().loading)}</p>`;
