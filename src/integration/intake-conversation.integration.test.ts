@@ -123,6 +123,10 @@ const BSUIDS = [
   "BSUID-PNY-DBLCMP",
   "BSUID-PNY-DBLOK",
   "BSUID-PNY-RBACK",
+  "BSUID-PNY-EXPCL",
+  "BSUID-PNY-EXPFAQ",
+  "BSUID-PNY-DBLTK",
+  "BSUID-PNY-DBLKS",
 ];
 
 const metaConfig: MetaAdapterConfig = {
@@ -1796,5 +1800,287 @@ test("14. Ponytail shadow zero change, double-text complaint vs benign merge, fl
   for (const c of pipelineCases) {
     const ok = validateCaseContract(c.envelope);
     assert.equal(ok, true, `case.schema.json violation: ${JSON.stringify(validateCaseContract.errors)}`);
+  }
+});
+
+test("15. ENG-04 Blocker 1 & Blocker 2 PG proofs: pre-sweep expired session (start_clarify + FAQ-after-expiry) and beforeTxCommit double-text (takeover + kill OFF)", async () => {
+  let nextCls: ModelClassification = makeCls({
+    type: "unknown",
+    topic: "housing",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-HOUSING-V1",
+    reason_code: "ambiguous_intent_needs_intake",
+  });
+  let beforeTxCommitFn: (() => Promise<void>) | undefined;
+  const seenInputs: string[] = [];
+  const provider: ModelProvider = {
+    name: "ollama:qwen3:8b",
+    async classify(input): Promise<ModelClassification> {
+      seenInputs.push(input.raw_worker_text);
+      return nextCls;
+    },
+  };
+  const ingress = await makeIngress(true, {
+    classifier: { mode: "on", provider },
+    beforeTxCommit: async () => {
+      if (beforeTxCommitFn) await beforeTxCommitFn();
+    },
+  });
+  const sent: OutboundSendRequest[] = [];
+
+  // 15a. Blocker 1a: Pre-sweep expired pre-case session S1 + new vague message -> S1 closes to 1 SUP-11, S2 inserts active cleanly, Turn 2 gets S2 context!
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_EXPCL_1", "BSUID-PNY-EXPCL", "question about my housing")));
+  await dispatchAll(sent);
+  const expClEv1 = await db
+    .selectFrom("persistence_events")
+    .select(["event_id", "conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_EXPCL_1")
+    .executeTakeFirstOrThrow();
+  const s1Row = await db
+    .selectFrom("case_intake_sessions")
+    .select(["session_id", "status"])
+    .where("conversation_id", "=", expClEv1.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(s1Row.status, "active");
+
+  // Advance clock past 15m WITHOUT running expireTimedOutIntakeSessions (pre-sweep boundary!)
+  currentNow = new Date(currentNow.getTime() + INTAKE_TIMEOUT_MS + 5_000);
+  nextCls = makeCls({
+    type: "unknown",
+    topic: "transport",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-TRANSPORT-V1",
+    reason_code: "ambiguous_intent_needs_intake",
+  });
+  const expClRes2 = await ingress(
+    signedMeta(makeTextPayload("wamid.PNY_EXPCL_2", "BSUID-PNY-EXPCL", "question about transport pickup")),
+  );
+  assert.equal(expClRes2.status, 200);
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)!.kind, "follow_up");
+
+  // S1 must be timed_out & linked to 1 SUP-11 case holding Turn 1's event; S2 MUST be active (never dropped by ON CONFLICT)!
+  const expClCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", expClEv1.conversation_id)
+    .execute();
+  assert.equal(expClCases.length, 1, "Expired pre-case S1 must open exactly 1 SUP-11 case so Turn 1 is not lost");
+  assert.equal(expClCases[0]!.sup_id, "SUP-11");
+  const expClCaseEv = await db
+    .selectFrom("persistence_case_events")
+    .select(["event_id", "case_id"])
+    .where("event_id", "=", expClEv1.event_id)
+    .executeTakeFirst();
+  assert.equal(expClCaseEv?.case_id, expClCases[0]!.case_id, "Turn 1 event must be linked to the timed-out SUP-11 case");
+
+  const expClSessions = await db
+    .selectFrom("case_intake_sessions")
+    .selectAll()
+    .where("conversation_id", "=", expClEv1.conversation_id)
+    .orderBy("created_at", "asc")
+    .execute();
+  assert.equal(expClSessions.length, 2, "New clarifying session S2 MUST be inserted (never silently dropped by ON CONFLICT)");
+  assert.equal(expClSessions[0]!.session_id, s1Row.session_id);
+  assert.equal(expClSessions[0]!.status, "timed_out");
+  assert.equal(expClSessions[0]!.case_id, expClCases[0]!.case_id);
+  assert.equal(expClSessions[1]!.status, "active");
+  assert.equal(expClSessions[1]!.case_id, null);
+  assert.equal(expClSessions[1]!.card_id, "INTAKE-CLARIFY-TRANSPORT-V1");
+  assert.match(expClSessions[1]!.initial_text_redacted ?? "", /transport pickup/i);
+
+  // Answering S2 preserves S2's Turn 1 context and resolves cleanly!
+  seenInputs.length = 0;
+  nextCls = makeCls({ type: "faq_question", topic: "pay", card_id: "FAQ-PAY-DAY" });
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_EXPCL_3", "BSUID-PNY-EXPCL", "clarified detail")));
+  await dispatchAll(sent);
+  assert.match(seenInputs[0]!, /transport pickup/i, "S2 Turn 2 must receive S2 Turn 1 context");
+  assert.match(seenInputs[0]!, /clarified detail/i);
+
+  // 15b. Blocker 1b: Pre-sweep expired pre-case session + exact FAQ -> serves FAQ AND opens 1 SUP-11 case for unanswered Turn 1
+  nextCls = makeCls({
+    type: "unknown",
+    topic: "housing",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-HOUSING-V1",
+    reason_code: "ambiguous_intent_needs_intake",
+  });
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_EXPFAQ_1", "BSUID-PNY-EXPFAQ", "question about my housing")));
+  await dispatchAll(sent);
+  const expFaqEv1 = await db
+    .selectFrom("persistence_events")
+    .select(["event_id", "conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_EXPFAQ_1")
+    .executeTakeFirstOrThrow();
+
+  // Advance clock past 15m WITHOUT running timer sweep, then send unrelated exact FAQ
+  currentNow = new Date(currentNow.getTime() + INTAKE_TIMEOUT_MS + 5_000);
+  const sentBeforeExpFaq = sent.length;
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_EXPFAQ_2", "BSUID-PNY-EXPFAQ", "when is payday?")));
+  await dispatchAll(sent);
+  assert.equal(sent.length, sentBeforeExpFaq + 1, "Exact FAQ sends only the FAQ reply (0 timeout nag replies)");
+  assert.equal(sent.at(-1)!.kind, "faq");
+
+  const expFaqCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", expFaqEv1.conversation_id)
+    .execute();
+  assert.equal(expFaqCases.length, 1, "Expired pre-case session must still open 1 SUP-11 case before serving a different FAQ");
+  assert.equal(expFaqCases[0]!.sup_id, "SUP-11");
+  const expFaqSess = await db
+    .selectFrom("case_intake_sessions")
+    .selectAll()
+    .where("conversation_id", "=", expFaqEv1.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(expFaqSess.status, "timed_out");
+  assert.equal(expFaqSess.case_id, expFaqCases[0]!.case_id);
+
+  // 15c. Blocker 2a: beforeTxCommit takeover during benign double-text -> converges onto staff's open case, 0 no_action, 0 fake reply receipt
+  nextCls = makeCls({
+    type: "unknown",
+    topic: "housing",
+    card_id: null,
+    needs_intake: true,
+    intake_question_id: "INTAKE-CLARIFY-HOUSING-V1",
+    reason_code: "ambiguous_intent_needs_intake",
+  });
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_DBLTK_1", "BSUID-PNY-DBLTK", "question about housing")));
+  const dblTkEv1 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_DBLTK_1")
+    .executeTakeFirstOrThrow();
+
+  let escalatedCaseId = "";
+  beforeTxCommitFn = async () => {
+    const esc = await escalateConversationToCase(db, {
+      conversation_id: dblTkEv1.conversation_id,
+      queue: "intake",
+      reason: "Staff takeover racing benign double-text",
+      scope: {
+        environment: "staging",
+        inbox_id: "inbox-intake-staging",
+        actor: "staff-joost",
+        allowedQueues: ["intake", "operations", "payroll", "safety"],
+      },
+      at: new Date(currentNow.getTime() + 1_000).toISOString(),
+    });
+    escalatedCaseId = esc.case_id;
+  };
+  // 4 seconds later while Q1 was still pending before race: benign double-text arrives!
+  currentNow = new Date(currentNow.getTime() + 4_000);
+  const dblTkRes = await ingress(signedMeta(makeTextPayload("wamid.PNY_DBLTK_2", "BSUID-PNY-DBLTK", "in Rotterdam")));
+  beforeTxCommitFn = undefined;
+  assert.equal(dblTkRes.status, 200);
+  const dblTkEv2 = await db
+    .selectFrom("persistence_events")
+    .select(["event_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_DBLTK_2")
+    .executeTakeFirstOrThrow();
+  const dblTkDec2 = await db
+    .selectFrom("persistence_decisions")
+    .select(["envelope"])
+    .where("event_id", "=", dblTkEv2.event_id)
+    .executeTakeFirstOrThrow();
+  assert.equal((dblTkDec2.envelope as Record<string, unknown>).kind, "create_case", "Takeover-raced double-text must NOT commit no_action");
+  const dblTkLink = await db
+    .selectFrom("persistence_case_events")
+    .select(["case_id"])
+    .where("event_id", "=", dblTkEv2.event_id)
+    .executeTakeFirst();
+  assert.equal(dblTkLink?.case_id, escalatedCaseId, "Takeover-raced double-text MUST link worker message to the open human case");
+  const dblTkCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", dblTkEv1.conversation_id)
+    .execute();
+  assert.equal(dblTkCases.length, 1, "Must converge onto staff's claimed case without opening a duplicate case");
+  const dblTkReplies2 = await db
+    .selectFrom("persistence_effects")
+    .selectAll()
+    .where("event_id", "=", dblTkEv2.event_id)
+    .where("kind", "=", "reply")
+    .execute();
+  assert.equal(dblTkReplies2.length, 0, "Takeover-raced double-text must queue 0 replies");
+
+  // 15d. Blocker 2b: beforeTxCommit kill switch OFF during benign double-text -> stops active session, opens 1 SUP-11 case, links worker message, 0 replies
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingress(signedMeta(makeTextPayload("wamid.PNY_DBLKS_1", "BSUID-PNY-DBLKS", "question about housing")));
+  const dblKsEv1 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_DBLKS_1")
+    .executeTakeFirstOrThrow();
+
+  beforeTxCommitFn = async () => {
+    const ctrl = await getAutomationControl(db, "staging");
+    await setAutomationEnabled(db, {
+      environment: "staging",
+      automation_enabled: false,
+      expected_version: ctrl.version,
+      actor: "staff-joost",
+      at: currentNow.toISOString(),
+    });
+  };
+  currentNow = new Date(currentNow.getTime() + 4_000);
+  const dblKsRes = await ingress(signedMeta(makeTextPayload("wamid.PNY_DBLKS_2", "BSUID-PNY-DBLKS", "near Utrecht")));
+  beforeTxCommitFn = undefined;
+  assert.equal(dblKsRes.status, 200);
+
+  const dblKsEv2 = await db
+    .selectFrom("persistence_events")
+    .select(["event_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.PNY_DBLKS_2")
+    .executeTakeFirstOrThrow();
+  const dblKsCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", dblKsEv1.conversation_id)
+    .execute();
+  assert.equal(dblKsCases.length, 1, "Kill-switch-raced double-text must open 1 SUP-11 case");
+  assert.equal(dblKsCases[0]!.sup_id, "SUP-11");
+  const dblKsLink = await db
+    .selectFrom("persistence_case_events")
+    .select(["case_id"])
+    .where("event_id", "=", dblKsEv2.event_id)
+    .executeTakeFirst();
+  assert.equal(dblKsLink?.case_id, dblKsCases[0]!.case_id, "Kill-switch-raced double-text MUST link worker message to SUP-11");
+  const dblKsSess = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status", "case_id"])
+    .where("conversation_id", "=", dblKsEv1.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(dblKsSess.status, "preempted_by_policy", "Kill-switch-raced double-text must stop active clarifying session");
+  assert.equal(dblKsSess.case_id, dblKsCases[0]!.case_id);
+  const dblKsReplies2 = await db
+    .selectFrom("persistence_effects")
+    .selectAll()
+    .where("event_id", "=", dblKsEv2.event_id)
+    .where("kind", "=", "reply")
+    .execute();
+  assert.equal(dblKsReplies2.length, 0);
+
+  // Restore kill switch ON and validate all persisted envelopes against frozen contracts
+  const ctrlRestore = await getAutomationControl(db, "staging");
+  await setAutomationEnabled(db, {
+    environment: "staging",
+    automation_enabled: true,
+    expected_version: ctrlRestore.version,
+    actor: "staff-joost",
+    at: currentNow.toISOString(),
+  });
+  for (const d of await db.selectFrom("persistence_decisions").select(["envelope"]).execute()) {
+    assert.equal(validateActionContract(d.envelope), true, `action.schema.json violation: ${JSON.stringify(validateActionContract.errors)}`);
+  }
+  for (const c of await db.selectFrom("persistence_cases").select(["envelope"]).where("state", "=", "open").execute()) {
+    assert.equal(validateCaseContract(c.envelope), true, `case.schema.json violation: ${JSON.stringify(validateCaseContract.errors)}`);
   }
 });

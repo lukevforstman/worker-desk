@@ -62,6 +62,7 @@ import {
 import {
   appendClarifyDoubleTextInTx,
   completeIntakeWithResolvedFaqInTx,
+  expirePrecaseSessionToSup11InTx,
   finalizeSessionToCaseInTx,
   getActiveIntakeSessionForConversation,
   mergeDoubleTextAnswerInTx,
@@ -83,6 +84,7 @@ import {
   evaluatePostModelStage,
   type InboundDecisionPlan,
   type PendingTraceSpec,
+  type PriorCloseSpec,
   type SessionOp,
   type TranscriptRedactionOverride,
 } from "../core/routing/decision-gate.ts";
@@ -369,12 +371,44 @@ async function resolveHistoricalReplay(
 }
 
 /**
+ * Applies a prior session close under an active `persistence_conversations FOR UPDATE` lock.
+ * When closing an expired pre-case clarifying session, opens/converges ONE SUP-11 case
+ * (lock order: conversations -> cases -> sessions) so Turn 1 is never lost and the partial
+ * unique index is freed before any new session inserts.
+ */
+async function applyPriorCloseInTx(
+  trx: Transaction<PersistenceDatabase>,
+  input: {
+    priorClose: PriorCloseSpec;
+    conversationId: string;
+    at: string;
+  },
+): Promise<void> {
+  if (input.priorClose.status === "timed_out" && input.priorClose.isPrecase) {
+    const expired = await expirePrecaseSessionToSup11InTx(trx, {
+      sessionId: input.priorClose.sessionId,
+      conversationId: input.conversationId,
+      nowIso: input.at,
+      requireExpired: true,
+    });
+    if (expired) return;
+  }
+  await finalizeSessionToCaseInTx(trx, {
+    sessionId: input.priorClose.sessionId,
+    status: input.priorClose.status,
+    caseIdToLink: null,
+    at: input.at,
+  });
+}
+
+/**
  * ONE unified transactional commit path for serve_faq, ask_clarify, and pre-case merge_double_text.
  * Enforces strict global lock order:
  *   persistence_controls (FOR SHARE) -> persistence_conversations (FOR UPDATE)
- *   -> persistence_cases (if downgraded) -> case_intake_sessions (FOR UPDATE) -> effects/traces/transcripts.
+ *   -> persistence_cases (if downgraded or expiring prior pre-case) -> case_intake_sessions (FOR UPDATE)
+ *   -> effects/traces/transcripts.
  * If kill switch OFF or human takeover is discovered under lock, atomically downgrades
- * serve_faq / ask_clarify in-place to open_case(SUP-11) with 0 replies (zero race window!).
+ * serve_faq / ask_clarify / merge_double_text in-place to open_case with 0 replies (zero race window!).
  */
 async function commitReplyOrClarifyPlanAtomic(input: {
   db: Kysely<PersistenceDatabase>;
@@ -450,40 +484,14 @@ async function commitReplyOrClarifyPlanAtomic(input: {
       await faqCheckpoint("after_timestamp");
     }
 
-    // Pre-case clarifying benign double-text: append redacted text to active session with 0 new replies and 0 cases.
-    if (plan.kind === "merge_double_text") {
-      const actionId = nextId();
-      await trx
-        .insertInto("persistence_events")
-        .values({
-          event_id: event.event_id,
-          dedupe_key: event.dedupe_key,
-          environment: event.environment,
-          inbox_id: event.inbox_id,
-          worker_ref: event.worker_ref,
-          conversation_id: event.conversation_id,
-          envelope: JSON.stringify(toNormalizedEvent(event)),
-        })
-        .execute();
+    // 3. Inside-tx kill switch OFF or human takeover guard (MUST run BEFORE merge_double_text, serve_faq, and ask_clarify!).
+    const controlBlocked = !lockedGlobalAuto || conv.automation_state === "human";
 
-      await trx
-        .insertInto("persistence_decisions")
-        .values({
-          action_id: actionId,
-          event_id: event.event_id,
-          envelope: JSON.stringify({
-            action_id: actionId,
-            event_id: event.event_id,
-            conversation_id: event.conversation_id,
-            source: "rules",
-            kind: "no_action",
-            validation: { result: "accepted", reasons: [] },
-            created_at: createdAtIso,
-          }),
-        })
-        .execute();
-
-      const promptReplyId = await appendClarifyDoubleTextInTx(trx, {
+    // Also verify active session for benign merge_double_text; if closed concurrently (e.g. timer sweep),
+    // fall through to the exact same case-convergence path with 0 fake reply receipts.
+    let mergePromptReplyId: string | null = null;
+    if (!controlBlocked && plan.kind === "merge_double_text") {
+      mergePromptReplyId = await appendClarifyDoubleTextInTx(trx, {
         sessionId: plan.sessionOp.sessionId,
         step: plan.sessionOp.step,
         questionKey: plan.sessionOp.questionKey,
@@ -491,27 +499,57 @@ async function commitReplyOrClarifyPlanAtomic(input: {
         sourceEventId: event.event_id,
         at: createdAtIso,
       });
+      if (mergePromptReplyId) {
+        const actionId = nextId();
+        await trx
+          .insertInto("persistence_events")
+          .values({
+            event_id: event.event_id,
+            dedupe_key: event.dedupe_key,
+            environment: event.environment,
+            inbox_id: event.inbox_id,
+            worker_ref: event.worker_ref,
+            conversation_id: event.conversation_id,
+            envelope: JSON.stringify(toNormalizedEvent(event)),
+          })
+          .execute();
 
-      const receipt = toDurableReceipt(event, {
-        status: "committed",
-        event_id: event.event_id,
-        action_id: actionId,
-        effect: { kind: "reply", id: promptReplyId ?? event.event_id },
-      });
-      if (onBeforeCommit) {
-        await onBeforeCommit(trx, {
-          event,
-          receipt,
-          input: sinkInput,
-          transcriptRedactionOverride: null,
+        await trx
+          .insertInto("persistence_decisions")
+          .values({
+            action_id: actionId,
+            event_id: event.event_id,
+            envelope: JSON.stringify({
+              action_id: actionId,
+              event_id: event.event_id,
+              conversation_id: event.conversation_id,
+              source: "rules",
+              kind: "no_action",
+              validation: { result: "accepted", reasons: [] },
+              created_at: createdAtIso,
+            }),
+          })
+          .execute();
+
+        const receipt = toDurableReceipt(event, {
+          status: "committed",
+          event_id: event.event_id,
+          action_id: actionId,
+          effect: { kind: "reply", id: mergePromptReplyId },
         });
+        if (onBeforeCommit) {
+          await onBeforeCommit(trx, {
+            event,
+            receipt,
+            input: sinkInput,
+            transcriptRedactionOverride: null,
+          });
+        }
+        return { receipt };
       }
-      return { receipt };
     }
 
-    // 3. Inside-tx kill switch OFF or human takeover guard:
-    //    Atomically downgrade serve_faq / ask_clarify IN-PLACE to open_case(SUP-11) with ZERO replies!
-    if (!lockedGlobalAuto || conv.automation_state === "human") {
+    if (controlBlocked || plan.kind === "merge_double_text") {
       const actionId = nextId();
       await trx
         .insertInto("persistence_events")
@@ -526,14 +564,27 @@ async function commitReplyOrClarifyPlanAtomic(input: {
         })
         .execute();
 
-      const openSup11 = await trx
-        .selectFrom("persistence_cases")
-        .selectAll()
-        .where("conversation_id", "=", event.conversation_id)
-        .where("sup_id", "=", "SUP-11")
-        .where("state", "<>", "resolved")
-        .forUpdate()
-        .executeTakeFirst();
+      // For takeover-raced double-text, converge onto the existing open/claimed case (preferring SUP-11)
+      // so the worker message attaches to staff's case without opening a duplicate.
+      const existingOpenCase =
+        plan.kind === "merge_double_text" && conv.automation_state === "human"
+          ? await trx
+              .selectFrom("persistence_cases")
+              .selectAll()
+              .where("conversation_id", "=", event.conversation_id)
+              .where("state", "<>", "resolved")
+              .orderBy(sql`CASE WHEN sup_id = 'SUP-11' THEN 0 ELSE 1 END`, "asc")
+              .orderBy("created_at", "desc")
+              .forUpdate()
+              .executeTakeFirst()
+          : await trx
+              .selectFrom("persistence_cases")
+              .selectAll()
+              .where("conversation_id", "=", event.conversation_id)
+              .where("sup_id", "=", "SUP-11")
+              .where("state", "<>", "resolved")
+              .forUpdate()
+              .executeTakeFirst();
 
       await trx
         .insertInto("persistence_decisions")
@@ -547,9 +598,9 @@ async function commitReplyOrClarifyPlanAtomic(input: {
             source: "rules",
             kind: "create_case",
             case: {
-              sup_id: "SUP-11",
-              queue: "intake",
-              severity: "routine",
+              sup_id: existingOpenCase ? existingOpenCase.sup_id : "SUP-11",
+              queue: existingOpenCase ? existingOpenCase.queue : "intake",
+              severity: existingOpenCase ? existingOpenCase.severity : "routine",
               summary: "Fictional intake review",
             },
             validation: { result: "accepted", reasons: [] },
@@ -560,13 +611,14 @@ async function commitReplyOrClarifyPlanAtomic(input: {
 
       let targetCaseId: string;
       let converged = false;
-      if (openSup11) {
+      if (existingOpenCase) {
         converged = true;
-        targetCaseId = openSup11.case_id;
-        const existingEnv = openSup11.envelope as unknown as CaseEnvelopeRecord;
-        const nextSources = existingEnv.source_event_ids.includes(event.event_id)
-          ? existingEnv.source_event_ids
-          : [...existingEnv.source_event_ids, event.event_id];
+        targetCaseId = existingOpenCase.case_id;
+        const existingEnv = existingOpenCase.envelope as unknown as CaseEnvelopeRecord;
+        const prevSources = Array.isArray(existingEnv.source_event_ids) ? existingEnv.source_event_ids : [];
+        const nextSources = prevSources.includes(event.event_id)
+          ? prevSources
+          : [...prevSources, event.event_id];
         await trx
           .updateTable("persistence_cases")
           .set({
@@ -643,13 +695,23 @@ async function commitReplyOrClarifyPlanAtomic(input: {
         })
         .execute();
 
-      // Stop any active intake session (linking pre-case session to the downgraded SUP-11 case).
+      // Stop any active intake session (linking pre-case session to the downgraded/converged case).
       const stopStatus = conv.automation_state === "human" ? "stopped_by_takeover" : "preempted_by_policy";
-      if (plan.sessionOp.kind === "complete_faq" || plan.sessionOp.kind === "complete_case") {
+      if (
+        plan.sessionOp.kind === "complete_faq" ||
+        plan.sessionOp.kind === "complete_case" ||
+        plan.sessionOp.kind === "merge_double_text"
+      ) {
         await finalizeSessionToCaseInTx(trx, {
           sessionId: plan.sessionOp.sessionId,
           status: stopStatus,
           caseIdToLink: targetCaseId,
+          at: createdAtIso,
+        });
+      } else if (plan.sessionOp.kind === "start_clarify" && plan.sessionOp.priorClose) {
+        await applyPriorCloseInTx(trx, {
+          priorClose: plan.sessionOp.priorClose,
+          conversationId: event.conversation_id,
           at: createdAtIso,
         });
       } else {
@@ -660,16 +722,17 @@ async function commitReplyOrClarifyPlanAtomic(input: {
         });
       }
 
-      const downgradedTrace: PendingTraceSpec | undefined = plan.trace
-        ? {
-            ...plan.trace,
-            applied: false,
-            appliedFaq: false,
-            fallback: true,
-            finalOutcome: `${plan.trace.mode}:takeover_or_killswitch`,
-            errorCode: "takeover_or_killswitch",
-          }
-        : undefined;
+      const downgradedTrace: PendingTraceSpec | undefined =
+        plan.kind !== "merge_double_text" && plan.trace
+          ? {
+              ...plan.trace,
+              applied: false,
+              appliedFaq: false,
+              fallback: true,
+              finalOutcome: `${plan.trace.mode}:takeover_or_killswitch`,
+              errorCode: "takeover_or_killswitch",
+            }
+          : undefined;
       if (downgradedTrace) {
         await insertLlmUnderstandingTraceInTx(
           trx,
@@ -700,6 +763,30 @@ async function commitReplyOrClarifyPlanAtomic(input: {
         });
       }
       return { receipt, full, finalTrace: downgradedTrace };
+    }
+
+    // 4. Close any expired/resolved prior active session BEFORE inserting events/effects/new session
+    //    (preserves strict global lock order: controls -> conversations -> cases -> sessions -> effects).
+    if (plan.sessionOp.kind === "start_clarify" && plan.sessionOp.priorClose) {
+      await applyPriorCloseInTx(trx, {
+        priorClose: plan.sessionOp.priorClose,
+        conversationId: event.conversation_id,
+        at: createdAtIso,
+      });
+    } else if (
+      plan.sessionOp.kind === "complete_case" &&
+      plan.sessionOp.status === "timed_out" &&
+      plan.sessionOp.isPrecase
+    ) {
+      await applyPriorCloseInTx(trx, {
+        priorClose: {
+          sessionId: plan.sessionOp.sessionId,
+          status: "timed_out",
+          isPrecase: true,
+        },
+        conversationId: event.conversation_id,
+        at: createdAtIso,
+      });
     }
 
     // 4. Normal locked commit for serve_faq or ask_clarify (0 cases created!).
@@ -848,7 +935,10 @@ async function commitReplyOrClarifyPlanAtomic(input: {
         resolvedFaqCardId: plan.sessionOp.resolvedFaqCardId,
         at: createdAtIso,
       });
-    } else if (plan.sessionOp.kind === "complete_case") {
+    } else if (
+      plan.sessionOp.kind === "complete_case" &&
+      !(plan.sessionOp.status === "timed_out" && plan.sessionOp.isPrecase)
+    ) {
       await finalizeSessionToCaseInTx(trx, {
         sessionId: plan.sessionOp.sessionId,
         status: plan.sessionOp.status,
@@ -931,6 +1021,13 @@ async function applyCaseSessionOpInTx(
     case "complete_faq":
       return;
     case "start_post_case":
+      if (sessionOp.priorClose) {
+        await applyPriorCloseInTx(trx, {
+          priorClose: sessionOp.priorClose,
+          conversationId: event.conversation_id,
+          at: createdAtIso,
+        });
+      }
       if (!converged) {
         await startIntakeSessionInTx(trx, {
           caseId,
@@ -947,6 +1044,18 @@ async function applyCaseSessionOpInTx(
       }
       return;
     case "complete_case":
+      if (sessionOp.status === "timed_out" && sessionOp.isPrecase) {
+        await applyPriorCloseInTx(trx, {
+          priorClose: {
+            sessionId: sessionOp.sessionId,
+            status: "timed_out",
+            isPrecase: true,
+          },
+          conversationId: event.conversation_id,
+          at: createdAtIso,
+        });
+        return;
+      }
       await finalizeSessionToCaseInTx(trx, {
         sessionId: sessionOp.sessionId,
         status: sessionOp.status,

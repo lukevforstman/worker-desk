@@ -604,6 +604,209 @@ export async function stopActiveIntakeForConversationInTx(
 }
 
 /**
+ * Atomically expires one active pre-case clarifying session (case_id IS NULL) inside an
+ * already-open transaction where the caller holds `persistence_conversations FOR UPDATE`.
+ * Strict global lock order:
+ *   persistence_conversations (held by caller) -> persistence_cases (FOR UPDATE)
+ *   -> case_intake_sessions (FOR UPDATE) -> persistence_effects.
+ * Opens (or converges onto existing open) ONE SUP-11 intake case linked to Turn 1's event
+ * with 0 replies so no worker message is ever dropped, links case_id, and marks timed_out.
+ */
+export async function expirePrecaseSessionToSup11InTx(
+  trx: Transaction<PersistenceDatabase>,
+  input: {
+    sessionId: string;
+    conversationId: string;
+    nowIso: string;
+    requireExpired?: boolean;
+  },
+): Promise<boolean> {
+  if (!(await hasCaseIntakeTables(trx))) return false;
+  const requireExpired = input.requireExpired !== false;
+
+  // 1. Lock any existing open SUP-11 case FIRST (global lock order: conversations -> cases -> sessions).
+  const openSup11 = await trx
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", input.conversationId)
+    .where("sup_id", "=", "SUP-11")
+    .where("state", "<>", "resolved")
+    .forUpdate()
+    .executeTakeFirst();
+
+  // 2. Lock the active pre-case clarifying session SECOND.
+  const sessRes = requireExpired
+    ? await sql<{
+        session_id: string;
+        case_id: string | null;
+        last_prompt_event_id: string | null;
+      }>`
+        SELECT session_id, case_id, last_prompt_event_id
+        FROM case_intake_sessions
+        WHERE session_id = ${input.sessionId}::uuid
+          AND conversation_id = ${input.conversationId}
+          AND status = 'active'
+          AND case_id IS NULL
+          AND expires_at <= ${input.nowIso}::timestamptz
+        FOR UPDATE
+      `.execute(trx)
+    : await sql<{
+        session_id: string;
+        case_id: string | null;
+        last_prompt_event_id: string | null;
+      }>`
+        SELECT session_id, case_id, last_prompt_event_id
+        FROM case_intake_sessions
+        WHERE session_id = ${input.sessionId}::uuid
+          AND conversation_id = ${input.conversationId}
+          AND status = 'active'
+          AND case_id IS NULL
+        FOR UPDATE
+      `.execute(trx);
+  const sess = sessRes.rows[0];
+  if (!sess) return false;
+
+  // Locate Turn 1 event & decision (fallback to latest conversation event if last_prompt_event_id is null).
+  const evRow = sess.last_prompt_event_id
+    ? await trx
+        .selectFrom("persistence_events")
+        .select(["event_id", "environment", "inbox_id", "worker_ref", "conversation_id"])
+        .where("event_id", "=", sess.last_prompt_event_id)
+        .executeTakeFirst()
+    : await trx
+        .selectFrom("persistence_events")
+        .select(["event_id", "environment", "inbox_id", "worker_ref", "conversation_id"])
+        .where("conversation_id", "=", input.conversationId)
+        .orderBy("event_id", "desc")
+        .executeTakeFirst();
+
+  const decRow = evRow
+    ? await trx
+        .selectFrom("persistence_decisions")
+        .select(["action_id"])
+        .where("event_id", "=", evRow.event_id)
+        .executeTakeFirst()
+    : undefined;
+
+  if (!evRow || !decRow) {
+    await trx
+      .updateTable("case_intake_sessions")
+      .set({ status: "timed_out", updated_at: input.nowIso })
+      .where("session_id", "=", sess.session_id)
+      .execute();
+    return true;
+  }
+
+  let targetCaseId: string;
+  if (openSup11) {
+    targetCaseId = openSup11.case_id;
+    const envObj = openSup11.envelope as Record<string, unknown>;
+    const prevSources = Array.isArray(envObj.source_event_ids) ? (envObj.source_event_ids as string[]) : [];
+    const nextSources = prevSources.includes(evRow.event_id) ? prevSources : [...prevSources, evRow.event_id];
+    await trx
+      .updateTable("persistence_cases")
+      .set({
+        envelope: JSON.stringify({ ...envObj, source_event_ids: nextSources }),
+        updated_at: input.nowIso,
+      })
+      .where("case_id", "=", targetCaseId)
+      .execute();
+  } else {
+    targetCaseId = randomUUID();
+    const caseRecord = {
+      case_id: targetCaseId,
+      conversation_id: input.conversationId,
+      source_event_ids: [evRow.event_id],
+      sup_id: "SUP-11",
+      queue: "intake" as const,
+      visibility: "queue" as const,
+      severity: "routine" as const,
+      state: "open" as const,
+      assignee: null,
+      version: 0,
+      next_update_due: null,
+      outcome: null,
+      reopen_count: 0,
+      history: [
+        {
+          from: "none",
+          to: "open",
+          actor: "system",
+          at: input.nowIso,
+          reason: "Clarifying intake timed out silently after 15m",
+        },
+      ],
+      created_at: input.nowIso,
+    };
+    await trx
+      .insertInto("persistence_cases")
+      .values({
+        case_id: targetCaseId,
+        conversation_id: input.conversationId,
+        environment: evRow.environment,
+        inbox_id: evRow.inbox_id,
+        worker_ref: evRow.worker_ref,
+        sup_id: "SUP-11",
+        queue: "intake",
+        visibility: "queue",
+        severity: "routine",
+        state: "open",
+        assignee: null,
+        version: 0,
+        next_update_due: null,
+        reopen_count: 0,
+        envelope: JSON.stringify(caseRecord),
+        created_at: input.nowIso,
+        updated_at: input.nowIso,
+      })
+      .execute();
+
+    await trx
+      .insertInto("persistence_effects")
+      .values({
+        event_id: evRow.event_id,
+        action_id: decRow.action_id,
+        kind: "case",
+        effect_id: targetCaseId,
+        idempotency_key: null,
+        envelope: JSON.stringify(caseRecord),
+      })
+      .onConflict((oc) => oc.columns(["event_id", "kind"]).doNothing())
+      .execute();
+  }
+
+  await trx
+    .insertInto("persistence_case_events")
+    .values({
+      event_id: evRow.event_id,
+      case_id: targetCaseId,
+      conversation_id: input.conversationId,
+      environment: evRow.environment,
+      inbox_id: evRow.inbox_id,
+      worker_ref: evRow.worker_ref,
+      action_id: decRow.action_id,
+      created_at: input.nowIso,
+    })
+    .onConflict((oc) => oc.column("event_id").doNothing())
+    .execute();
+
+  const existingOwner = await sql<{ session_id: string }>`
+    SELECT session_id FROM case_intake_sessions WHERE case_id = ${targetCaseId} LIMIT 1
+  `.execute(trx);
+  const linkCaseId = existingOwner.rows[0] ? null : targetCaseId;
+
+  await sql`
+    UPDATE case_intake_sessions
+    SET status = 'timed_out',
+        case_id = ${linkCaseId},
+        updated_at = ${input.nowIso}::timestamptz
+    WHERE session_id = ${sess.session_id}::uuid
+      AND status = 'active'
+  `.execute(trx);
+  return true;
+}
+
+/**
  * Silent inactivity timeout sweep (ID-3: 15 minutes, zero timeout nag message).
  * - Case-backed sessions (case_id IS NOT NULL): mark status='timed_out' silently.
  * - Pre-case clarify_for_faq sessions (case_id IS NULL, OD-1): lock conversation -> case -> session
@@ -633,10 +836,8 @@ export async function expireTimedOutIntakeSessions(
   const precaseCandidates = await sql<{
     session_id: string;
     conversation_id: string;
-    environment: Environment;
-    last_prompt_event_id: string | null;
   }>`
-    SELECT session_id, conversation_id, environment, last_prompt_event_id
+    SELECT session_id, conversation_id
     FROM case_intake_sessions
     WHERE status = 'active'
       AND case_id IS NULL
@@ -649,175 +850,18 @@ export async function expireTimedOutIntakeSessions(
       // Global lock order: persistence_conversations -> persistence_cases -> case_intake_sessions -> effects.
       const conv = await trx
         .selectFrom("persistence_conversations")
-        .selectAll()
+        .select(["conversation_id"])
         .where("conversation_id", "=", cand.conversation_id)
         .forUpdate()
         .executeTakeFirst();
       if (!conv) return false;
 
-      const sessRes = await sql<{
-        session_id: string;
-        case_id: string | null;
-        last_prompt_event_id: string | null;
-      }>`
-        SELECT session_id, case_id, last_prompt_event_id
-        FROM case_intake_sessions
-        WHERE session_id = ${cand.session_id}::uuid
-          AND status = 'active'
-          AND case_id IS NULL
-          AND expires_at <= ${nowIso}::timestamptz
-        FOR UPDATE
-      `.execute(trx);
-      const sess = sessRes.rows[0];
-      if (!sess) return false;
-
-      // Locate Turn 1 event & decision (fallback to latest conversation event if last_prompt_event_id is null).
-      const evRow = sess.last_prompt_event_id
-        ? await trx
-            .selectFrom("persistence_events")
-            .select(["event_id", "environment", "inbox_id", "worker_ref", "conversation_id"])
-            .where("event_id", "=", sess.last_prompt_event_id)
-            .executeTakeFirst()
-        : await trx
-            .selectFrom("persistence_events")
-            .select(["event_id", "environment", "inbox_id", "worker_ref", "conversation_id"])
-            .where("conversation_id", "=", cand.conversation_id)
-            .orderBy("event_id", "desc")
-            .executeTakeFirst();
-
-      const decRow = evRow
-        ? await trx
-            .selectFrom("persistence_decisions")
-            .select(["action_id"])
-            .where("event_id", "=", evRow.event_id)
-            .executeTakeFirst()
-        : undefined;
-
-      if (!evRow || !decRow) {
-        await trx
-          .updateTable("case_intake_sessions")
-          .set({ status: "timed_out", updated_at: nowIso })
-          .where("session_id", "=", sess.session_id)
-          .execute();
-        return true;
-      }
-
-      const openSup11 = await trx
-        .selectFrom("persistence_cases")
-        .selectAll()
-        .where("conversation_id", "=", conv.conversation_id)
-        .where("sup_id", "=", "SUP-11")
-        .where("state", "<>", "resolved")
-        .forUpdate()
-        .executeTakeFirst();
-
-      let targetCaseId: string;
-      if (openSup11) {
-        targetCaseId = openSup11.case_id;
-        const envObj = openSup11.envelope as Record<string, unknown>;
-        const prevSources = Array.isArray(envObj.source_event_ids) ? (envObj.source_event_ids as string[]) : [];
-        const nextSources = prevSources.includes(evRow.event_id) ? prevSources : [...prevSources, evRow.event_id];
-        await trx
-          .updateTable("persistence_cases")
-          .set({
-            envelope: JSON.stringify({ ...envObj, source_event_ids: nextSources }),
-            updated_at: nowIso,
-          })
-          .where("case_id", "=", targetCaseId)
-          .execute();
-      } else {
-        targetCaseId = randomUUID();
-        const caseRecord = {
-          case_id: targetCaseId,
-          conversation_id: conv.conversation_id,
-          source_event_ids: [evRow.event_id],
-          sup_id: "SUP-11",
-          queue: "intake" as const,
-          visibility: "queue" as const,
-          severity: "routine" as const,
-          state: "open" as const,
-          assignee: null,
-          version: 0,
-          next_update_due: null,
-          outcome: null,
-          reopen_count: 0,
-          history: [
-            {
-              from: "none",
-              to: "open",
-              actor: "system",
-              at: nowIso,
-              reason: "Clarifying intake timed out silently after 15m",
-            },
-          ],
-          created_at: nowIso,
-        };
-        await trx
-          .insertInto("persistence_cases")
-          .values({
-            case_id: targetCaseId,
-            conversation_id: conv.conversation_id,
-            environment: evRow.environment,
-            inbox_id: evRow.inbox_id,
-            worker_ref: evRow.worker_ref,
-            sup_id: "SUP-11",
-            queue: "intake",
-            visibility: "queue",
-            severity: "routine",
-            state: "open",
-            assignee: null,
-            version: 0,
-            next_update_due: null,
-            reopen_count: 0,
-            envelope: JSON.stringify(caseRecord),
-            created_at: nowIso,
-            updated_at: nowIso,
-          })
-          .execute();
-
-        await trx
-          .insertInto("persistence_effects")
-          .values({
-            event_id: evRow.event_id,
-            action_id: decRow.action_id,
-            kind: "case",
-            effect_id: targetCaseId,
-            idempotency_key: null,
-            envelope: JSON.stringify(caseRecord),
-          })
-          .onConflict((oc) => oc.columns(["event_id", "kind"]).doNothing())
-          .execute();
-      }
-
-      await trx
-        .insertInto("persistence_case_events")
-        .values({
-          event_id: evRow.event_id,
-          case_id: targetCaseId,
-          conversation_id: conv.conversation_id,
-          environment: evRow.environment,
-          inbox_id: evRow.inbox_id,
-          worker_ref: evRow.worker_ref,
-          action_id: decRow.action_id,
-          created_at: nowIso,
-        })
-        .onConflict((oc) => oc.column("event_id").doNothing())
-        .execute();
-
-      const existingOwner = await sql<{ session_id: string }>`
-        SELECT session_id FROM case_intake_sessions WHERE case_id = ${targetCaseId} LIMIT 1
-      `.execute(trx);
-      const linkCaseId = existingOwner.rows[0] ? null : targetCaseId;
-
-      await sql`
-        UPDATE case_intake_sessions
-        SET status = 'timed_out',
-            case_id = ${linkCaseId},
-            updated_at = ${nowIso}::timestamptz
-        WHERE session_id = ${sess.session_id}::uuid
-          AND status = 'active'
-      `.execute(trx);
-      return true;
+      return expirePrecaseSessionToSup11InTx(trx, {
+        sessionId: cand.session_id,
+        conversationId: conv.conversation_id,
+        nowIso,
+        requireExpired: true,
+      });
     });
     if (didExpire) expiredCount += 1;
   }

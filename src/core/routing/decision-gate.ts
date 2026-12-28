@@ -70,6 +70,12 @@ export interface PendingTraceSpec {
   latencyMs: number;
 }
 
+export interface PriorCloseSpec {
+  sessionId: string;
+  status: "timed_out" | "stopped_by_takeover" | "preempted_by_policy";
+  isPrecase: boolean;
+}
+
 export type SessionOp =
   | { kind: "none" }
   | {
@@ -77,12 +83,14 @@ export type SessionOp =
       card: IntakeCardDef;
       initialTextRedacted: string;
       expiresAt: Date;
+      priorClose?: PriorCloseSpec;
     }
   | {
       kind: "start_post_case";
       card: IntakeCardDef;
       maxSteps: number;
       expiresAt: Date;
+      priorClose?: PriorCloseSpec;
     }
   | {
       kind: "complete_faq";
@@ -97,6 +105,7 @@ export type SessionOp =
       sessionId: string;
       status: Exclude<IntakeSessionStatus, "active">;
       linkCase: boolean;
+      isPrecase?: boolean;
       recordAnswer?: {
         step: number;
         questionKey: string;
@@ -204,6 +213,7 @@ export type DeterministicStageResult =
       rawText: string;
       baseRulesPlan: InboundDecisionPlan;
       priorCloseOp: SessionOp;
+      priorClose?: PriorCloseSpec;
       activeClarifySession: ActiveIntakeLookupResult | null;
       stageLabel: "initial" | "post_intake_recheck";
     };
@@ -269,6 +279,15 @@ interface PriorCloseMeta {
   caseId: string | null;
 }
 
+function toPriorCloseSpec(prior: PriorCloseMeta | null): PriorCloseSpec | undefined {
+  if (!prior) return undefined;
+  return {
+    sessionId: prior.sessionId,
+    status: prior.status,
+    isPrecase: prior.caseId === null,
+  };
+}
+
 function toCloseOp(prior: PriorCloseMeta | null, linkCase = false): SessionOp {
   if (!prior) return { kind: "none" };
   return {
@@ -276,6 +295,7 @@ function toCloseOp(prior: PriorCloseMeta | null, linkCase = false): SessionOp {
     sessionId: prior.sessionId,
     status: prior.status,
     linkCase: linkCase && prior.caseId === null,
+    isPrecase: prior.caseId === null,
   };
 }
 
@@ -711,12 +731,14 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
         : null
       : makeNotice(caseDetails.sup_id);
 
+    const priorCloseSpec = toPriorCloseSpec(priorClose);
     const sessionOp: SessionOp = postCasePlan
       ? {
           kind: "start_post_case",
           card: postCasePlan.card,
           maxSteps: postCasePlan.maxSteps,
           expiresAt: postCasePlan.expiresAt,
+          ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
         }
       : closeActiveAs(nonEnglish ? "preempted_by_policy" : "completed", {
           linkCase: true,
@@ -883,6 +905,7 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
         })
       : null;
 
+  const priorCloseSpec = toPriorCloseSpec(priorClose);
   const baseRulesPlan: InboundDecisionPlan = {
     kind: "open_case",
     source: "rules",
@@ -904,6 +927,7 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
           card: turn1PostCasePlan.card,
           maxSteps: turn1PostCasePlan.maxSteps,
           expiresAt: turn1PostCasePlan.expiresAt,
+          ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
         }
       : closeActiveAs("completed", { linkCase: true, recordAnswer: Boolean(clarifySession) }),
     transcriptRedactionOverride: null,
@@ -927,6 +951,7 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
     rawText,
     baseRulesPlan,
     priorCloseOp: toCloseOp(priorClose, true),
+    ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
     activeClarifySession: clarifySession,
     stageLabel: clarifySession ? "post_intake_recheck" : "initial",
   };
@@ -1101,6 +1126,7 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
               card,
               initialTextRedacted: initialRedacted,
               expiresAt: new Date(now.getTime() + INTAKE_TIMEOUT_MS),
+              ...(det.priorClose ? { priorClose: det.priorClose } : {}),
             },
             trace: {
               mode: "on",

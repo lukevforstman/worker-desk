@@ -631,3 +631,117 @@ test("Turn 2 edge cases: double-text with complaint escalates to SUP-02 (never m
   assert.equal(t2FlagOff.baseRulesPlan.sessionOp.kind, "complete_case");
   assert.equal(t2FlagOff.baseRulesPlan.sessionOp.status, "preempted_by_policy");
 });
+
+test("ENG-04 Blocker 1: expired/resolved active session carries priorClose into start_clarify, start_post_case, and serve_faq", () => {
+  const expiredPrecase = makeClarifyActiveSession({
+    session: {
+      ...makeClarifyActiveSession().session,
+      session_id: "22222222-2222-4222-8222-000000000099",
+      expires_at: new Date(NOW.getTime() - 5_000).toISOString(),
+    },
+  });
+
+  // 1. Pre-sweep expired pre-case session + new ambiguous message -> ask_clarify MUST carry priorClose (never drop S1!)
+  const detExpClarify = evaluateDeterministicStage(
+    makeGateInput({ rawText: "question about transport", activeSession: expiredPrecase }),
+  );
+  assert.equal(detExpClarify.stage, "need_model");
+  assert.equal(detExpClarify.activeClarifySession, null);
+  const planExpClarify = evaluatePostModelStage({
+    det: detExpClarify,
+    mode: "on",
+    modelId: MODEL_ID,
+    guarded: {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: "fixed-test:ponytail-unit",
+      classification: makeCls({
+        type: "unknown",
+        topic: "transport",
+        needs_intake: true,
+        intake_question_id: "INTAKE-CLARIFY-TRANSPORT-V1",
+      }),
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional intake review",
+      send_text: NEW_CASE_NOTICE_TEXT,
+    },
+    errorCode: null,
+    latencyMs: 35,
+    freshGlobalAutomationEnabled: true,
+    freshConversationAutomationState: "auto",
+    intakeEnabled: true,
+    activeSession: null,
+    now: NOW,
+  });
+  assert.equal(planExpClarify.kind, "ask_clarify");
+  assert.equal(planExpClarify.sessionOp.kind, "start_clarify");
+  assert.deepEqual(
+    (planExpClarify.sessionOp as { priorClose?: unknown }).priorClose,
+    {
+      sessionId: "22222222-2222-4222-8222-000000000099",
+      status: "timed_out",
+      isPrecase: true,
+    },
+    "start_clarify MUST carry priorClose so expired S1 closes & opens SUP-11 before S2 inserts",
+  );
+
+  // 2. Pre-sweep expired pre-case session + exact FAQ -> serve_faq MUST flag prior pre-case expiry
+  const detExpFaq = evaluateDeterministicStage(
+    makeGateInput({ rawText: "when is payday?", activeSession: expiredPrecase }),
+  );
+  assert.equal(detExpFaq.stage, "decided");
+  assert.equal(detExpFaq.plan.kind, "serve_faq");
+  assert.equal(detExpFaq.plan.sessionOp.kind, "complete_case");
+  assert.equal(detExpFaq.plan.sessionOp.status, "timed_out");
+  assert.equal(
+    (detExpFaq.plan.sessionOp as { isPrecase?: boolean }).isPrecase,
+    true,
+    "serve_faq after expired pre-case session must flag isPrecase=true so Turn 1 SUP-11 is not lost",
+  );
+
+  // 3. Resolved case with still-active post_case_triage session + new complaint in mode=off -> start_post_case carries priorClose
+  const resolvedPostCase: ActiveIntakeLookupResult = {
+    session: {
+      session_id: "22222222-2222-4222-8222-000000000088",
+      case_id: "case-old-resolved",
+      conversation_id: "conv_pny_1",
+      topic: "pay",
+      card_id: "INTAKE-PAY-V1",
+      mode: "post_case_triage",
+      resolved_faq_card_id: null,
+      initial_text_redacted: "",
+      status: "active",
+      current_step: 1,
+      max_steps: 2,
+      last_prompt_at: "2026-12-27T11:50:00.000Z",
+      expires_at: "2026-12-27T12:05:00.000Z",
+    },
+    caseSupId: "SUP-02",
+    caseQueue: "payroll",
+    caseSeverity: "routine",
+    caseState: "resolved",
+    lastPromptStillPending: false,
+    priorAnswers: [],
+  };
+  const detPostCase = evaluateDeterministicStage(
+    makeGateInput({
+      rawText: "My pay is wrong this week",
+      classifierMode: "off",
+      activeSession: resolvedPostCase,
+    }),
+  );
+  assert.equal(detPostCase.stage, "decided");
+  assert.equal(detPostCase.plan.kind, "open_case");
+  assert.equal(detPostCase.plan.sessionOp.kind, "start_post_case");
+  assert.deepEqual(
+    (detPostCase.plan.sessionOp as { priorClose?: unknown }).priorClose,
+    {
+      sessionId: "22222222-2222-4222-8222-000000000088",
+      status: "stopped_by_takeover",
+      isPrecase: false,
+    },
+    "start_post_case MUST carry priorClose so stale active session closes before new session inserts",
+  );
+});
