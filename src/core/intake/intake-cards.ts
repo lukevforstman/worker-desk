@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import {
   FORBIDDEN_INVENTED_POLICY_PATTERN,
   FORBIDDEN_PII_REQUEST_PATTERN,
+  findWorkerTemplateDriftIssues,
 } from "../policy/policy-engine.ts";
 
 const require = createRequire(import.meta.url);
@@ -36,7 +37,7 @@ export const INTAKE_TIMEOUT_MS = 15 * 60_000;
 export const INTAKE_DOUBLE_TEXT_WINDOW_MS = 15_000;
 
 export const INTAKE_SKIP_HANDOFF_TEXT =
-  "No problem — I've stopped the questions and passed your case straight to a colleague. They will reply to you here.";
+  "Questions stopped. Your message has been sent straight to a colleague, who will reply to you here.";
 
 export interface IntakeQuestionDef {
   readonly step: number;
@@ -76,7 +77,7 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Pay period",
         labelNl: "Betaalperiode",
         prompt:
-          "I'm sorry to hear there's an issue with your pay — I've opened a case for our payroll team. To help them check faster, which week number or pay period is this about? (Write 'human' anytime to skip.)",
+          "We received your pay issue and opened a case for our payroll team. To help them check faster, which week number or pay period is this about? (Write 'human' anytime to skip.)",
       },
       {
         step: 2,
@@ -84,11 +85,11 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "What looks wrong",
         labelNl: "Wat er niet klopt",
         prompt:
-          "Thank you. Briefly, what looks wrong (for example: missing hours, holiday pay, or payment not received)? Please do not share personal numbers, bank details, or documents here.",
+          "Recorded. Briefly, what looks wrong (for example: missing hours, holiday pay, or payment not received)? Please do not share personal numbers, bank details, or documents here.",
       },
     ],
     handoff_text:
-      "Thank you — I've added these details to your payroll case. A payroll colleague will review it and reply to you here.",
+      "Details added to your payroll case. A payroll colleague will review it and reply to you here.",
   },
   {
     card_id: "INTAKE-HOUSING-V1",
@@ -106,7 +107,7 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Housing issue",
         labelNl: "Woonprobleem",
         prompt:
-          "I'm sorry you're having trouble at your housing — I've logged this for our operations team. What kind of issue is it (keys/access, heating/water, or a repair)? (Write 'human' anytime to skip.)",
+          "We received your housing issue and logged it for our operations team. What kind of issue is it (keys/access, heating/water, or a repair)? (Write 'human' anytime to skip.)",
       },
       {
         step: 2,
@@ -114,11 +115,11 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Urgent tonight",
         labelNl: "Spoed vanavond",
         prompt:
-          "Got it. Does this need attention tonight (for example no access or no heating), or can maintenance plan a visit? Please avoid sharing full street details.",
+          "Recorded. Does this need attention tonight (for example no access or no heating), or can maintenance plan a visit? Please avoid sharing full street details.",
       },
     ],
     handoff_text:
-      "Thank you — I've added these details to your housing case. A coordinator will follow up with you here.",
+      "Details added to your housing case. A coordinator will review it and reply to you here.",
   },
   {
     card_id: "INTAKE-TRANSPORT-V1",
@@ -136,7 +137,7 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Pickup or shift time",
         labelNl: "Ophaal- of diensttijd",
         prompt:
-          "Sorry to hear about the transport issue — I've alerted our operations team. What time was your pickup or shift supposed to start? (Write 'human' anytime to skip.)",
+          "We received your transport issue and alerted our operations team. What time was your pickup or shift supposed to start? (Write 'human' anytime to skip.)",
       },
       {
         step: 2,
@@ -144,11 +145,11 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Current status",
         labelNl: "Huidige situatie",
         prompt:
-          "Thanks. Are you still waiting at the pickup spot right now, or do you need a new pickup arranged?",
+          "Recorded. Are you still waiting at the pickup spot right now, or do you need a new pickup arranged?",
       },
     ],
     handoff_text:
-      "Thank you — I've added this to your transport case so operations can follow up with you here.",
+      "Details added to your transport case. Operations will review it and reply to you here.",
   },
   {
     card_id: "INTAKE-GENERAL-V1",
@@ -166,11 +167,11 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Topic note",
         labelNl: "Onderwerp",
         prompt:
-          "Thank you for reaching out — I've passed your message to our team so a colleague can help. In one short sentence, is this about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
+          "We received your message and passed it to our team. In one short sentence, is this about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
       },
     ],
     handoff_text:
-      "Thank you — I've added that note to your case. A colleague will reply to you here.",
+      "Note added to your case. A colleague will review it and reply to you here.",
   },
 ];
 
@@ -191,11 +192,11 @@ export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Clarified topic",
         labelNl: "Verduidelijkt onderwerp",
         prompt:
-          "Thanks for your message. To point you to the right answer, is your question about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
+          "We received your message. To share the right approved answer, is your question about pay, housing, transport, your schedule, or something else? (Write 'human' anytime to skip.)",
       },
     ],
     handoff_text:
-      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+      "Details sent to our team. A colleague will review your question and reply to you here.",
   },
   {
     card_id: "INTAKE-CLARIFY-PAY-V1",
@@ -213,11 +214,11 @@ export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Pay question type",
         labelNl: "Soort loonvraag",
         prompt:
-          "Thanks for your message. Is your question about general pay day, finding your payslip, holiday allowance, tax discount, or a personal pay issue? (Write 'human' anytime to skip.)",
+          "We received your pay question. Is it about pay day, finding your payslip, holiday allowance, tax discount, or a personal pay issue? (Write 'human' anytime to skip.)",
       },
     ],
     handoff_text:
-      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+      "Details sent to our team. A colleague will review your pay question and reply to you here.",
   },
   {
     card_id: "INTAKE-CLARIFY-HOUSING-V1",
@@ -235,11 +236,11 @@ export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Housing question type",
         labelNl: "Soort woonvraag",
         prompt:
-          "Thanks for your message. Is your question about check-in timing, keys or access, or a repair at your housing? (Write 'human' anytime to skip.)",
+          "We received your housing question. Is it about check-in timing, keys or access, or a repair at your housing? (Write 'human' anytime to skip.)",
       },
     ],
     handoff_text:
-      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+      "Details sent to our team. A colleague will review your housing question and reply to you here.",
   },
   {
     card_id: "INTAKE-CLARIFY-TRANSPORT-V1",
@@ -257,11 +258,11 @@ export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Transport question type",
         labelNl: "Soort vervoersvraag",
         prompt:
-          "Thanks for your message. Is your question about how you get to work, a missed pickup, or your shift transport plan? (Write 'human' anytime to skip.)",
+          "We received your transport question. Is it about how to get to work, a missed pickup, or your shift transport plan? (Write 'human' anytime to skip.)",
       },
     ],
     handoff_text:
-      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+      "Details sent to our team. A colleague will review your transport question and reply to you here.",
   },
   {
     card_id: "INTAKE-CLARIFY-SCHEDULE-V1",
@@ -279,11 +280,11 @@ export const APPROVED_CLARIFYING_CARDS: readonly IntakeCardDef[] = [
         labelEn: "Schedule question type",
         labelNl: "Soort roostervraag",
         prompt:
-          "Thanks for your message. Is your question about what to bring on your first day, your upcoming shifts, or requesting time off? (Write 'human' anytime to skip.)",
+          "We received your schedule question. Is it about what to bring on your first day, your upcoming shifts, or requesting time off? (Write 'human' anytime to skip.)",
       },
     ],
     handoff_text:
-      "Thank you — I've passed these details to our team. A colleague will review your question and reply here.",
+      "Details sent to our team. A colleague will review your schedule question and reply to you here.",
   },
 ];
 
@@ -393,6 +394,13 @@ export function validateAllApprovedIntakeCards(): IntakeCardValidationIssue[] {
           card_id: card.card_id,
           field: entry.field,
           reason: "matches forbidden invented policy/SLA/number pattern",
+        });
+      }
+      for (const drift of findWorkerTemplateDriftIssues(entry.text)) {
+        issues.push({
+          card_id: card.card_id,
+          field: entry.field,
+          reason: `template_drift:${drift}`,
         });
       }
       const gdpr = sharedGdpr.findFaqGdprViolation({

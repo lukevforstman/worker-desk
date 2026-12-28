@@ -1457,6 +1457,12 @@ export function createStage1TelegramIngress(
     conversationLock: deps.conversationLock,
     onRateLimited: deps.onRateLimited,
     rateLimiter: deps.rateLimiter,
+    callbackTtlSeconds: deps.callbackTtlSeconds,
+    hasCallbackDedupeReceipt: deps.hasCallbackDedupeReceipt,
+    recordCallbackReceipt: deps.recordCallbackReceipt,
+    getAutomationControlState: deps.getAutomationControlState,
+    answerCallbackQuery: deps.answerCallbackQuery,
+    clearInlineKeyboard: deps.clearInlineKeyboard,
     newEventId: deps.newEventId,
     now: deps.now,
   });

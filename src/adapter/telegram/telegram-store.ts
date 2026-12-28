@@ -6,6 +6,7 @@
 // Never logs raw Telegram chat/user IDs.
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
+import { isAutomationEnabled } from "../../core/cases/controls.ts";
 import { stopActiveIntakeForConversationInTx } from "../../core/intake/intake-store.ts";
 import {
   migrateTelegramRoutes,
@@ -233,7 +234,10 @@ export async function markTelegramDisclosed(
   }
 }
 
-export type TelegramStoredUpdate = DurableReceipt | { kind: "start" };
+export type TelegramStoredUpdate =
+  | DurableReceipt
+  | { kind: "start" }
+  | { kind: "callback"; effectKind: string };
 
 export async function recordTelegramStartUpdateReceipt(
   db: Kysely<PersistenceDatabase>,
@@ -620,6 +624,9 @@ export async function getTelegramUpdateReceipt(
   if (row.effect_kind === "start") {
     return { kind: "start" };
   }
+  if (row.effect_kind.startsWith("callback_")) {
+    return { kind: "callback", effectKind: row.effect_kind };
+  }
   return {
     dedupe_key: row.dedupe_key,
     environment: lookup.environment,
@@ -656,4 +663,66 @@ export async function recordTelegramUpdateReceipt(
        ${input.receipt.action_id}, ${input.receipt.effect.kind}, ${input.receipt.effect.id}, ${input.at}::timestamptz)
     ON CONFLICT (environment, inbox_id, update_id) DO NOTHING
   `.execute(db);
+}
+
+export async function hasTelegramCallbackDedupeReceipt(
+  db: Kysely<PersistenceDatabase>,
+  lookup: { environment: Environment; inboxId: string; dedupeKey: string },
+): Promise<boolean> {
+  const res = await sql<{ found: number }>`
+    SELECT 1 AS found
+    FROM desk_telegram_updates
+    WHERE environment = ${lookup.environment}
+      AND inbox_id = ${lookup.inboxId}
+      AND dedupe_key = ${lookup.dedupeKey}
+    LIMIT 1
+  `.execute(db);
+  return res.rows.length > 0;
+}
+
+export async function recordTelegramCallbackReceipt(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    updateId: number;
+    dedupeKey: string;
+    workerRef: string;
+    conversationId: string;
+    effectKind: "callback_solved" | "callback_stopped";
+    effectId: string;
+    at: string;
+  },
+): Promise<void> {
+  await sql`
+    INSERT INTO desk_telegram_updates
+      (environment, inbox_id, update_id, dedupe_key, worker_ref, conversation_id,
+       event_id, action_id, effect_kind, effect_id, received_at)
+    VALUES
+      (${input.environment}, ${input.inboxId}, ${input.updateId}, ${input.dedupeKey},
+       ${input.workerRef}, ${input.conversationId}, ${`cb:${input.updateId}`},
+       ${`cb:${input.updateId}`}, ${input.effectKind}, ${input.effectId}, ${input.at}::timestamptz)
+    ON CONFLICT (environment, inbox_id, update_id) DO NOTHING
+  `.execute(db);
+}
+
+export async function getTelegramAutomationControlState(
+  db: Kysely<PersistenceDatabase>,
+  lookup: { environment: Environment; conversationId: string },
+): Promise<{ globalAutomationEnabled: boolean; conversationAutomationState: "auto" | "human" }> {
+  // Single source of truth: fails closed (false) if persistence_controls row is absent.
+  const globalAutomationEnabled = await isAutomationEnabled(db, lookup.environment);
+
+  let conversationAutomationState: "auto" | "human" = "auto";
+  const convRow = await sql<{ automation_state: string }>`
+    SELECT automation_state
+    FROM persistence_conversations
+    WHERE conversation_id = ${lookup.conversationId}
+    LIMIT 1
+  `.execute(db);
+  if (convRow.rows[0]?.automation_state === "human") {
+    conversationAutomationState = "human";
+  }
+
+  return { globalAutomationEnabled, conversationAutomationState };
 }

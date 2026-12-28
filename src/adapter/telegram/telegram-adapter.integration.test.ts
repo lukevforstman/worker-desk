@@ -24,12 +24,16 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import { sql } from "kysely";
 import {
+  migrateCaseIntakeSessions,
+  migrateClarifyingIntakePrecase,
+  migrateLlmUnderstandingTraces,
   migrateSlice1,
   migrateStage1Lifecycle,
   migrateTelegramRoutes,
   migrateTriageTaskDeskV1,
   openPersistenceDatabase,
 } from "../../core/persistence/database.ts";
+import type { ModelProvider } from "../../core/ai/model-provider.ts";
 import type { RoutingCard } from "../../core/routing/route.ts";
 import { createDeskServer } from "../../desk/desk-server.ts";
 import { createStaffReply, ensureDeskTables } from "../../desk/desk-store.ts";
@@ -39,6 +43,11 @@ import { buildTelegramLiveComponents, parseTelegramEnabled } from "../../vps-sta
 import { createMetaTemplateSender } from "../meta/meta-outbound.ts";
 import { FIXTURES, PHONE_NUMBER_ID, WABA, config as metaTestConfig, fixture as metaFixture, sign as signMeta } from "../meta/test-support.ts";
 import { loadTelegramConfigFromEnv, validateTelegramConfig } from "./config.ts";
+import {
+  deriveTelegramCallbackSecret,
+  signTelegramCallbackData,
+  type TelegramInlineKeyboardMarkup,
+} from "./telegram-buttons.ts";
 import {
   TELEGRAM_DISCLOSURE_TEXT,
   TELEGRAM_OPTOUT_TEXT,
@@ -54,6 +63,7 @@ import {
 } from "./telegram-outbound.ts";
 import {
   ensureTelegramRoutesTable,
+  getTelegramAutomationControlState,
   getTelegramChatId,
   getTelegramRouteState,
   saveTelegramRoute,
@@ -2558,6 +2568,368 @@ test("PR #33 Blocker 2 probe: replayed /start (same update_id) deduplicates BEFO
   } finally {
     await new Promise<void>((r) => telegramServer.close(() => r()));
     await new Promise<void>((r) => restartedServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
+
+test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying -> FAQ -> Solved, single-use/stale/forged, Sick SUP-08 RBAC, Still need human SUP-10, takeover stops buttons, free text works", async () => {
+  assert.ok(db);
+  await resetDb();
+  await migrateCaseIntakeSessions(db, "up");
+  await migrateLlmUnderstandingTraces(db, "up");
+  await migrateClarifyingIntakePrecase(db, "up");
+
+  let currentNow = new Date("2026-12-28T06:00:00.000Z");
+  let nextMsgId = 900;
+  const mockTg = await startMockTelegramApi(async (req) => {
+    if (req.url.endsWith("/sendMessage")) {
+      nextMsgId += 1;
+      return {
+        status: 200,
+        json: { ok: true, result: { message_id: nextMsgId, chat: { id: req.body.chat_id, type: "private" } } },
+      };
+    }
+    return { status: 200, json: { ok: true, result: true } };
+  });
+
+  const stubProvider: ModelProvider = {
+    name: "stub-inline-buttons",
+    classify: async ({ raw_worker_text }) => {
+      const lower = raw_worker_text.toLowerCase();
+      if (lower.includes("question about pay")) {
+        return {
+          type: "faq_question",
+          topic: "pay",
+          card_id: null,
+          language: "en",
+          needs_intake: true,
+          intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+          risk_flags: [],
+          reason_code: "ambiguous_intent_needs_intake",
+        };
+      }
+      return {
+        type: "unknown",
+        topic: "other",
+        card_id: null,
+        language: "en",
+        needs_intake: false,
+        intake_question_id: null,
+        risk_flags: [],
+        reason_code: "no_matching_card",
+      };
+    },
+  };
+
+  const { telegramServer, telegramSender } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    timeoutMs: 250,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    intakeEnabled: true,
+    callbackTtlSeconds: 900,
+    classifier: { mode: "on", provider: stubProvider },
+    now: () => currentNow,
+  });
+
+  const deskServer = createDeskServer({
+    db,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    now: () => currentNow,
+    outboundSender: telegramSender,
+  });
+
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => deskServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+  const deskUrl = `http://127.0.0.1:${(deskServer.address() as AddressInfo).port}`;
+
+  const postHook = async (payload: unknown) => {
+    const res = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { outcome: string; receipt?: { effect: { kind: string; id: string } } };
+  };
+
+  const makeCb = (
+    updateId: number,
+    callbackQueryId: string,
+    chatId: number,
+    userId: number,
+    messageId: number,
+    data: string,
+  ) => ({
+    update_id: updateId,
+    callback_query: {
+      id: callbackQueryId,
+      from: { id: userId, is_bot: false, first_name: "SynthWorker", language_code: "en" },
+      message: { message_id: messageId, date: 1765540800, chat: { id: chatId, type: "private" }, text: "Bot" },
+      data,
+    },
+  });
+
+  const findButtonData = (kb: TelegramInlineKeyboardMarkup, label: string): string => {
+    for (const row of kb.inline_keyboard) {
+      assert.ok(row.length <= 3, "Every inline keyboard row must have <= 3 buttons");
+      for (const btn of row) {
+        if (btn.text === label) return btn.callback_data;
+      }
+    }
+    throw new Error(`Button '${label}' not found`);
+  };
+
+  try {
+    // --- Worker 1: /start -> Menu Pay -> Clarifying Payslip -> FAQ -> Solved (0 cases!) ---
+    const w1Chat = 770091001;
+    const w1Start = await postHook(makePrivateTextUpdate(99001, 1, "/start", { chatId: w1Chat, userId: w1Chat, languageCode: "en" }));
+    assert.equal(w1Start.outcome, "start_disclosed");
+    const menuSend = mockTg.requests.find((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w1Chat);
+    assert.ok(menuSend);
+    const menuKb = menuSend.body.reply_markup as TelegramInlineKeyboardMarkup;
+    assert.ok(menuKb);
+    const menuMsgId = nextMsgId; // 901
+    const payCbData = findButtonData(menuKb, "Pay");
+
+    // Forged callback rejected with 0 cases and 0 editMessageReplyMarkup calls
+    const clearsBeforeForged = mockTg.requests.filter((r) => r.url.endsWith("/editMessageReplyMarkup")).length;
+    const forged = await postHook(makeCb(99002, "cq-forged", w1Chat, w1Chat, menuMsgId, "wd1:m_pay:top8g0:00000000000000000000"));
+    assert.equal(forged.outcome, "ignored_callback_invalid");
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/editMessageReplyMarkup")).length, clearsBeforeForged);
+
+    // Tap Pay -> clarifies via INTAKE-CLARIFY-PAY-V1 with clarifying keyboard (0 cases!)
+    const payTap = await postHook(makeCb(99003, "cq-pay", w1Chat, w1Chat, menuMsgId, payCbData));
+    assert.equal(payTap.outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+    assert.ok(mockTg.requests.some((r) => r.url.endsWith("/answerCallbackQuery") && r.body.callback_query_id === "cq-pay"));
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageReplyMarkup") &&
+          r.body.message_id === menuMsgId &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+    );
+
+    const clarifySend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w1Chat).at(-1);
+    assert.ok(clarifySend && String(clarifySend.body.text).includes("finding your payslip"));
+    const clarifyKb = clarifySend.body.reply_markup as TelegramInlineKeyboardMarkup;
+    assert.ok(clarifyKb);
+    const clarifyMsgId = nextMsgId;
+    const payslipCbData = findButtonData(clarifyKb, "Payslip");
+
+    // Tap Payslip -> serves approved FAQ-PAYSLIP-LOCATION with After-FAQ keyboard (0 cases!)
+    const payslipTap = await postHook(makeCb(99004, "cq-payslip", w1Chat, w1Chat, clarifyMsgId, payslipCbData));
+    assert.equal(payslipTap.outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+
+    const faqSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w1Chat).at(-1);
+    assert.ok(faqSend && String(faqSend.body.text).includes("worker portal"));
+    const faqKb = faqSend.body.reply_markup as TelegramInlineKeyboardMarkup;
+    assert.ok(faqKb);
+    const faqMsgId = nextMsgId;
+    const solvedCbData = findButtonData(faqKb, "Solved");
+    const stillHumanCbData = findButtonData(faqKb, "Still need human");
+
+    // Tap Solved -> callback_solved, clears keyboard, 0 cases
+    const solvedTap = await postHook(makeCb(99005, "cq-solved", w1Chat, w1Chat, faqMsgId, solvedCbData));
+    assert.equal(solvedTap.outcome, "callback_solved");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+
+    // Duplicate/second tap on SAME FAQ message ("Still need human") -> replay, 0 cases!
+    const dupTap = await postHook(makeCb(99006, "cq-dup", w1Chat, w1Chat, faqMsgId, stillHumanCbData));
+    assert.equal(dupTap.outcome, "replay");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+
+    // Stale/expired callback (>15m later) -> ignored_callback_expired, 0 cases
+    const expiredTap = await postHook(
+      makeCb(
+        99007,
+        "cq-stale",
+        w1Chat,
+        w1Chat,
+        999,
+        signTelegramCallbackData({
+          signingSecret: deriveTelegramCallbackSecret(TEST_WEBHOOK_SECRET, TEST_WORKER_SALT),
+          scope: {
+            environment: "local",
+            inboxId: inbox.inbox_id,
+            workerRef: deriveTelegramWorkerRef(String(w1Chat), TEST_WORKER_SALT),
+            conversationId: deriveTelegramConversationId(
+              "local",
+              inbox.inbox_id,
+              deriveTelegramWorkerRef(String(w1Chat), TEST_WORKER_SALT),
+            ),
+          },
+          action: "m_pay",
+          issuedAt: new Date(currentNow.getTime() - 1_200_000),
+        }),
+      ),
+    );
+    assert.equal(expiredTap.outcome, "ignored_callback_expired");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, 0);
+
+    // --- Worker 2: Menu Sick -> SUP-08 restricted_welfare + RBAC + staff takeover stops buttons + free text works ---
+    const w2Chat = 770091002;
+    await postHook(makePrivateTextUpdate(99010, 1, "/start", { chatId: w2Chat, userId: w2Chat, languageCode: "en" }));
+    const w2MenuSend = mockTg.requests.find((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w2Chat);
+    assert.ok(w2MenuSend);
+    const w2MenuMsgId = nextMsgId;
+    const sickCbData = findButtonData(w2MenuSend.body.reply_markup as TelegramInlineKeyboardMarkup, "Sick");
+
+    const sickTap = await postHook(makeCb(99011, "cq-sick", w2Chat, w2Chat, w2MenuMsgId, sickCbData));
+    assert.equal(sickTap.outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+
+    const [sickCase] = await db.selectFrom("persistence_cases").selectAll().execute();
+    assert.ok(sickCase);
+    assert.equal(sickCase.sup_id, "SUP-08");
+    assert.equal(sickCase.queue, "restricted_welfare");
+    assert.equal(sickCase.visibility, "restricted");
+
+    // Verify SICK notice has NO inline keyboard
+    const sickNoticeSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w2Chat).at(-1);
+    assert.ok(sickNoticeSend && sickNoticeSend.body.reply_markup === undefined);
+
+    // RBAC check via real Staff Desk: elvijs (operations) CANNOT see SUP-08; dorine (restricted_welfare) CAN
+    const loginAs = async (username: string) => {
+      const r = await fetch(`${deskUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password: username }),
+      });
+      assert.equal(r.status, 200);
+      return r.headers.get("set-cookie")!.split(";")[0]!;
+    };
+    const elvijsCookie = await loginAs("elvijs");
+    const dorineCookie = await loginAs("dorine");
+    const elvijsDetail = await fetch(`${deskUrl}/api/cases/${sickCase.case_id}`, { headers: { cookie: elvijsCookie } });
+    assert.ok(elvijsDetail.status === 403 || elvijsDetail.status === 404, "Operations staff must NOT view SUP-08");
+    const dorineDetail = await fetch(`${deskUrl}/api/cases/${sickCase.case_id}`, { headers: { cookie: dorineCookie } });
+    assert.equal(dorineDetail.status, 200, "Welfare staff must view SUP-08");
+
+    // Staff takeover (claim + set conversation automation_state='human') stops subsequent bot buttons
+    await sql`
+      UPDATE persistence_conversations
+      SET automation_state = 'human', automation_version = automation_version + 1
+      WHERE conversation_id = ${sickCase.conversation_id}
+    `.execute(db);
+
+    const w2WorkerRef = deriveTelegramWorkerRef(String(w2Chat), TEST_WORKER_SALT);
+    const freshAfterTakeover = signTelegramCallbackData({
+      signingSecret: deriveTelegramCallbackSecret(TEST_WEBHOOK_SECRET, TEST_WORKER_SALT),
+      scope: {
+        environment: "local",
+        inboxId: inbox.inbox_id,
+        workerRef: w2WorkerRef,
+        conversationId: sickCase.conversation_id,
+      },
+      action: "c_pay_day",
+      issuedAt: currentNow,
+    });
+    const sendsBeforeTakeoverTap = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
+    const takeoverTap = await postHook(makeCb(99012, "cq-takeover", w2Chat, w2Chat, 995, freshAfterTakeover));
+    assert.equal(takeoverTap.outcome, "ignored_callback_takeover");
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length, sendsBeforeTakeoverTap);
+
+    // Free text STILL works after staff takeover (attaches to existing open case)
+    const freeAfterTakeover = await postHook(
+      makePrivateTextUpdate(99013, 2, "I will update you tomorrow", { chatId: w2Chat, userId: w2Chat, languageCode: "en" }),
+    );
+    assert.equal(freeAfterTakeover.outcome, "committed");
+
+    // --- Worker 3: Free-text FAQ -> Still need human button -> SUP-10 human case ---
+    const w3Chat = 770091003;
+    const w3Faq = await postHook(
+      makePrivateTextUpdate(99020, 1, "where is my payslip", { chatId: w3Chat, userId: w3Chat, languageCode: "en" }),
+    );
+    assert.equal(w3Faq.outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    const w3FaqSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === w3Chat).at(-1);
+    assert.ok(w3FaqSend && w3FaqSend.body.reply_markup);
+    const w3FaqMsgId = nextMsgId;
+    const w3HumanCb = findButtonData(w3FaqSend.body.reply_markup as TelegramInlineKeyboardMarkup, "Still need human");
+
+    const w3HumanTap = await postHook(makeCb(99021, "cq-w3-human", w3Chat, w3Chat, w3FaqMsgId, w3HumanCb));
+    assert.equal(w3HumanTap.outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    const allCases = await db.selectFrom("persistence_cases").selectAll().execute();
+    assert.ok(allCases.some((c) => c.sup_id === "SUP-10"), "Still need human must open SUP-10 case");
+
+    // --- Fail-closed kill switch: missing persistence_controls row -> ignored_callback_automation_off, 0 side effects ---
+    await sql`DELETE FROM persistence_controls WHERE environment = 'local'`.execute(db);
+    const w4Chat = 770091004;
+    const w4WorkerRef = deriveTelegramWorkerRef(String(w4Chat), TEST_WORKER_SALT);
+    const w4ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w4WorkerRef);
+    const absentCtrlState = await getTelegramAutomationControlState(db, {
+      environment: "local",
+      conversationId: w4ConvId,
+    });
+    assert.deepEqual(absentCtrlState, { globalAutomationEnabled: false, conversationAutomationState: "auto" });
+
+    const casesBeforeAbsent = (await db.selectFrom("persistence_cases").selectAll().execute()).length;
+    const eventsBeforeAbsent = (await db.selectFrom("persistence_events").selectAll().execute()).length;
+    const sendsBeforeAbsent = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
+
+    const absentRowTap = await postHook(
+      makeCb(
+        99030,
+        "cq-absent-ctrl",
+        w4Chat,
+        w4Chat,
+        998,
+        signTelegramCallbackData({
+          signingSecret: deriveTelegramCallbackSecret(TEST_WEBHOOK_SECRET, TEST_WORKER_SALT),
+          scope: {
+            environment: "local",
+            inboxId: inbox.inbox_id,
+            workerRef: w4WorkerRef,
+            conversationId: w4ConvId,
+          },
+          action: "c_pay_day",
+          issuedAt: currentNow,
+        }),
+      ),
+    );
+    assert.equal(absentRowTap.outcome, "ignored_callback_automation_off");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, casesBeforeAbsent);
+    assert.equal((await db.selectFrom("persistence_events").selectAll().execute()).length, eventsBeforeAbsent);
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length, sendsBeforeAbsent);
+    assert.ok(
+      mockTg.requests.some((r) => r.url.endsWith("/answerCallbackQuery") && r.body.callback_query_id === "cq-absent-ctrl"),
+    );
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageReplyMarkup") &&
+          r.body.message_id === 998 &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+    );
+
+    // Zero raw Telegram chat/user IDs or bot token in core tables
+    const eventsDump = JSON.stringify(await db.selectFrom("persistence_events").selectAll().execute());
+    const casesDump = JSON.stringify(allCases);
+    for (const forbidden of [String(w1Chat), String(w2Chat), String(w3Chat), String(w4Chat), TEST_BOT_TOKEN]) {
+      assert.equal(eventsDump.includes(forbidden), false, `Core events must not contain ${forbidden}`);
+      assert.equal(casesDump.includes(forbidden), false, `Core cases must not contain ${forbidden}`);
+    }
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => deskServer.close(() => r()));
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
 });

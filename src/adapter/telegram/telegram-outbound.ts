@@ -18,6 +18,7 @@ import type {
   OutboundSendResult,
   OutboundSender,
 } from "../../integration/outbound-dispatch.ts";
+import type { TelegramInlineKeyboardMarkup } from "./telegram-buttons.ts";
 import { isValidPrivateTelegramId } from "./telegram-store.ts";
 
 /**
@@ -121,6 +122,8 @@ export interface TelegramOutboundConfig {
   }) => boolean | Promise<boolean>;
   /** Shared per-conversation lock coordinating final opt-out check-and-send with ingress STOP. */
   conversationLock?: TelegramConversationLock;
+  /** Optional Telegram-only inline keyboard builder (never sent on opt-out confirmations or WhatsApp). */
+  inlineKeyboardForReply?: (req: OutboundSendRequest) => TelegramInlineKeyboardMarkup | undefined;
   rateLimiter?: TelegramOutboundRateLimiter;
   fetchImpl?: typeof fetch;
 }
@@ -159,7 +162,11 @@ function buildValidatedSender(
   const conversationLock = config.conversationLock;
   const endpointUrl = `${apiBaseUrl}/bot${config.botToken}/sendMessage`;
 
-  async function executeSendFetch(chatId: string, bodyText: string): Promise<OutboundSendResult> {
+  async function executeSendFetch(
+    chatId: string,
+    bodyText: string,
+    replyMarkup?: TelegramInlineKeyboardMarkup,
+  ): Promise<OutboundSendResult> {
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -186,6 +193,7 @@ function buildValidatedSender(
         body: JSON.stringify({
           chat_id: Number.isSafeInteger(Number(chatId)) ? Number(chatId) : chatId,
           text: bodyText,
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
         }),
         signal: controller.signal,
       });
@@ -289,11 +297,12 @@ function buildValidatedSender(
     // Atomic per-conversation check-and-send: re-read FRESH opt-out state AFTER acquireSlot returns,
     // holding the same per-conversation lock used by ingress STOP so any STOP committing before fetch
     // always wins and the queued reply is never sent.
+    const replyMarkup = config.inlineKeyboardForReply ? config.inlineKeyboardForReply(req) : undefined;
     const checkAndSend = async (): Promise<OutboundSendResult> => {
       if (config.isOptedOut && (await config.isOptedOut(lookup))) {
         return { ok: false, error_code: 403 };
       }
-      return executeSendFetch(chatId, bodyText);
+      return executeSendFetch(chatId, bodyText, replyMarkup);
     };
 
     if (conversationLock) {
@@ -313,4 +322,92 @@ export function createTelegramOutboundSender(config: TelegramOutboundConfig): Ou
  */
 export function createTelegramOptOutConfirmationSender(config: TelegramOutboundConfig): OutboundSender {
   return buildValidatedSender(config, { bypassOptOutCheckForStopConfirmation: true });
+}
+
+export interface TelegramCallbackResponderConfig {
+  botToken: string;
+  apiBaseUrl?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface TelegramCallbackResponder {
+  answerCallbackQuery: (input: { callbackQueryId: string; text?: string }) => Promise<boolean>;
+  clearInlineKeyboard: (input: { rawChatId: string; messageId: number }) => Promise<boolean>;
+}
+
+/**
+ * Best-effort, timeout-guarded Telegram Bot API responder for callback_query acknowledgments
+ * (answerCallbackQuery) and single-use keyboard removal (editMessageReplyMarkup -> empty inline_keyboard).
+ * Strictly redacted: never leaks botToken or raw chat_id in errors or return values.
+ */
+export function createTelegramCallbackResponder(
+  config: TelegramCallbackResponderConfig,
+): TelegramCallbackResponder {
+  if (typeof config.botToken !== "string" || !config.botToken || HAS_WHITESPACE_OR_CTRL.test(config.botToken)) {
+    throw new Error("Telegram botToken must be non-empty without whitespace or control characters");
+  }
+  const apiBaseUrl = (config.apiBaseUrl ?? "https://api.telegram.org").trim().replace(/\/+$/, "");
+  if (!apiBaseUrl || (!apiBaseUrl.startsWith("https://") && !apiBaseUrl.startsWith("http://"))) {
+    throw new Error("Telegram apiBaseUrl must start with https:// or http://");
+  }
+  const timeoutMs = config.timeoutMs ?? 10_000;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error("Telegram timeoutMs must be a positive finite number");
+  }
+  const fetchFn = config.fetchImpl ?? fetch;
+
+  async function postTelegramMethod(method: string, payload: Record<string, unknown>): Promise<boolean> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadlinePromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("telegram_callback_api_timeout"));
+      }, timeoutMs);
+    });
+    deadlinePromise.catch(() => {});
+
+    try {
+      const url = `${apiBaseUrl}/bot${config.botToken}/${method}`;
+      const fetchPromise = fetchFn(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      fetchPromise.catch(() => {});
+      const res = await Promise.race([fetchPromise, deadlinePromise]);
+      const bodyPromise = res.text();
+      bodyPromise.catch(() => {});
+      const rawText = await Promise.race([bodyPromise, deadlinePromise]);
+      if (!res.ok) return false;
+      const parsed = JSON.parse(rawText) as unknown;
+      return isPlainRecord(parsed) && parsed.ok === true;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  return {
+    answerCallbackQuery: async ({ callbackQueryId, text }) => {
+      if (typeof callbackQueryId !== "string" || !callbackQueryId.trim()) return false;
+      return postTelegramMethod("answerCallbackQuery", {
+        callback_query_id: callbackQueryId,
+        ...(text && text.trim() ? { text: text.trim().slice(0, 180) } : {}),
+      });
+    },
+    clearInlineKeyboard: async ({ rawChatId, messageId }) => {
+      if (!isValidPrivateTelegramId(rawChatId) || !isPositiveSafeInt(messageId)) return false;
+      return postTelegramMethod("editMessageReplyMarkup", {
+        chat_id: Number.isSafeInteger(Number(rawChatId)) ? Number(rawChatId) : rawChatId,
+        message_id: messageId,
+        reply_markup: { inline_keyboard: [] },
+      });
+    },
+  };
 }
