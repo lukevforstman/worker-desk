@@ -58,6 +58,9 @@ From the repo root on Luke's PC, set env vars for the current PowerShell session
 ```powershell
 $env:LLM_BRIDGE_URL = "https://<staging-host>"
 $env:LLM_BRIDGE_TOKEN = "<paste-same-token-here>"
+# Optional (local PC secret env only, never commit): pin HTTPS DNS lookup to a validated IPv4/IPv6
+# if local PC DNS returns stale/split-horizon records (TLS SNI & certificate hostname verification stay strict):
+# $env:LLM_BRIDGE_RESOLVE_IP = "<staging-vps-ip>"
 $env:OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 $env:OLLAMA_MODEL = "qwen3:8b"
 $env:OLLAMA_TIMEOUT_MS = "8000"

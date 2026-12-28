@@ -8,7 +8,11 @@
 //   6. Local PC daemon URL/loopback security, bounded result retry, and ZERO token/worker-text in logs.
 //   7. LLM Status Panel online/offline states (metrics + Admin & Staff Desk VM, EN & NL).
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import test from "node:test";
 import vm from "node:vm";
 import { resolveClassifierRuntimeFromEnv } from "./classifier-runtime.ts";
@@ -16,7 +20,11 @@ import {
   assertBridgeServerUrl,
   BridgeDaemonConfigError,
   createLocalQwenDaemon,
+  createPinnedHttpsFetch,
+  createPinnedLookup,
   loadDaemonConfigFromEnv,
+  parseBridgeResolveIp,
+  type HttpsRequestFn,
 } from "./local-qwen-daemon.ts";
 import {
   createBridgeModelProvider,
@@ -476,4 +484,216 @@ test("LLM Status Panel: renders PC Online and PC Offline states accurately in me
   assert.match(onHtml, /PC Online/);
   assert.match(onHtml, /luke-pc/);
   assert.doesNotMatch(onHtml, /data-llm-empty="offline"/);
+});
+
+test("Local PC daemon: LLM_BRIDGE_RESOLVE_IP validation fails closed and pinned HTTPS preserves TLS SNI & cert hostname verification with zero insecure flags", async () => {
+  // Valid RFC 5737 / RFC 3849 documentation IPs accepted; empty/unset -> null
+  assert.equal(parseBridgeResolveIp(undefined), null);
+  assert.equal(parseBridgeResolveIp("   "), null);
+  assert.equal(parseBridgeResolveIp("203.0.113.10"), "203.0.113.10");
+  assert.equal(parseBridgeResolveIp("2001:db8::1"), "2001:db8::1");
+
+  // Invalid IP inputs fail closed without echoing the invalid value
+  for (const bad of ["not-an-ip", "203.0.113.999", "203.0.113.10:443", "staging.example.invalid", "203.0.113.10/24"]) {
+    assert.throws(
+      () => parseBridgeResolveIp(bad),
+      (err: unknown) => err instanceof BridgeDaemonConfigError && !err.message.includes(bad),
+      `Must fail closed on invalid IP: ${bad}`,
+    );
+  }
+
+  // Pinning with non-https URL fails closed
+  assert.throws(
+    () =>
+      loadDaemonConfigFromEnv({
+        LLM_BRIDGE_URL: "http://127.0.0.1:8787",
+        LLM_BRIDGE_TOKEN: VALID_TOKEN,
+        LLM_BRIDGE_RESOLVE_IP: "203.0.113.10",
+      }),
+    BridgeDaemonConfigError,
+  );
+
+  // Valid env config loads pinned IP cleanly
+  const cfg = loadDaemonConfigFromEnv({
+    LLM_BRIDGE_URL: "https://staging.example.invalid",
+    LLM_BRIDGE_TOKEN: VALID_TOKEN,
+    LLM_BRIDGE_RESOLVE_IP: "203.0.113.10",
+  });
+  assert.equal(cfg.bridgeResolveIp, "203.0.113.10");
+
+  // createPinnedLookup returns exact pinned IP + family for matching host (single & { all: true }) and fails closed on mismatch
+  const lookupV4 = createPinnedLookup("staging.example.invalid", "203.0.113.10");
+  const singleRes = await new Promise<{ addr: string; family: number }>((resolve, reject) => {
+    lookupV4("STAGING.EXAMPLE.INVALID", {}, (err, addr, family) => {
+      if (err) reject(err);
+      else resolve({ addr: String(addr), family: Number(family) });
+    });
+  });
+  assert.deepEqual(singleRes, { addr: "203.0.113.10", family: 4 });
+
+  const allRes = await new Promise<Array<{ address: string; family: number }>>((resolve, reject) => {
+    lookupV4("staging.example.invalid", { all: true }, (err, addrs) => {
+      if (err) reject(err);
+      else resolve(addrs as unknown as Array<{ address: string; family: number }>);
+    });
+  });
+  assert.deepEqual(allRes, [{ address: "203.0.113.10", family: 4 }]);
+
+  await assert.rejects(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        lookupV4("other.example.invalid", {}, (err) => (err ? reject(err) : resolve()));
+      }),
+    (err: unknown) => err instanceof Error && !err.message.includes("203.0.113.10") && !err.message.includes("other.example.invalid"),
+  );
+
+  // createPinnedHttpsFetch preserves TLS SNI (`servername`) & hostname cert verification with ZERO insecure flags
+  let capturedOpts: Record<string, unknown> | null = null;
+  const mockHttpsRequest = ((opts: Record<string, unknown>, cb: (res: EventEmitter & { statusCode?: number; headers: Record<string, string> }) => void) => {
+    capturedOpts = opts;
+    const req = Object.assign(new EventEmitter(), {
+      write: () => true,
+      end: () => {
+        const res = Object.assign(new EventEmitter(), {
+          statusCode: 200,
+          headers: { "content-type": "application/json" },
+        });
+        cb(res);
+        res.emit("data", Buffer.from(JSON.stringify({ ok: true, online: true }), "utf8"));
+        res.emit("end");
+      },
+      destroy: () => {},
+    });
+    return req;
+  }) as unknown as HttpsRequestFn;
+
+  const pinnedFetch = createPinnedHttpsFetch({
+    bridgeBaseUrl: "https://staging.example.invalid",
+    pinnedIp: "203.0.113.10",
+    requestImpl: mockHttpsRequest,
+  });
+  const resp = await pinnedFetch("https://staging.example.invalid/api/llm-bridge/heartbeat", {
+    method: "POST",
+    headers: { authorization: `Bearer ${VALID_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ worker_id: "luke-pc", model: "qwen3:8b", ollama_ok: true }),
+  });
+  assert.equal(resp.status, 200);
+  assert.ok(capturedOpts !== null);
+  assert.equal(capturedOpts["protocol"], "https:");
+  assert.equal(capturedOpts["hostname"], "staging.example.invalid");
+  assert.equal(capturedOpts["servername"], "staging.example.invalid");
+  assert.equal(typeof capturedOpts["lookup"], "function");
+  assert.equal(capturedOpts["rejectUnauthorized"], undefined, "TLS cert verification must NEVER be disabled");
+  assert.equal(capturedOpts["checkServerIdentity"], undefined, "Default TLS cert hostname verification must stay intact");
+
+  // Error from HTTPS layer is strictly redacted (never leaks pinned IP, hostname, or token)
+  const failingFetch = createPinnedHttpsFetch({
+    bridgeBaseUrl: "https://staging.example.invalid",
+    pinnedIp: "203.0.113.10",
+    requestImpl: (() => {
+      const req = Object.assign(new EventEmitter(), {
+        write: () => true,
+        end: () => {
+          queueMicrotask(() => req.emit("error", new Error(`connect ETIMEDOUT 203.0.113.10 staging.example.invalid ${VALID_TOKEN}`)));
+        },
+        destroy: () => {},
+      });
+      return req;
+    }) as unknown as HttpsRequestFn,
+  });
+  await assert.rejects(
+    () => failingFetch("https://staging.example.invalid/api/llm-bridge/heartbeat", { method: "POST", body: "{}" }),
+    (err: unknown) =>
+      err instanceof Error &&
+      !err.message.includes("203.0.113.10") &&
+      !err.message.includes("staging.example.invalid") &&
+      !err.message.includes(VALID_TOKEN),
+  );
+
+  // Source guard: zero insecure TLS bypasses in local-qwen-daemon.ts
+  const daemonSrc = readFileSync(new URL("./local-qwen-daemon.ts", import.meta.url), "utf8");
+  assert.equal(daemonSrc.includes("rejectUnauthorized"), false, "local-qwen-daemon.ts must never disable TLS verification");
+  assert.equal(daemonSrc.includes("NODE_TLS_REJECT_UNAUTHORIZED"), false);
+});
+
+test("Local PC daemon CLI keep-alive: stays resident across multiple poll ticks, logs zero secrets, and exits cleanly", async () => {
+  let heartbeats = 0;
+  let claims = 0;
+  const mockServer = createServer((req, res) => {
+    if (req.url === "/api/tags") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ models: [{ name: "qwen3:8b" }] }));
+      return;
+    }
+    if (req.url === "/api/llm-bridge/heartbeat") {
+      heartbeats += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, online: true }));
+      return;
+    }
+    if (req.url === "/api/llm-bridge/jobs/claim") {
+      claims += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ job: null }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => mockServer.listen(0, "127.0.0.1", () => r()));
+  const port = (mockServer.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const daemonPath = new URL("./local-qwen-daemon.ts", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+
+  const child = spawn(process.execPath, [daemonPath], {
+    env: {
+      ...process.env,
+      LLM_BRIDGE_URL: baseUrl,
+      LLM_BRIDGE_TOKEN: VALID_TOKEN,
+      OLLAMA_BASE_URL: baseUrl,
+      OLLAMA_MODEL: "qwen3:8b",
+      LLM_BRIDGE_POLL_MS: "250",
+      LLM_BRIDGE_HEARTBEAT_MS: "2000",
+      LLM_BRIDGE_WORKER_ID: "test-pc",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  const chunks: string[] = [];
+  child.stdout.on("data", (d) => chunks.push(String(d)));
+  child.stderr.on("data", (d) => chunks.push(String(d)));
+
+  let exitedEarly = false;
+  child.once("exit", () => {
+    exitedEarly = true;
+  });
+
+  try {
+    // Wait up to 2.5s for at least 1 heartbeat + 2 claim polls (proves CLI stays resident, unlike old timer.unref() bug!)
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline && !(heartbeats >= 1 && claims >= 2)) {
+      if (exitedEarly) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(exitedEarly, false, "CLI daemon must stay resident and NOT exit after first heartbeat");
+    assert.ok(heartbeats >= 1, `Expected >=1 heartbeat, got ${heartbeats}`);
+    assert.ok(claims >= 2, `Expected >=2 poll claims proving resident loop, got ${claims}`);
+
+    // Clean shutdown
+    const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    child.kill("SIGTERM");
+    const exitInfo = await exitPromise;
+    if (process.platform !== "win32") {
+      assert.equal(exitInfo.code, 0, "POSIX SIGTERM must exit cleanly with code 0");
+    }
+
+    const combinedOut = chunks.join("");
+    assert.equal(combinedOut.includes(VALID_TOKEN), false, "CLI stdout/stderr must NEVER contain bridge token");
+    assert.match(combinedOut, /event=heartbeat outcome=online/);
+  } finally {
+    if (!child.killed) child.kill("SIGKILL");
+    await new Promise<void>((r) => mockServer.close(() => r()));
+  }
 });

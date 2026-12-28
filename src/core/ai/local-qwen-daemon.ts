@@ -3,6 +3,8 @@
 // - Polls Worker Desk VPS over outbound HTTPS ONLY (no inbound PC port, no public Ollama).
 // - Reuses the exact existing createOllamaProvider() (strict 8-field JSON schema + loopback guard + hard timeout).
 // - NEVER logs LLM_BRIDGE_TOKEN, Authorization headers, or raw worker message text.
+import { request as httpsRequest, type RequestOptions } from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 import { hostname } from "node:os";
 import { pathToFileURL } from "node:url";
 import {
@@ -42,9 +44,136 @@ export function assertBridgeServerUrl(raw: string): URL {
   );
 }
 
+export function parseBridgeResolveIp(raw: string | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  if (isIP(trimmed) === 0) {
+    throw new BridgeDaemonConfigError("LLM_BRIDGE_RESOLVE_IP must be a valid IPv4 or IPv6 address.");
+  }
+  return trimmed;
+}
+
+export function createPinnedLookup(expectedHostname: string, pinnedIp: string): LookupFunction {
+  const family = isIP(pinnedIp);
+  if (family !== 4 && family !== 6) {
+    throw new BridgeDaemonConfigError("LLM_BRIDGE_RESOLVE_IP must be a valid IPv4 or IPv6 address.");
+  }
+  const wantHost = expectedHostname.trim().toLowerCase();
+  return ((
+    lookupHost: string,
+    optionsOrCb: unknown,
+    maybeCb?: unknown,
+  ) => {
+    const cb = (typeof optionsOrCb === "function" ? optionsOrCb : maybeCb) as (
+      err: NodeJS.ErrnoException | null,
+      address?: string | Array<{ address: string; family: number }>,
+      family?: number,
+    ) => void;
+    const opts = typeof optionsOrCb === "object" && optionsOrCb !== null ? (optionsOrCb as { all?: boolean }) : {};
+    if (String(lookupHost).trim().toLowerCase() !== wantHost) {
+      cb(new Error("Pinned DNS lookup rejected unexpected hostname."));
+      return;
+    }
+    if (opts.all) {
+      cb(null, [{ address: pinnedIp, family }]);
+      return;
+    }
+    cb(null, pinnedIp, family);
+  }) as LookupFunction;
+}
+
+export type HttpsRequestFn = typeof httpsRequest;
+
+/**
+ * Builds an HTTPS-only fetch implementation that pins DNS lookup to a validated IP
+ * while keeping TLS SNI (`servername`) and strict default certificate hostname verification
+ * completely unchanged (zero insecure TLS flags, zero redirect following, zero secret leaks).
+ */
+export function createPinnedHttpsFetch(opts: {
+  bridgeBaseUrl: string;
+  pinnedIp: string;
+  requestImpl?: HttpsRequestFn;
+}): typeof fetch {
+  const baseUrl = assertBridgeServerUrl(opts.bridgeBaseUrl);
+  if (baseUrl.protocol !== "https:") {
+    throw new BridgeDaemonConfigError("LLM_BRIDGE_RESOLVE_IP requires an https:// LLM_BRIDGE_URL.");
+  }
+  const pinnedIp = parseBridgeResolveIp(opts.pinnedIp);
+  if (!pinnedIp) {
+    throw new BridgeDaemonConfigError("LLM_BRIDGE_RESOLVE_IP must be a valid IPv4 or IPv6 address.");
+  }
+  const lookup = createPinnedLookup(baseUrl.hostname, pinnedIp);
+  const doRequest = opts.requestImpl ?? httpsRequest;
+
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const targetUrl = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+    if (targetUrl.protocol !== "https:" || targetUrl.hostname.toLowerCase() !== baseUrl.hostname.toLowerCase()) {
+      throw new Error("bridge_https_origin_mismatch");
+    }
+    const headers: Record<string, string> = {};
+    if (init?.headers) {
+      const h = new Headers(init.headers);
+      h.forEach((v, k) => {
+        headers[k] = v;
+      });
+    }
+    const bodyStr = typeof init?.body === "string" ? init.body : init?.body ? String(init.body) : "";
+    if (bodyStr && !headers["content-length"]) {
+      headers["content-length"] = String(Buffer.byteLength(bodyStr, "utf8"));
+    }
+
+    return new Promise<Response>((resolve, reject) => {
+      const reqOpts: RequestOptions & { servername: string; lookup: LookupFunction } = {
+        protocol: "https:",
+        hostname: targetUrl.hostname,
+        port: targetUrl.port ? Number(targetUrl.port) : 443,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: init?.method ?? "POST",
+        headers,
+        servername: targetUrl.hostname,
+        lookup,
+        agent: false,
+      };
+      const req = doRequest(reqOpts, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+        });
+        res.on("end", () => {
+          const respHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === "string") respHeaders.set(k, v);
+            else if (Array.isArray(v)) respHeaders.set(k, v.join(", "));
+          }
+          resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 500, headers: respHeaders }));
+        });
+        res.on("error", () => reject(new Error("bridge_https_error")));
+      });
+
+      const signal = init?.signal;
+      const onAbort = () => {
+        req.destroy();
+        reject(new Error("bridge_https_aborted"));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        req.on("close", () => signal.removeEventListener("abort", onAbort));
+      }
+      req.on("error", () => reject(new Error("bridge_https_error")));
+      if (bodyStr) req.write(bodyStr, "utf8");
+      req.end();
+    });
+  }) as typeof fetch;
+}
+
 export interface LocalQwenDaemonConfig {
   bridgeBaseUrl: string;
   bridgeToken: string;
+  bridgeResolveIp?: string | null;
   workerId: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
@@ -53,7 +182,10 @@ export interface LocalQwenDaemonConfig {
   heartbeatIntervalMs: number;
   httpTimeoutMs?: number;
   maxResultRetries?: number;
+  /** Keep Node event loop resident when running as a standalone CLI daemon (default false for unit tests). */
+  keepAlive?: boolean;
   fetchImpl?: typeof fetch;
+  bridgeFetchImpl?: typeof fetch;
   ollamaProvider?: ModelProvider;
   probeOllama?: () => Promise<boolean>;
   log?: (entry: { event: string; outcome: string; job_id?: string; latency_ms?: number; model?: string }) => void;
@@ -66,7 +198,12 @@ export function loadDaemonConfigFromEnv(
   if (!rawUrl) {
     throw new BridgeDaemonConfigError("Missing required env var: LLM_BRIDGE_URL");
   }
-  assertBridgeServerUrl(rawUrl);
+  const parsedBridgeUrl = assertBridgeServerUrl(rawUrl);
+
+  const bridgeResolveIp = parseBridgeResolveIp(env.LLM_BRIDGE_RESOLVE_IP);
+  if (bridgeResolveIp && parsedBridgeUrl.protocol !== "https:") {
+    throw new BridgeDaemonConfigError("LLM_BRIDGE_RESOLVE_IP requires an https:// LLM_BRIDGE_URL.");
+  }
 
   const token = (env.LLM_BRIDGE_TOKEN ?? "").trim();
   if (token.length < MIN_BRIDGE_TOKEN_LENGTH) {
@@ -101,6 +238,7 @@ export function loadDaemonConfigFromEnv(
   return {
     bridgeBaseUrl: rawUrl.replace(/\/+$/, ""),
     bridgeToken: token,
+    bridgeResolveIp,
     workerId: rawWorkerId,
     ollamaBaseUrl,
     ollamaModel,
@@ -146,15 +284,26 @@ export interface LocalQwenDaemon {
 }
 
 export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenDaemon {
-  assertBridgeServerUrl(config.bridgeBaseUrl);
+  const parsedBridgeUrl = assertBridgeServerUrl(config.bridgeBaseUrl);
   assertLoopbackUrl(config.ollamaBaseUrl);
+  const validatedResolveIp = parseBridgeResolveIp(config.bridgeResolveIp ?? undefined);
+  if (validatedResolveIp && parsedBridgeUrl.protocol !== "https:") {
+    throw new BridgeDaemonConfigError("LLM_BRIDGE_RESOLVE_IP requires an https:// LLM_BRIDGE_URL.");
+  }
   if (config.bridgeToken.trim().length < MIN_BRIDGE_TOKEN_LENGTH) {
     throw new BridgeDaemonConfigError(
       `LLM_BRIDGE_TOKEN must be at least ${MIN_BRIDGE_TOKEN_LENGTH} characters.`,
     );
   }
 
-  const doFetch = config.fetchImpl ?? fetch;
+  const ollamaFetch = config.fetchImpl ?? fetch;
+  const bridgeFetch =
+    config.bridgeFetchImpl ??
+    config.fetchImpl ??
+    (validatedResolveIp
+      ? createPinnedHttpsFetch({ bridgeBaseUrl: config.bridgeBaseUrl, pinnedIp: validatedResolveIp })
+      : fetch);
+  const keepAlive = config.keepAlive === true;
   const httpTimeoutMs = config.httpTimeoutMs ?? 6000;
   const maxResultRetries = Math.max(0, Math.min(3, config.maxResultRetries ?? 2));
   const log = config.log ?? (() => {});
@@ -166,7 +315,7 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
       baseUrl: config.ollamaBaseUrl,
       model: config.ollamaModel,
       timeoutMs: config.ollamaTimeoutMs,
-      fetchImpl: doFetch,
+      fetchImpl: ollamaFetch,
       log: (entry) => {
         lastOllamaOutcome = entry.outcome;
       },
@@ -178,7 +327,7 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
       probeLocalOllamaModel({
         ollamaBaseUrl: config.ollamaBaseUrl,
         model: config.ollamaModel,
-        fetchImpl: doFetch,
+        fetchImpl: ollamaFetch,
       }));
 
   let lastOllamaOk = false;
@@ -186,7 +335,7 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
 
   async function postBridge(path: string, body: Record<string, unknown>): Promise<Response> {
     const url = `${config.bridgeBaseUrl.replace(/\/+$/, "")}${path}`;
-    return doFetch(url, {
+    return bridgeFetch(url, {
       method: "POST",
       redirect: "manual",
       headers: {
@@ -309,6 +458,7 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
 
   let running = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   let inflight = false;
 
   const scheduleNext = () => {
@@ -326,7 +476,7 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
           scheduleNext();
         });
     }, config.pollIntervalMs);
-    if (typeof timer.unref === "function") timer.unref();
+    if (!keepAlive && typeof timer.unref === "function") timer.unref();
   };
 
   return {
@@ -335,6 +485,9 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
     start() {
       if (running) return;
       running = true;
+      if (keepAlive && !keepAliveTimer) {
+        keepAliveTimer = setInterval(() => {}, 30_000);
+      }
       void sendHeartbeat()
         .catch(() => {})
         .finally(() => scheduleNext());
@@ -345,6 +498,10 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
         clearTimeout(timer);
         timer = null;
       }
+      if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
     },
   };
 }
@@ -354,6 +511,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const cfg = loadDaemonConfigFromEnv(process.env);
     const daemon = createLocalQwenDaemon({
       ...cfg,
+      keepAlive: true,
       log: (entry) => {
         console.log(
           `[qwen-daemon] event=${entry.event} outcome=${entry.outcome} model=${entry.model ?? cfg.ollamaModel}${entry.job_id ? ` job_id=${entry.job_id}` : ""}${entry.latency_ms != null ? ` latency_ms=${entry.latency_ms}` : ""}`,
@@ -361,13 +519,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       },
     });
     console.log(
-      `[qwen-daemon] starting outbound shadow bridge worker=${cfg.workerId} model=${cfg.ollamaModel} poll_ms=${cfg.pollIntervalMs} heartbeat_ms=${cfg.heartbeatIntervalMs}`,
+      `[qwen-daemon] starting outbound shadow bridge worker=${cfg.workerId} model=${cfg.ollamaModel} poll_ms=${cfg.pollIntervalMs} heartbeat_ms=${cfg.heartbeatIntervalMs} dns_pin=${cfg.bridgeResolveIp ? "enabled" : "default"}`,
     );
     daemon.start();
+    let shuttingDown = false;
     const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       console.log("[qwen-daemon] stopping");
       daemon.stop();
-      process.exit(0);
+      process.exitCode = 0;
+      const forceExit = setTimeout(() => process.exit(0), 1500);
+      if (typeof forceExit.unref === "function") forceExit.unref();
     };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
