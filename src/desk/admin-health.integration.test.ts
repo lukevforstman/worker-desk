@@ -1388,6 +1388,138 @@ test("Slice 4: all conversations (incl bot-only/failed FAQ), Admin read-only Cha
     assert.equal(caseDet.case.state, "claimed");
     assert.equal(caseDet.case.assignee, "staff-joost");
     assert.equal(caseDet.conversation.automation_state, "human");
+
+    // 5. LLM Status Panel API & I7/I8 RBAC parity (GET /api/llm-status + GET /api/admin/health llm_status)
+    const payCaseRow = await db
+      .selectFrom("persistence_cases")
+      .select(["case_id"])
+      .where("conversation_id", "=", payrollConvId)
+      .executeTakeFirstOrThrow();
+    const welCaseRow = await db
+      .selectFrom("persistence_cases")
+      .select(["case_id"])
+      .where("conversation_id", "=", welfareConvId)
+      .executeTakeFirstOrThrow();
+    const payEvRow = await db
+      .selectFrom("persistence_events")
+      .select(["event_id"])
+      .where("conversation_id", "=", payrollConvId)
+      .executeTakeFirstOrThrow();
+    const welEvRow = await db
+      .selectFrom("persistence_events")
+      .select(["event_id"])
+      .where("conversation_id", "=", welfareConvId)
+      .executeTakeFirstOrThrow();
+
+    // Seed 2 restricted-queue traces (payroll SUP-02 + restricted_welfare SUP-08 timeout)
+    await db
+      .insertInto("llm_understanding_traces")
+      .values([
+        {
+          trace_id: randomUUID(),
+          event_id: payEvRow.event_id,
+          conversation_id: payrollConvId,
+          case_id: payCaseRow.case_id,
+          environment: "staging",
+          mode: "on",
+          stage: "initial",
+          provider: "ollama",
+          model: "qwen3:8b",
+          msg_type: "complaint",
+          topic: "pay",
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: ["pay_dispute"],
+          reason_code: "personal_dispute_or_request",
+          applied: true,
+          final_outcome: "classified_case:complaint",
+          error_code: null,
+          latency_ms: 510,
+          created_at: "2026-12-26T15:36:00.000Z",
+        },
+        {
+          trace_id: randomUUID(),
+          event_id: welEvRow.event_id,
+          conversation_id: welfareConvId,
+          case_id: welCaseRow.case_id,
+          environment: "staging",
+          mode: "on",
+          stage: "initial",
+          provider: "ollama",
+          model: "qwen3:8b",
+          msg_type: null,
+          topic: null,
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: null,
+          risk_flags: [],
+          reason_code: null,
+          applied: false,
+          final_outcome: "fallback_intake:timeout",
+          error_code: "timeout",
+          latency_ms: 8000,
+          created_at: "2026-12-26T15:37:00.000Z",
+        },
+      ])
+      .execute();
+
+    // Auth boundaries: unauth -> 401; admin on staff /api/llm-status -> 403; staff on /api/admin/health -> 403
+    assert.equal((await fetch(`${baseUrl}/api/llm-status`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: admin.cookie } })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: elvijs.cookie } })).status, 403);
+
+    type LlmSnapResp = {
+      mode: string;
+      health: string;
+      traces_total: number;
+      latency_avg_ms: number | null;
+      latency_p95_ms: number | null;
+      errors_total: number;
+      timeouts_total: number;
+      card_hit_pct: number | null;
+      human_fallback_pct: number | null;
+      recent_actions: Array<{ card_id: string | null; sup_id: string | null; error_code: string | null }>;
+    };
+
+    // I7 Staff RBAC: elvijs (intake+ops) sees bot-only/intake trace ONLY — ZERO SUP-02 payroll & ZERO SUP-08 welfare
+    const elvijsLlmRes = await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: elvijs.cookie } });
+    assert.equal(elvijsLlmRes.status, 200);
+    const elvijsLlmText = await elvijsLlmRes.text();
+    assert.equal(elvijsLlmText.includes("synthetic payslip"), false, "Zero worker text in /api/llm-status");
+    const elvijsLlm = JSON.parse(elvijsLlmText) as LlmSnapResp;
+    assert.equal(elvijsLlm.mode, "off");
+    assert.equal(elvijsLlm.health, "off");
+    assert.equal(elvijsLlm.recent_actions.some((a) => a.sup_id === "SUP-02"), false, "I7: elvijs must NOT see payroll trace");
+    assert.equal(elvijsLlm.recent_actions.some((a) => a.sup_id === "SUP-08"), false, "I7: elvijs must NOT see welfare trace");
+    assert.equal(elvijsLlm.recent_actions.some((a) => a.card_id === "FAQ-PAY-DAY"), true, "elvijs sees bot-only FAQ trace");
+
+    // I7 Staff RBAC: joost (has payroll, not welfare) sees SUP-02 payroll, ZERO SUP-08 welfare
+    const joostLlm = (await (await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: joost.cookie } })).json()) as LlmSnapResp;
+    assert.equal(joostLlm.recent_actions.some((a) => a.sup_id === "SUP-02"), true, "joost sees payroll trace");
+    assert.equal(joostLlm.recent_actions.some((a) => a.sup_id === "SUP-08"), false, "I7: joost must NOT see welfare trace");
+
+    // I7 Staff RBAC: dorine (has welfare, not payroll) sees SUP-08 welfare timeout, ZERO SUP-02 payroll
+    const dorineLlm = (await (await fetch(`${baseUrl}/api/llm-status`, { headers: { cookie: dorine.cookie } })).json()) as LlmSnapResp;
+    assert.equal(dorineLlm.recent_actions.some((a) => a.sup_id === "SUP-08"), true, "dorine sees welfare trace");
+    assert.equal(dorineLlm.recent_actions.some((a) => a.sup_id === "SUP-02"), false, "I7: dorine must NOT see payroll trace");
+    assert.equal(dorineLlm.timeouts_total >= 1, true);
+
+    // Admin read-only GET /api/admin/health includes full redacted llm_status metrics + zero worker text
+    const adminHealthRes2 = await fetch(`${baseUrl}/api/admin/health`, { headers: { cookie: admin.cookie } });
+    assert.equal(adminHealthRes2.status, 200);
+    const adminHealthText2 = await adminHealthRes2.text();
+    assert.equal(adminHealthText2.includes("synthetic payslip"), false, "Zero worker text in admin llm_status");
+    const adminHealth2 = JSON.parse(adminHealthText2) as { llm_status: LlmSnapResp };
+    assert.equal(adminHealth2.llm_status.mode, "off");
+    assert.equal(adminHealth2.llm_status.traces_total >= 3, true);
+    assert.equal(typeof adminHealth2.llm_status.latency_avg_ms, "number");
+    assert.equal(typeof adminHealth2.llm_status.latency_p95_ms, "number");
+    assert.equal(adminHealth2.llm_status.timeouts_total >= 1, true);
+    assert.equal(adminHealth2.llm_status.recent_actions.some((a) => a.sup_id === "SUP-02"), true);
+    assert.equal(adminHealth2.llm_status.recent_actions.some((a) => a.sup_id === "SUP-08"), true);
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

@@ -281,6 +281,35 @@
       controlsChimeLabel: "Urgent safety alert chime",
       controlsChimeDesc: "Play a short chime in this browser tab when a new urgent case arrives.",
       controlsDutySection: "Your availability",
+      llmBadgeOff: "LLM OFF",
+      llmBadgeShadow: "LLM SHADOW",
+      llmBadgeOn: "LLM ON",
+      llmPanelTitle: "LLM Status",
+      llmPanelReadOnlyNote: "Read-only trace view (scoped to your queues; zero worker text or PII).",
+      llmLoading: "Loading LLM status…",
+      llmLoadErr: "Could not load LLM status. Try Refresh.",
+      llmEmptyOffTitle: "LLM is OFF — no traces yet",
+      llmEmptyOffBody: "Local Qwen is not connected to this VPS. Automated replies use deterministic fixed rules only.",
+      llmEmptyIdleTitle: "No LLM traces recorded yet",
+      llmEmptyIdleBody: "Waiting for eligible unmatched English messages in this environment.",
+      llmProviderModel: "Provider / Model",
+      llmLastTrace: "Last trace",
+      llmLatencyAvgP95: "Latency avg / p95",
+      llmErrorsTimeouts: "Errors / Timeouts",
+      llmCardHitPct: "Card hit %",
+      llmFallbackPct: "Human fallback %",
+      llmRecentTitle: "Recent redacted actions",
+      llmRecentEmpty: "No redacted LLM actions recorded yet.",
+      llmColTime: "Time",
+      llmColMode: "Mode",
+      llmColType: "Type",
+      llmColTarget: "Card / SUP",
+      llmColApplied: "Applied",
+      llmColLatency: "Latency",
+      llmColError: "Error",
+      llmNotConfigured: "Not configured",
+      llmYes: "Yes",
+      llmNo: "No",
       cancel: "Cancel",
       closeModalTitle: "Close case",
       closeOutcomeLabel: "Choose an outcome",
@@ -609,6 +638,35 @@
       controlsChimeLabel: "Geluidssignaal bij urgente veiligheid",
       controlsChimeDesc: "Speel een kort signaal af in dit tabblad zodra een nieuwe urgente melding binnenkomt.",
       controlsDutySection: "Jouw beschikbaarheid",
+      llmBadgeOff: "LLM UIT",
+      llmBadgeShadow: "LLM SCHADUW",
+      llmBadgeOn: "LLM AAN",
+      llmPanelTitle: "LLM-status",
+      llmPanelReadOnlyNote: "Alleen-lezen overzicht (beperkt tot jouw wachtrijen; geen medewerkertekst of PII).",
+      llmLoading: "LLM-status laden…",
+      llmLoadErr: "Kon LLM-status niet laden. Probeer Vernieuwen.",
+      llmEmptyOffTitle: "LLM staat UIT — nog geen traces",
+      llmEmptyOffBody: "Lokale Qwen is niet gekoppeld aan deze VPS. Automatische antwoorden gebruiken alleen vaste regels.",
+      llmEmptyIdleTitle: "Nog geen LLM-traces opgeslagen",
+      llmEmptyIdleBody: "Wacht op geschikte niet-herkende Engelse berichten in deze omgeving.",
+      llmProviderModel: "Provider / Model",
+      llmLastTrace: "Laatste trace",
+      llmLatencyAvgP95: "Reactietijd gem. / p95",
+      llmErrorsTimeouts: "Fouten / Timeouts",
+      llmCardHitPct: "Kaartmatch %",
+      llmFallbackPct: "Naar medewerker %",
+      llmRecentTitle: "Recente geanonimiseerde acties",
+      llmRecentEmpty: "Nog geen geanonimiseerde LLM-acties opgeslagen.",
+      llmColTime: "Tijd",
+      llmColMode: "Modus",
+      llmColType: "Type",
+      llmColTarget: "Kaart / SUP",
+      llmColApplied: "Toegepast",
+      llmColLatency: "Tijd (ms)",
+      llmColError: "Fout",
+      llmNotConfigured: "Niet ingesteld",
+      llmYes: "Ja",
+      llmNo: "Nee",
       cancel: "Annuleren",
       closeModalTitle: "Melding afsluiten",
       closeOutcomeLabel: "Kies een uitkomst",
@@ -731,6 +789,10 @@
     convSearch: "",
     caseTab: "chat", // "chat" | "details" (used below 1360px and on phone)
     menuOpen: false,
+    llmOpen: false,
+    llmStatus: null,
+    llmLoading: false,
+    llmError: false,
     faqData: null,
     faqSearch: "",
     faqLang: "en", // language filter for the FAQ list: "all" or a locale code; a fresh page starts on English, the language the bot sends
@@ -1554,6 +1616,17 @@
       ctrlBtn.setAttribute("aria-expanded", String(state.controlsOpen));
     }
 
+    const llmBtn = $("#dkLlmBtn");
+    if (llmBtn) {
+      const rtLlm = state.data.runtime_status || {};
+      const llmMode = state.llmStatus?.mode || rtLlm.classifier_mode || "off";
+      const llmHealth = state.llmStatus?.health || rtLlm.llm_health || (llmMode === "off" ? "off" : "ok");
+      const llmLabel = llmMode === "on" ? L().llmBadgeOn : llmMode === "shadow" ? L().llmBadgeShadow : L().llmBadgeOff;
+      const dotCls = llmHealth === "error" ? "is-err" : llmHealth === "warn" ? "is-warn" : llmHealth === "ok" ? "is-ok" : "is-off";
+      llmBtn.innerHTML = `<i class="dk-llm-dot ${dotCls}" aria-hidden="true"></i><span>${esc(llmLabel)}</span>`;
+      llmBtn.setAttribute("aria-expanded", String(state.llmOpen));
+    }
+
     $("#dkDuty").setAttribute("aria-checked", String(state.duty));
     $("#dkDutyLbl").textContent = state.duty ? L().dutyOn : L().dutyOff;
     $("#dkMe").innerHTML = `<b>${esc(state.staff.displayName)}</b><small>${esc(state.lang === "nl" ? state.staff.roleNl : state.staff.roleEn)}</small>`;
@@ -1602,7 +1675,7 @@
           const dpCls = dp.status === "ok" ? "p-open" : dp.status === "warn" ? "p-high" : "p-urgent";
           const dpTitle = `Telegram: ${dp.dead_letter_telegram ?? "—"} · WhatsApp/WAHA: ${dp.dead_letter_whatsapp ?? "—"}`;
           return `<div class="dk-rt-bar" data-runtime-bar="1">
-            <span class="dk-pill ${clsCls}">${esc(L().rtClassifier)}: ${esc(clsVal)}</span>
+            <button type="button" class="dk-pill dk-rt-btn ${clsCls}" data-act="open-llm">${esc(L().rtClassifier)}: ${esc(clsVal)}</button>
             <span class="dk-pill ${inCls}">${esc(L().rtIntake)}: ${esc(inVal)}</span>
             <span class="dk-pill ${whCls}">${esc(L().rtWebhook)}: ${esc(whVal)}${esc(whExtra)}</span>
             <span class="dk-pill ${dpCls}" title="${esc(dpTitle)}">${esc(L().rtDispatch)}: ${esc(dpVal)}${dp.dead_letter_telegram > 0 ? ` (TG ${dp.dead_letter_telegram})` : ""}</span>
@@ -2581,11 +2654,110 @@
       </form>`;
   }
 
+  async function loadLlmStatus() {
+    state.llmLoading = true;
+    state.llmError = false;
+    renderOverlays();
+    try {
+      const snap = await api("/api/llm-status");
+      if (snap && typeof snap === "object" && "mode" in snap) {
+        state.llmStatus = snap;
+        state.llmError = false;
+      } else {
+        state.llmError = true;
+      }
+    } catch {
+      state.llmError = true;
+    } finally {
+      state.llmLoading = false;
+      render();
+    }
+  }
+
   function renderOverlays() {
     const drawer = $("#dkControlsDrawer");
+    const llmDrawer = $("#dkLlmDrawer");
     const closeEl = $("#dkCloseModal");
     const reasonEl = $("#dkReasonModal");
     const hasStaff = Boolean(state.staff) && !isAdminRole(state.staff) && Boolean(state.data);
+
+    // 0. LLM Status read-only slide-over panel
+    if (llmDrawer) {
+      llmDrawer.hidden = !hasStaff || !state.llmOpen;
+      if (!llmDrawer.hidden) {
+        const snap = state.llmStatus;
+        const mode = snap?.mode || state.data.runtime_status?.classifier_mode || "off";
+        const health = snap?.health || state.data.runtime_status?.llm_health || (mode === "off" ? "off" : "ok");
+        const badgeText = mode === "on" ? L().llmBadgeOn : mode === "shadow" ? L().llmBadgeShadow : L().llmBadgeOff;
+        const dotCls = health === "error" ? "is-err" : health === "warn" ? "is-warn" : health === "ok" ? "is-ok" : "is-off";
+        const providerModel = snap && snap.model ? `${snap.provider} / ${snap.model}` : snap && snap.provider && snap.provider !== "none" ? snap.provider : L().llmNotConfigured;
+        const lastTrace = snap?.last_trace_at ? dayTimeOf(snap.last_trace_at) : "—";
+        const latencyText = snap && snap.latency_avg_ms != null && snap.latency_p95_ms != null
+          ? `${snap.latency_avg_ms} ms / ${snap.latency_p95_ms} ms`
+          : "—";
+        const errText = snap ? `${snap.errors_total} / ${snap.timeouts_total}` : "0 / 0";
+        const hitText = snap && snap.card_hit_pct != null ? `${snap.card_hit_pct}% (${snap.card_hit_count}/${snap.traces_total})` : "—";
+        const fbText = snap && snap.human_fallback_pct != null ? `${snap.human_fallback_pct}% (${snap.human_fallback_count}/${snap.traces_total})` : "—";
+
+        const emptyHtml = snap?.empty_state_reason === "classifier_off_no_vps_model"
+          ? `<div class="dk-llm-empty" data-llm-empty="off"><b>${esc(L().llmEmptyOffTitle)}</b>${esc(L().llmEmptyOffBody)}</div>`
+          : snap?.empty_state_reason === "no_traces_yet"
+            ? `<div class="dk-llm-empty" data-llm-empty="idle"><b>${esc(L().llmEmptyIdleTitle)}</b>${esc(L().llmEmptyIdleBody)}</div>`
+            : "";
+
+        const actions = Array.isArray(snap?.recent_actions) ? snap.recent_actions : [];
+        const feedHtml = actions.length > 0
+          ? `<div class="dk-llm-feed-wrap"><table class="dk-llm-feed">
+              <thead><tr>
+                <th>${esc(L().llmColTime)}</th><th>${esc(L().llmColMode)}</th><th>${esc(L().llmColType)}</th>
+                <th>${esc(L().llmColTarget)}</th><th>${esc(L().llmColApplied)}</th><th>${esc(L().llmColLatency)}</th><th>${esc(L().llmColError)}</th>
+              </tr></thead>
+              <tbody>${actions.map((a) => `<tr>
+                <td data-label="${esc(L().llmColTime)}">${esc(dayTimeOf(a.created_at))}</td>
+                <td data-label="${esc(L().llmColMode)}">${esc(a.mode === "on" ? L().rtOn : L().rtShadow)}</td>
+                <td data-label="${esc(L().llmColType)}">${esc(a.msg_type || "—")}</td>
+                <td data-label="${esc(L().llmColTarget)}">${esc(a.card_id || a.sup_id || "—")}</td>
+                <td data-label="${esc(L().llmColApplied)}">${esc(a.applied ? L().llmYes : L().llmNo)}</td>
+                <td data-label="${esc(L().llmColLatency)}">${esc(`${a.latency_ms} ms`)}</td>
+                <td data-label="${esc(L().llmColError)}" class="${a.error_code ? "dk-llm-err-cell" : ""}">${esc(a.error_code || "—")}</td>
+              </tr>`).join("")}</tbody>
+            </table></div>`
+          : `<p class="dk-note">${esc(L().llmRecentEmpty)}</p>`;
+
+        llmDrawer.innerHTML = `
+          <div class="dk-drawer-panel dk-llm-panel" role="dialog" aria-modal="true" aria-label="${esc(L().llmPanelTitle)}">
+            <div class="dk-modal-head">
+              <div class="dk-llm-head-l">
+                <i class="dk-llm-dot ${dotCls}" aria-hidden="true"></i>
+                <h3>${esc(L().llmPanelTitle)}</h3>
+                <span class="dk-pill ${mode === "on" ? "p-open" : ""}">${esc(badgeText)}</span>
+              </div>
+              <div class="dk-llm-head-r">
+                <button type="button" class="btn btn-sm" data-llm-act="refresh">${esc(L().refresh)}</button>
+                <button type="button" class="btn btn-sm" data-llm-act="close">${esc(L().close)}</button>
+              </div>
+            </div>
+            <p class="dk-note">${esc(L().llmPanelReadOnlyNote)}</p>
+            ${state.llmLoading && !snap ? `<p class="dk-note">${esc(L().llmLoading)}</p>` : ""}
+            ${state.llmError ? `<p class="dk-err" role="alert">${esc(L().llmLoadErr)}</p>` : ""}
+            ${emptyHtml}
+            <div class="dk-llm-grid">
+              <div class="dk-llm-stat"><small>${esc(L().llmProviderModel)}</small><b>${esc(providerModel)}</b></div>
+              <div class="dk-llm-stat"><small>${esc(L().llmLastTrace)}</small><b>${esc(lastTrace)}</b></div>
+              <div class="dk-llm-stat"><small>${esc(L().llmLatencyAvgP95)}</small><b>${esc(latencyText)}</b></div>
+              <div class="dk-llm-stat"><small>${esc(L().llmErrorsTimeouts)}</small><b>${esc(errText)}</b></div>
+              <div class="dk-llm-stat"><small>${esc(L().llmCardHitPct)}</small><b>${esc(hitText)}</b></div>
+              <div class="dk-llm-stat"><small>${esc(L().llmFallbackPct)}</small><b>${esc(fbText)}</b></div>
+            </div>
+            <section class="dk-ctrl-block">
+              <h4>${esc(L().llmRecentTitle)}</h4>
+              ${feedHtml}
+            </section>
+          </div>`;
+      } else {
+        llmDrawer.innerHTML = "";
+      }
+    }
 
     // 1. Controls slide-over drawer (lead-only 2-step global Bot confirm, duty switch, chime toggle)
     if (drawer) {
@@ -3418,8 +3590,41 @@
     state.staff = null; state.data = null; state.detail = null; state.selectedId = null;
     state.drafts.clear();
     state.menuOpen = false;
+    state.llmOpen = false;
+    state.llmStatus = null;
     render();
   };
+  const llmBtnEl = $("#dkLlmBtn");
+  if (llmBtnEl) {
+    llmBtnEl.onclick = () => {
+      state.llmOpen = !state.llmOpen;
+      if (state.llmOpen) {
+        state.controlsOpen = false;
+        state.menuOpen = false;
+        void loadLlmStatus();
+      } else {
+        render();
+      }
+    };
+  }
+  const llmDrawerEl = $("#dkLlmDrawer");
+  if (llmDrawerEl) {
+    llmDrawerEl.onclick = (e) => {
+      if (e.target?.id === "dkLlmDrawer") {
+        state.llmOpen = false;
+        render();
+        return;
+      }
+      const btn = e.target?.closest?.("[data-llm-act]");
+      if (!btn) return;
+      if (btn.dataset?.llmAct === "close") {
+        state.llmOpen = false;
+        render();
+      } else if (btn.dataset?.llmAct === "refresh") {
+        void loadLlmStatus();
+      }
+    };
+  }
   const controlsBtnEl = $("#dkControlsBtn");
   if (controlsBtnEl) {
     controlsBtnEl.onclick = () => {
@@ -3590,6 +3795,15 @@
   document.querySelectorAll("[data-lang]").forEach((b) => { b.onclick = () => { state.lang = b.dataset.lang; render(); }; });
 
   $("#dkSide").onclick = (e) => {
+    const openLlmBtn = e.target.closest('[data-act="open-llm"]');
+    if (openLlmBtn) {
+      e.stopPropagation?.();
+      state.llmOpen = true;
+      state.controlsOpen = false;
+      state.menuOpen = false;
+      void loadLlmStatus();
+      return;
+    }
     const refBtn = e.target.closest('[data-act="refresh"]');
     if (refBtn) {
       e.stopPropagation?.();
@@ -4067,6 +4281,7 @@
     if (e.key === "Escape") {
       if (state.reasonModal) { state.reasonModal = null; renderOverlays(); return; }
       if (state.closeModal) { state.closeModal = null; renderOverlays(); return; }
+      if (state.llmOpen) { state.llmOpen = false; render(); return; }
       if (state.controlsOpen) { state.controlsOpen = false; state.killSwitchConfirm = false; render(); return; }
       if (state.waitPopover) { state.waitPopover = null; renderCase(); return; }
       if (state.menuOpen) { state.menuOpen = false; render(); }

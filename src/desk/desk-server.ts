@@ -29,7 +29,8 @@ import {
   type LocalServiceProbeResult,
   type TelegramWebhookProbeResult,
 } from "./admin-health.ts";
-import type { ClassifierTelemetry } from "../core/ai/classifier-runtime.ts";
+import { resolveClassifierHealthFromEnv, type ClassifierTelemetry } from "../core/ai/classifier-runtime.ts";
+import { loadLlmStatusPanelSnapshot } from "../core/ai/understanding-trace-store.ts";
 import type { DispatchTimerTelemetry } from "../integration/dispatch-timer.ts";
 import {
   FROZEN_OUTCOME_CODES,
@@ -400,6 +401,19 @@ export function createDeskServer(config: DeskServerConfig): Server {
             runtime_status,
             ...state,
           });
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/llm-status") {
+          const clsSnap = config.classifierTelemetry
+            ? config.classifierTelemetry.snapshot()
+            : resolveClassifierHealthFromEnv(env);
+          const llmStatus = await loadLlmStatusPanelSnapshot(db, {
+            environment,
+            classifier: clsSnap,
+            allowedQueues: staff.allowedQueues,
+          });
+          sendJson(res, 200, llmStatus);
           return;
         }
 

@@ -18,6 +18,7 @@
         <span class="adm-badge adm-badge-ro" id="admRoBadge">Read-only</span>
       </div>
       <div class="adm-top-r">
+        <button type="button" class="adm-btn adm-llm-btn" id="admLlmBtn" aria-expanded="false" aria-controls="admLlmDrawer"></button>
         <span class="adm-checked" id="admChecked">—</span>
         <button type="button" class="adm-btn" id="admRefreshBtn">Refresh</button>
         <div class="adm-seg" role="group" aria-label="Language">
@@ -43,6 +44,8 @@
 
     <footer class="adm-foot" id="admFooter"></footer>
   </div>
+
+  <div class="adm-drawer-backdrop" id="admLlmDrawer" hidden></div>
 
   <script src="/admin/admin.js"></script>
 </body>
