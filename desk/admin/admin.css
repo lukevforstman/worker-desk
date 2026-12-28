@@ -231,7 +231,12 @@ h1, h2 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   background: var(--sunk); border: 1px solid var(--line);
   font-size: 13px; color: var(--ink); line-height: 1.45;
 }
+.adm-llm-empty.is-offline {
+  border-color: var(--err-fg);
+  background: var(--err-bg);
+}
 .adm-llm-empty b { display: block; margin-bottom: 3px; }
+.adm-llm-bridge-val { display: inline-flex; align-items: center; gap: 7px; }
 .adm-llm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .adm-llm-stat {
   padding: 10px 12px; border-radius: 10px;

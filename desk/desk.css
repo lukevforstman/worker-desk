@@ -742,7 +742,12 @@ h1, h2, h3 { font-family: "Cabin", system-ui, sans-serif; margin: 0; }
   background: var(--bg); border: 1px solid var(--line);
   font-size: 13px; color: var(--ink); line-height: 1.45;
 }
+.dk-llm-empty.is-offline {
+  border-color: var(--danger, #c62828);
+  background: var(--danger-tint, rgba(198, 40, 40, 0.08));
+}
 .dk-llm-empty b { display: block; margin-bottom: 3px; }
+.dk-llm-bridge-val { display: inline-flex; align-items: center; gap: 7px; }
 .dk-llm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .dk-llm-stat {
   padding: 10px 12px; border-radius: 10px;

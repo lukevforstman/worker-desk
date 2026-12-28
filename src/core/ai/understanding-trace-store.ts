@@ -4,6 +4,7 @@
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { CaseQueue, Environment, PersistenceDatabase } from "../persistence/database.ts";
 import { sanitizeModelName, type ClassifierErrorCode, type ClassifierHealthState } from "./classifier-runtime.ts";
+import type { LlmBridgeStatusSnapshot } from "./remote-bridge.ts";
 import type {
   ClassifierIntakeQuestionId,
   ClassifierLanguage,
@@ -235,7 +236,8 @@ export interface LlmStatusPanelSnapshot {
   human_fallback_count: number;
   human_fallback_pct: number | null;
   recent_actions: LlmRecentActionItem[];
-  empty_state_reason: "classifier_off_no_vps_model" | "no_traces_yet" | null;
+  empty_state_reason: "classifier_off_no_vps_model" | "bridge_offline" | "no_traces_yet" | null;
+  bridge: LlmBridgeStatusSnapshot | null;
 }
 
 function roundPct(part: number, total: number): number | null {
@@ -251,10 +253,11 @@ function roundPct(part: number, total: number): number | null {
 export function computeLlmStatusMetrics(
   rowsNewestFirst: readonly LlmStatusTraceRow[],
   classifier: ClassifierHealthState,
-  opts: { tablePresent?: boolean; recentLimit?: number } = {},
+  opts: { tablePresent?: boolean; recentLimit?: number; bridge?: LlmBridgeStatusSnapshot | null } = {},
 ): LlmStatusPanelSnapshot {
   const tablePresent = opts.tablePresent ?? true;
   const recentLimit = Math.max(1, Math.min(50, opts.recentLimit ?? 20));
+  const bridge = opts.bridge ?? null;
   const total = rowsNewestFirst.length;
 
   let latencySum = 0;
@@ -289,6 +292,8 @@ export function computeLlmStatusMetrics(
   let health: LlmHealthDotState;
   if (classifier.mode === "off") {
     health = "off";
+  } else if (bridge && bridge.configured && !bridge.online) {
+    health = "error";
   } else if (classifier.last_error || rowsNewestFirst[0]?.error_code) {
     health = "error";
   } else if (errorsTotal > 0 || timeoutsTotal > 0) {
@@ -313,14 +318,16 @@ export function computeLlmStatusMetrics(
     total === 0
       ? classifier.mode === "off"
         ? "classifier_off_no_vps_model"
-        : "no_traces_yet"
+        : bridge && bridge.configured && !bridge.online
+          ? "bridge_offline"
+          : "no_traces_yet"
       : null;
 
   return {
     mode: classifier.mode,
     health,
     provider: classifier.provider,
-    model: classifier.model,
+    model: bridge?.model ?? classifier.model,
     timeout_ms: classifier.timeout_ms,
     table_present: tablePresent,
     traces_total: total,
@@ -335,6 +342,7 @@ export function computeLlmStatusMetrics(
     human_fallback_pct: roundPct(humanFallbackCount, total),
     recent_actions: recentActions,
     empty_state_reason: emptyStateReason,
+    bridge,
   };
 }
 
@@ -352,6 +360,7 @@ export async function loadLlmStatusPanelSnapshot(
     allowedQueues?: readonly CaseQueue[];
     maxWindowRows?: number;
     recentLimit?: number;
+    bridge?: LlmBridgeStatusSnapshot | null;
   },
 ): Promise<LlmStatusPanelSnapshot> {
   const maxWindowRows = Math.max(20, Math.min(500, opts.maxWindowRows ?? 200));
@@ -363,7 +372,7 @@ export async function loadLlmStatusPanelSnapshot(
         to_regclass('public.persistence_cases') IS NOT NULL AS has_cases
     `.execute(db);
     if (!tableCheck.rows[0]?.has_traces) {
-      return computeLlmStatusMetrics([], opts.classifier, { tablePresent: false, recentLimit });
+      return computeLlmStatusMetrics([], opts.classifier, { tablePresent: false, recentLimit, bridge: opts.bridge });
     }
     const hasCases = tableCheck.rows[0]?.has_cases === true;
 
@@ -461,10 +470,10 @@ export async function loadLlmStatusPanelSnapshot(
       });
     }
 
-    return computeLlmStatusMetrics(scopedRows, opts.classifier, { tablePresent: true, recentLimit });
+    return computeLlmStatusMetrics(scopedRows, opts.classifier, { tablePresent: true, recentLimit, bridge: opts.bridge });
   } catch (err) {
     if (isUndefinedTableError(err)) {
-      return computeLlmStatusMetrics([], opts.classifier, { tablePresent: false, recentLimit });
+      return computeLlmStatusMetrics([], opts.classifier, { tablePresent: false, recentLimit, bridge: opts.bridge });
     }
     throw err;
   }

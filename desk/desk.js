@@ -290,8 +290,14 @@
       llmLoadErr: "Could not load LLM status. Try Refresh.",
       llmEmptyOffTitle: "LLM is OFF — no traces yet",
       llmEmptyOffBody: "Local Qwen is not connected to this VPS. Automated replies use deterministic fixed rules only.",
+      llmEmptyOfflineTitle: "Local PC Qwen bridge is OFFLINE",
+      llmEmptyOfflineBody: "No fresh heartbeat from the PC daemon. Worker messages use deterministic fallback only (fail-closed).",
       llmEmptyIdleTitle: "No LLM traces recorded yet",
       llmEmptyIdleBody: "Waiting for eligible unmatched English messages in this environment.",
+      llmBridgeStatus: "PC Bridge",
+      llmBridgeOnline: "PC Online",
+      llmBridgeOffline: "PC Offline",
+      llmLastHeartbeat: "Last heartbeat",
       llmProviderModel: "Provider / Model",
       llmLastTrace: "Last trace",
       llmLatencyAvgP95: "Latency avg / p95",
@@ -647,8 +653,14 @@
       llmLoadErr: "Kon LLM-status niet laden. Probeer Vernieuwen.",
       llmEmptyOffTitle: "LLM staat UIT — nog geen traces",
       llmEmptyOffBody: "Lokale Qwen is niet gekoppeld aan deze VPS. Automatische antwoorden gebruiken alleen vaste regels.",
+      llmEmptyOfflineTitle: "Lokale pc Qwen-bridge is OFFLINE",
+      llmEmptyOfflineBody: "Geen recente heartbeat van de pc-daemon. Berichten vallen veilig terug op vaste regels.",
       llmEmptyIdleTitle: "Nog geen LLM-traces opgeslagen",
       llmEmptyIdleBody: "Wacht op geschikte niet-herkende Engelse berichten in deze omgeving.",
+      llmBridgeStatus: "PC-bridge",
+      llmBridgeOnline: "PC Online",
+      llmBridgeOffline: "PC Offline",
+      llmLastHeartbeat: "Laatste heartbeat",
       llmProviderModel: "Provider / Model",
       llmLastTrace: "Laatste trace",
       llmLatencyAvgP95: "Reactietijd gem. / p95",
@@ -2699,11 +2711,24 @@
         const hitText = snap && snap.card_hit_pct != null ? `${snap.card_hit_pct}% (${snap.card_hit_count}/${snap.traces_total})` : "—";
         const fbText = snap && snap.human_fallback_pct != null ? `${snap.human_fallback_pct}% (${snap.human_fallback_count}/${snap.traces_total})` : "—";
 
+        const bridge = snap?.bridge && snap.bridge.configured ? snap.bridge : null;
+        const bridgeStatusHtml = bridge
+          ? `<div class="dk-llm-stat" data-llm-bridge-state="${bridge.online ? "online" : "offline"}">
+              <small>${esc(L().llmBridgeStatus)}</small>
+              <b class="dk-llm-bridge-val"><i class="dk-llm-dot ${bridge.online ? "is-ok" : "is-err"}" aria-hidden="true"></i>${esc(bridge.online ? L().llmBridgeOnline : L().llmBridgeOffline)}${bridge.worker_id ? ` · ${esc(bridge.worker_id)}` : ""}</b>
+            </div>
+            <div class="dk-llm-stat">
+              <small>${esc(L().llmLastHeartbeat)}</small>
+              <b>${esc(bridge.last_heartbeat_at ? dayTimeOf(bridge.last_heartbeat_at) : "—")}</b>
+            </div>`
+          : "";
         const emptyHtml = snap?.empty_state_reason === "classifier_off_no_vps_model"
           ? `<div class="dk-llm-empty" data-llm-empty="off"><b>${esc(L().llmEmptyOffTitle)}</b>${esc(L().llmEmptyOffBody)}</div>`
-          : snap?.empty_state_reason === "no_traces_yet"
-            ? `<div class="dk-llm-empty" data-llm-empty="idle"><b>${esc(L().llmEmptyIdleTitle)}</b>${esc(L().llmEmptyIdleBody)}</div>`
-            : "";
+          : bridge && !bridge.online
+            ? `<div class="dk-llm-empty is-offline" data-llm-empty="offline"><b>${esc(L().llmEmptyOfflineTitle)}</b>${esc(L().llmEmptyOfflineBody)}</div>`
+            : snap?.empty_state_reason === "no_traces_yet"
+              ? `<div class="dk-llm-empty" data-llm-empty="idle"><b>${esc(L().llmEmptyIdleTitle)}</b>${esc(L().llmEmptyIdleBody)}</div>`
+              : "";
 
         const actions = Array.isArray(snap?.recent_actions) ? snap.recent_actions : [];
         const feedHtml = actions.length > 0
@@ -2742,6 +2767,7 @@
             ${state.llmError ? `<p class="dk-err" role="alert">${esc(L().llmLoadErr)}</p>` : ""}
             ${emptyHtml}
             <div class="dk-llm-grid">
+              ${bridgeStatusHtml}
               <div class="dk-llm-stat"><small>${esc(L().llmProviderModel)}</small><b>${esc(providerModel)}</b></div>
               <div class="dk-llm-stat"><small>${esc(L().llmLastTrace)}</small><b>${esc(lastTrace)}</b></div>
               <div class="dk-llm-stat"><small>${esc(L().llmLatencyAvgP95)}</small><b>${esc(latencyText)}</b></div>

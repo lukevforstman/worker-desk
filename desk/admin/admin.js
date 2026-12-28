@@ -146,8 +146,14 @@
       llmPanelNote: "Read-only environment overview from durable understanding traces (zero worker text or PII).",
       llmEmptyOffTitle: "LLM is OFF — no traces yet",
       llmEmptyOffBody: "Local Qwen is not connected to this VPS. Automated replies use deterministic fixed rules only.",
+      llmEmptyOfflineTitle: "Local PC Qwen bridge is OFFLINE",
+      llmEmptyOfflineBody: "No fresh heartbeat from the PC daemon. Worker messages use deterministic fallback only (fail-closed).",
       llmEmptyIdleTitle: "No LLM traces recorded yet",
       llmEmptyIdleBody: "Waiting for eligible unmatched English messages in this environment.",
+      llmBridgeStatus: "PC Bridge",
+      llmBridgeOnline: "PC Online",
+      llmBridgeOffline: "PC Offline",
+      llmLastHeartbeat: "Last heartbeat",
       llmProviderModel: "Provider / Model",
       llmLastTrace: "Last trace",
       llmLatencyAvgP95: "Latency avg / p95",
@@ -346,8 +352,14 @@
       llmPanelNote: "Alleen-lezen overzicht uit opgeslagen understanding-traces (geen medewerkertekst of PII).",
       llmEmptyOffTitle: "LLM staat UIT — nog geen traces",
       llmEmptyOffBody: "Lokale Qwen is niet gekoppeld aan deze VPS. Automatische antwoorden gebruiken alleen vaste regels.",
+      llmEmptyOfflineTitle: "Lokale pc Qwen-bridge is OFFLINE",
+      llmEmptyOfflineBody: "Geen recente heartbeat van de pc-daemon. Berichten vallen veilig terug op vaste regels.",
       llmEmptyIdleTitle: "Nog geen LLM-traces opgeslagen",
       llmEmptyIdleBody: "Wacht op geschikte niet-herkende Engelse berichten in deze omgeving.",
+      llmBridgeStatus: "PC-bridge",
+      llmBridgeOnline: "PC Online",
+      llmBridgeOffline: "PC Offline",
+      llmLastHeartbeat: "Laatste heartbeat",
       llmProviderModel: "Provider / Model",
       llmLastTrace: "Laatste trace",
       llmLatencyAvgP95: "Reactietijd gem. / p95",
@@ -534,11 +546,24 @@
       : "—";
     const hitText = snap.card_hit_pct != null ? `${snap.card_hit_pct}% (${snap.card_hit_count}/${snap.traces_total})` : "—";
     const fbText = snap.human_fallback_pct != null ? `${snap.human_fallback_pct}% (${snap.human_fallback_count}/${snap.traces_total})` : "—";
+    const bridge = snap.bridge && snap.bridge.configured ? snap.bridge : null;
+    const bridgeStatusHtml = bridge
+      ? `<div class="adm-llm-stat" data-llm-bridge-state="${bridge.online ? "online" : "offline"}">
+          <small>${esc(t.llmBridgeStatus)}</small>
+          <b class="adm-llm-bridge-val"><i class="adm-llm-dot ${bridge.online ? "is-ok" : "is-err"}" aria-hidden="true"></i>${esc(bridge.online ? t.llmBridgeOnline : t.llmBridgeOffline)}${bridge.worker_id ? ` · ${esc(bridge.worker_id)}` : ""}</b>
+        </div>
+        <div class="adm-llm-stat">
+          <small>${esc(t.llmLastHeartbeat)}</small>
+          <b>${esc(bridge.last_heartbeat_at ? formatTime(bridge.last_heartbeat_at) : "—")}</b>
+        </div>`
+      : "";
     const emptyHtml = snap.empty_state_reason === "classifier_off_no_vps_model"
       ? `<div class="adm-llm-empty" data-llm-empty="off"><b>${esc(t.llmEmptyOffTitle)}</b>${esc(t.llmEmptyOffBody)}</div>`
-      : snap.empty_state_reason === "no_traces_yet"
-        ? `<div class="adm-llm-empty" data-llm-empty="idle"><b>${esc(t.llmEmptyIdleTitle)}</b>${esc(t.llmEmptyIdleBody)}</div>`
-        : "";
+      : bridge && !bridge.online
+        ? `<div class="adm-llm-empty is-offline" data-llm-empty="offline"><b>${esc(t.llmEmptyOfflineTitle)}</b>${esc(t.llmEmptyOfflineBody)}</div>`
+        : snap.empty_state_reason === "no_traces_yet"
+          ? `<div class="adm-llm-empty" data-llm-empty="idle"><b>${esc(t.llmEmptyIdleTitle)}</b>${esc(t.llmEmptyIdleBody)}</div>`
+          : "";
     const actions = Array.isArray(snap.recent_actions) ? snap.recent_actions : [];
     const feedHtml = actions.length > 0
       ? `<div class="adm-llm-feed-wrap"><table class="adm-llm-feed">
@@ -574,6 +599,7 @@
         <p class="adm-note">${esc(t.llmPanelNote)}</p>
         ${emptyHtml}
         <div class="adm-llm-grid">
+          ${bridgeStatusHtml}
           <div class="adm-llm-stat"><small>${esc(t.llmProviderModel)}</small><b>${esc(providerModel)}</b></div>
           <div class="adm-llm-stat"><small>${esc(t.llmLastTrace)}</small><b>${esc(snap.last_trace_at ? formatTime(snap.last_trace_at) : "—")}</b></div>
           <div class="adm-llm-stat"><small>${esc(t.llmLatencyAvgP95)}</small><b>${esc(latencyText)}</b></div>

@@ -1,0 +1,479 @@
+// Unit & VM tests for the Outbound-Polled Local PC Qwen Shadow Bridge.
+// Covers:
+//   1. Bearer token fail-closed auth (missing/short env, wrong token, valid token).
+//   2. Shadow-only runtime guardrail (CLASSIFIER_MODE=off/on refused; shadow + token enabled).
+//   3. Heartbeat online -> stale after TTL -> PC offline fail-closed (immediate model_offline).
+//   4. Atomic single-claim + result idempotency (duplicate result, claim_mismatch, expired/unknown).
+//   5. Fail-closed on timeout and bad JSON / extra keys / unlisted card_id.
+//   6. Local PC daemon URL/loopback security, bounded result retry, and ZERO token/worker-text in logs.
+//   7. LLM Status Panel online/offline states (metrics + Admin & Staff Desk VM, EN & NL).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import { resolveClassifierRuntimeFromEnv } from "./classifier-runtime.ts";
+import {
+  assertBridgeServerUrl,
+  BridgeDaemonConfigError,
+  createLocalQwenDaemon,
+  loadDaemonConfigFromEnv,
+} from "./local-qwen-daemon.ts";
+import {
+  createBridgeModelProvider,
+  LlmBridgeHub,
+  verifyBridgeBearerToken,
+  type LlmBridgeLogEvent,
+} from "./remote-bridge.ts";
+import { computeLlmStatusMetrics } from "./understanding-trace-store.ts";
+
+const VALID_TOKEN = "synth-bridge-token-0123456789abcdef";
+const SECRET_WORKER_TEXT = "SYNTH_SECRET_WORKER_TEXT_BSN_999888777_NEVER_LOG_ME";
+
+const SAMPLE_CARDS = [
+  {
+    card_id: "FAQ-PAY-DAY",
+    intent: "pay_day",
+    text: "Agencies usually pay weekly or every four weeks.",
+    aliases: ["when do i get paid"],
+  },
+];
+
+const VALID_CLASSIFICATION = {
+  type: "faq_question" as const,
+  topic: "pay" as const,
+  card_id: "FAQ-PAY-DAY",
+  needs_intake: false,
+  intake_question_id: null,
+  language: "en" as const,
+  risk_flags: [],
+  reason_code: "matched_approved_card" as const,
+};
+
+test("Bridge auth: fails closed when LLM_BRIDGE_TOKEN unset/short, rejects invalid Bearer, accepts exact token", () => {
+  assert.equal(verifyBridgeBearerToken(`Bearer ${VALID_TOKEN}`, undefined), "not_configured");
+  assert.equal(verifyBridgeBearerToken(`Bearer ${VALID_TOKEN}`, "too-short"), "not_configured");
+  assert.equal(verifyBridgeBearerToken(undefined, VALID_TOKEN), "unauthorized");
+  assert.equal(verifyBridgeBearerToken("Basic abcdef", VALID_TOKEN), "unauthorized");
+  assert.equal(verifyBridgeBearerToken("Bearer wrong-token-0123456789abcdef", VALID_TOKEN), "unauthorized");
+  assert.equal(verifyBridgeBearerToken(`Bearer ${VALID_TOKEN}`, VALID_TOKEN), "ok");
+});
+
+test("Bridge runtime config: strictly shadow-only (OFF stays null, ON fails closed, shadow without token fails closed)", () => {
+  const offRt = resolveClassifierRuntimeFromEnv({
+    CLASSIFIER_MODE: "off",
+    MODEL_PROVIDER: "local_bridge",
+    LLM_BRIDGE_TOKEN: VALID_TOKEN,
+  });
+  assert.equal(offRt.mode, "off");
+  assert.equal(offRt.provider, null);
+  assert.equal(offRt.bridgeHub, null);
+
+  // local_bridge must NEVER run in CLASSIFIER_MODE=on (shadow-only guardrail)
+  const onRt = resolveClassifierRuntimeFromEnv({
+    CLASSIFIER_MODE: "on",
+    MODEL_PROVIDER: "local_bridge",
+    LLM_BRIDGE_TOKEN: VALID_TOKEN,
+  });
+  assert.equal(onRt.provider, null);
+  assert.equal(onRt.bridgeHub, null);
+  assert.equal(onRt.telemetry.snapshot().last_error, "unsupported_provider");
+
+  // shadow without valid token fails closed
+  const noTokRt = resolveClassifierRuntimeFromEnv({
+    CLASSIFIER_MODE: "shadow",
+    MODEL_PROVIDER: "local_bridge",
+  });
+  assert.equal(noTokRt.provider, null);
+  assert.equal(noTokRt.bridgeHub, null);
+  assert.equal(noTokRt.telemetry.snapshot().last_error, "provider_not_configured");
+
+  // shadow with valid token creates hub + provider
+  const okRt = resolveClassifierRuntimeFromEnv({
+    CLASSIFIER_MODE: "shadow",
+    MODEL_PROVIDER: "local_bridge",
+    LLM_BRIDGE_TOKEN: VALID_TOKEN,
+    OLLAMA_MODEL: "qwen3:8b",
+  });
+  assert.equal(okRt.mode, "shadow");
+  assert.ok(okRt.provider !== null);
+  assert.ok(okRt.bridgeHub !== null);
+  assert.equal(okRt.provider.name, "local_bridge:qwen3:8b");
+  assert.equal(okRt.bridgeHub.snapshot().status, "offline");
+  okRt.bridgeHub.close();
+});
+
+test("Bridge heartbeat stale -> PC offline fails closed immediately with model_offline", async () => {
+  let nowMs = Date.parse("2026-12-28T03:00:00.000Z");
+  const logs: LlmBridgeLogEvent[] = [];
+  const hub = new LlmBridgeHub({
+    configured: true,
+    configuredModel: "qwen3:8b",
+    heartbeatTtlMs: 30_000,
+    jobTimeoutMs: 5_000,
+    now: () => new Date(nowMs),
+    log: (e) => logs.push(e),
+  });
+
+  // Before any heartbeat -> offline
+  assert.equal(hub.isOnline(), false);
+  assert.equal(hub.snapshot().status, "offline");
+  const offlineRes = await hub.enqueueAndWait({
+    raw_worker_text: SECRET_WORKER_TEXT,
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  assert.equal(offlineRes.classification, null);
+  assert.equal(offlineRes.errorCode, "model_offline");
+
+  // Fresh heartbeat with ollama_ok=true -> online
+  hub.recordHeartbeat({ worker_id: "luke-pc", model: "qwen3:8b", ollama_ok: true });
+  assert.equal(hub.isOnline(), true);
+  assert.equal(hub.snapshot().status, "online");
+  assert.equal(hub.snapshot().worker_id, "luke-pc");
+
+  // Advance past TTL (30_001ms) -> stale -> offline again!
+  nowMs += 30_001;
+  assert.equal(hub.isOnline(), false);
+  assert.equal(hub.snapshot().status, "offline");
+  assert.equal(hub.snapshot().heartbeat_age_ms, 30_001);
+
+  const staleRes = await hub.enqueueAndWait({
+    raw_worker_text: SECRET_WORKER_TEXT,
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  assert.equal(staleRes.classification, null);
+  assert.equal(staleRes.errorCode, "model_offline");
+
+  // Zero PII in logs or snapshot
+  assert.equal(JSON.stringify(logs).includes(SECRET_WORKER_TEXT), false);
+  assert.equal(JSON.stringify(hub.snapshot()).includes(SECRET_WORKER_TEXT), false);
+  hub.close();
+});
+
+test("Bridge job claim single-winner + result idempotency + fail-closed on bad JSON/shape & timeout", async () => {
+  const logs: LlmBridgeLogEvent[] = [];
+  const hub = new LlmBridgeHub({
+    configured: true,
+    configuredModel: "qwen3:8b",
+    heartbeatTtlMs: 30_000,
+    jobTimeoutMs: 5_000,
+    log: (e) => logs.push(e),
+  });
+  hub.recordHeartbeat({ worker_id: "luke-pc", model: "qwen3:8b", ollama_ok: true });
+
+  // 1) Happy path + single-winner claim + duplicate result idempotency + wrong claim_id 409
+  const p1 = hub.enqueueAndWait({
+    raw_worker_text: SECRET_WORKER_TEXT,
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  const claimed1 = hub.claimNextJob({ worker_id: "luke-pc", model: "qwen3:8b", ollama_ok: true });
+  assert.ok(claimed1 !== null);
+  // Second concurrent claim must NOT receive the same job
+  assert.equal(hub.claimNextJob({ worker_id: "other-pc", model: "qwen3:8b", ollama_ok: true }), null);
+
+  // Wrong claim_id rejected with claim_mismatch
+  const wrongClaim = hub.submitResult({
+    job_id: claimed1.job_id,
+    claim_id: "wrong-claim-id",
+    ok: true,
+    classification: VALID_CLASSIFICATION,
+  });
+  assert.equal(wrongClaim.status, "claim_mismatch");
+
+  // Valid result accepted
+  const accepted = hub.submitResult({
+    job_id: claimed1.job_id,
+    claim_id: claimed1.claim_id,
+    ok: true,
+    classification: VALID_CLASSIFICATION,
+    latency_ms: 312,
+    model: "qwen3:8b",
+  });
+  assert.deepEqual(accepted, { status: "accepted", idempotent: false, outcome: "ok" });
+  const r1 = await p1;
+  assert.deepEqual(r1.classification, VALID_CLASSIFICATION);
+  assert.equal(r1.errorCode, null);
+
+  // Duplicate delivery with same claim_id is idempotent
+  const dup = hub.submitResult({
+    job_id: claimed1.job_id,
+    claim_id: claimed1.claim_id,
+    ok: true,
+    classification: VALID_CLASSIFICATION,
+  });
+  assert.deepEqual(dup, { status: "already_completed", idempotent: true });
+
+  // Unknown job_id is safe idempotent no-op
+  const unk = hub.submitResult({
+    job_id: "00000000-0000-4000-8000-000000000099",
+    claim_id: "00000000-0000-4000-8000-000000000098",
+    ok: false,
+    error_code: "timeout",
+  });
+  assert.deepEqual(unk, { status: "expired_or_unknown", idempotent: true });
+
+  // 2) Bad shape / unlisted card_id fails closed server-side
+  const pBad = hub.enqueueAndWait({
+    raw_worker_text: SECRET_WORKER_TEXT,
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  const claimedBad = hub.claimNextJob({ worker_id: "luke-pc", ollama_ok: true });
+  assert.ok(claimedBad !== null);
+  const badRes = hub.submitResult({
+    job_id: claimedBad.job_id,
+    claim_id: claimedBad.claim_id,
+    ok: true,
+    classification: { ...VALID_CLASSIFICATION, card_id: "FAQ-INVENTED-CARD", extra_key: "nope" },
+  });
+  assert.deepEqual(badRes, { status: "accepted", idempotent: false, outcome: "bad_shape" });
+  const rBad = await pBad;
+  assert.equal(rBad.classification, null);
+  assert.equal(rBad.errorCode, "bad_shape");
+
+  // 3) Timeout fails closed cleanly
+  let recordedTimeout: string | null = null;
+  const provider = createBridgeModelProvider({
+    hub,
+    model: "qwen3:8b",
+    timeoutMs: 60,
+    onOutcome: (o) => {
+      recordedTimeout = o.errorCode;
+    },
+  });
+  const timedOut = await provider.classify({
+    raw_worker_text: SECRET_WORKER_TEXT,
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  assert.equal(timedOut, null);
+  assert.equal(recordedTimeout, "timeout");
+  assert.equal(hub.snapshot().pending_jobs, 0);
+
+  // Zero worker text anywhere in logs
+  assert.equal(JSON.stringify(logs).includes(SECRET_WORKER_TEXT), false);
+  hub.close();
+});
+
+test("Local PC daemon: enforces HTTPS for remote VPS, polls outbound, bounded retry, zero token/PII in logs", async () => {
+  // Refuse remote plain http:// and embedded credentials
+  assert.throws(() => assertBridgeServerUrl("http://staging.example.invalid"), BridgeDaemonConfigError);
+  assert.throws(() => assertBridgeServerUrl("https://user:pass@staging.example.invalid"), BridgeDaemonConfigError);
+  assert.doesNotThrow(() => assertBridgeServerUrl("https://staging.example.invalid"));
+  assert.doesNotThrow(() => assertBridgeServerUrl("http://127.0.0.1:8787"));
+
+  assert.throws(
+    () => loadDaemonConfigFromEnv({ LLM_BRIDGE_URL: "https://staging.example.invalid", LLM_BRIDGE_TOKEN: "short" }),
+    BridgeDaemonConfigError,
+  );
+
+  // End-to-end tick with mocked VPS hub + transient 502 retry on /jobs/result
+  const hub = new LlmBridgeHub({
+    configured: true,
+    configuredModel: "qwen3:8b",
+    heartbeatTtlMs: 30_000,
+    jobTimeoutMs: 5_000,
+  });
+  const daemonLogs: Array<Record<string, unknown>> = [];
+  let resultAttempts = 0;
+
+  const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.endsWith("/api/tags")) {
+      return new Response(JSON.stringify({ models: [{ name: "qwen3:8b" }] }), { status: 200 });
+    }
+    const auth = (init?.headers as Record<string, string> | undefined)?.authorization;
+    assert.equal(auth, `Bearer ${VALID_TOKEN}`, "Daemon must send Bearer token");
+    assert.equal(init?.redirect, "manual", "Daemon must never follow redirects");
+
+    if (url.endsWith("/api/llm-bridge/heartbeat")) {
+      const snap = hub.recordHeartbeat(body);
+      return new Response(JSON.stringify({ ok: true, online: snap.online }), { status: 200 });
+    }
+    if (url.endsWith("/api/llm-bridge/jobs/claim")) {
+      const job = hub.claimNextJob(body);
+      return new Response(JSON.stringify({ job }), { status: 200 });
+    }
+    if (url.endsWith("/api/llm-bridge/jobs/result")) {
+      resultAttempts += 1;
+      if (resultAttempts === 1) {
+        return new Response(JSON.stringify({ error: "transient_502" }), { status: 502 });
+      }
+      const out = hub.submitResult(body);
+      return new Response(JSON.stringify({ ok: true, ...out }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const daemon = createLocalQwenDaemon({
+    bridgeBaseUrl: "https://staging.example.invalid",
+    bridgeToken: VALID_TOKEN,
+    workerId: "luke-pc",
+    ollamaBaseUrl: "http://127.0.0.1:11434",
+    ollamaModel: "qwen3:8b",
+    ollamaTimeoutMs: 4000,
+    pollIntervalMs: 1000,
+    heartbeatIntervalMs: 10_000,
+    maxResultRetries: 2,
+    fetchImpl: mockFetch,
+    ollamaProvider: {
+      name: "ollama:qwen3:8b",
+      async classify() {
+        return VALID_CLASSIFICATION;
+      },
+    },
+    log: (e) => daemonLogs.push(e),
+  });
+
+  const hb = await daemon.sendHeartbeat();
+  assert.deepEqual(hb, { ok: true, ollamaOk: true });
+  assert.equal(hub.isOnline(), true);
+
+  const jobPromise = hub.enqueueAndWait({
+    raw_worker_text: SECRET_WORKER_TEXT,
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  const tick = await daemon.pollOnce();
+  assert.equal(tick.processed, true);
+  assert.equal(tick.outcome, "ok");
+  assert.equal(resultAttempts, 2, "Transient 502 must be retried within bounded retries");
+
+  const final = await jobPromise;
+  assert.deepEqual(final.classification, VALID_CLASSIFICATION);
+
+  // Zero token and zero worker text in daemon logs
+  const logBlob = JSON.stringify(daemonLogs);
+  assert.equal(logBlob.includes(VALID_TOKEN), false, "Daemon logs must NEVER contain bridge token");
+  assert.equal(logBlob.includes(SECRET_WORKER_TEXT), false, "Daemon logs must NEVER contain worker text");
+  hub.close();
+});
+
+test("LLM Status Panel: renders PC Online and PC Offline states accurately in metrics and Admin VM (EN & NL)", async () => {
+  const baseCls = {
+    mode: "shadow" as const,
+    provider: "local_bridge" as const,
+    model: "qwen3:8b",
+    timeout_ms: 8000,
+    calls_total: 0,
+    shadow_calls_total: 0,
+    applied_faq_total: 0,
+    fallback_total: 0,
+    last_outcome: null,
+    last_latency_ms: null,
+    last_error: null,
+    last_called_at: null,
+  };
+
+  const offlineSnap = computeLlmStatusMetrics([], baseCls, {
+    bridge: {
+      configured: true,
+      online: false,
+      status: "offline",
+      worker_id: "luke-pc",
+      model: "qwen3:8b",
+      ollama_ok: false,
+      last_heartbeat_at: "2026-12-28T02:00:00.000Z",
+      heartbeat_age_ms: 120_000,
+      heartbeat_ttl_ms: 30_000,
+      pending_jobs: 0,
+    },
+  });
+  assert.equal(offlineSnap.health, "error");
+  assert.equal(offlineSnap.empty_state_reason, "bridge_offline");
+
+  const onlineSnap = computeLlmStatusMetrics([], baseCls, {
+    bridge: {
+      configured: true,
+      online: true,
+      status: "online",
+      worker_id: "luke-pc",
+      model: "qwen3:8b",
+      ollama_ok: true,
+      last_heartbeat_at: "2026-12-28T03:00:00.000Z",
+      heartbeat_age_ms: 2_000,
+      heartbeat_ttl_ms: 30_000,
+      pending_jobs: 0,
+    },
+  });
+  assert.equal(onlineSnap.health, "ok");
+  assert.equal(onlineSnap.empty_state_reason, "no_traces_yet");
+
+  // Verify Admin VM renders both PC Offline (red banner + Offline tile) and PC Online (Online tile) in EN & NL
+  const ADMIN_JS = readFileSync(new URL("../../../desk/admin/admin.js", import.meta.url), "utf8");
+  const elements = new Map<string, Record<string, unknown>>();
+  for (const id of [
+    "admHeading", "admSubtitle", "admRoBadge", "admRefreshBtn", "admDeskLink", "admLogoutBtn",
+    "admTabHealth", "admTabMirror", "admErrBanner", "admGrid", "admMirror", "admFooter",
+    "admChecked", "admLlmBtn", "admLlmDrawer",
+  ]) {
+    elements.set(`#${id}`, {
+      id,
+      hidden: id.includes("Drawer") || id.includes("Banner") || id === "admMirror",
+      innerHTML: "",
+      textContent: "",
+      className: "",
+      dataset: {},
+      onclick: null,
+      setAttribute: () => {},
+      getAttribute: () => null,
+      closest: () => null,
+    });
+  }
+  const langEn = { dataset: { lang: "en" }, onclick: null as (() => void) | null, setAttribute: () => {} };
+  const langNl = { dataset: { lang: "nl" }, onclick: null as (() => void) | null, setAttribute: () => {} };
+
+  let currentLlmStatus = offlineSnap;
+  const makePayload = () => ({
+    checked_at: "2026-12-28T03:00:00.000Z",
+    read_only: true,
+    deploy: { deployed_sha: "f0b10a61a5dd430a0e2d5bb12173bb372b839ef8", deployed_sha_short: "f0b10a6", environment: "staging", node_version: "v24.14.0", uptime_seconds: 120 },
+    services: { desk: { status: "ok", port: 8787 }, postgres: { status: "ok", latency_ms: 2 }, telegram_webhook: { status: "ok", http_status: 200 }, waha_bridge: { status: "inactive", http_status: null } },
+    telegram_webhook_info: { status: "ok", url_configured: true, url_host: "staging.example.invalid", url_path: "/webhooks/telegram", pending_update_count: 0, has_last_error: false, last_error_date: null, last_error_message: null },
+    transports: { telegram_enabled: true, whatsapp_transport: "meta", meta_configured: false },
+    migrations: { total: 13, applied_count: 13, pending_count: 0, applied: [], pending: [] },
+    bot: { status: "on", automation_enabled: true, updated_at: "2026-12-28T01:00:00.000Z" },
+    classifier: baseCls,
+    llm_status: currentLlmStatus,
+    intake: { enabled: false, table_present: true, active_sessions: 0, completed_total: 0, timed_out_total: 0, stopped_by_takeover_total: 0, stopped_by_worker_total: 0, preempted_total: 0 },
+    dispatch: { status: "ok", timer_running: true, interval_ms: 30000, pending_queue_depth: 0, oldest_pending_lag_seconds: 0, dead_letter_failed_count: 0, dead_letter_by_channel: { telegram: 0, whatsapp: 0 }, unknown_count: 0, ticks_total: 2, skipped_overlaps_total: 0, last_tick_at: "2026-12-28T02:59:00.000Z", last_tick_duration_ms: 4, last_error: null },
+    faq_sync: { table_present: true, environment: "staging", total_cards: 35, servable_cards: 35, approved_cards: 35, draft_cards: 0, retired_cards: 0, conflicts_count: 0, expiring_within_30d_count: 0, expired_cards_count: 0, synthetic_cards_count: 35, by_environment: { local: 4, staging: 35 } },
+    recent_errors: { status: "ok", failed_outbox_count: 0, failed_by_channel: { telegram: 0, whatsapp: 0 }, unknown_outbox_count: 0, last_failed_at: null, telegram_last_error: null },
+    conversations_overview: { status: "ok", total_conversations: 0, bot_only_conversations: 0, auto_conversations: 0, human_conversations: 0, failed_reply_conversations: 0, cases_total: 0, cases_by_state: { open: 0, claimed: 0, waiting: 0, resolved: 0 } },
+    references: { repo_url: "https://example.invalid/repo", actions_url: "https://example.invalid/actions", pulls_url: "https://example.invalid/pulls", logs_url: null },
+  });
+
+  vm.runInNewContext(ADMIN_JS, {
+    document: {
+      documentElement: { lang: "en" },
+      querySelector: (sel: string) => elements.get(sel) ?? null,
+      querySelectorAll: (sel: string) => (sel === "[data-lang]" ? [langEn, langNl] : []),
+      addEventListener: () => {},
+    },
+    window: { location: { reload: () => {} } },
+    fetch: async () => ({ status: 200, ok: true, json: async () => makePayload() }),
+    console, Intl, Date, Number, String, Array, Object, Math, JSON, encodeURIComponent,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Open drawer in offline state
+  (elements.get("#admLlmBtn")!.onclick as () => void)();
+  const offHtml = String(elements.get("#admLlmDrawer")!.innerHTML);
+  assert.match(offHtml, /data-llm-bridge-state="offline"/);
+  assert.match(offHtml, /PC Offline/);
+  assert.match(offHtml, /data-llm-empty="offline"/);
+
+  // Switch to NL and check Dutch offline banner
+  langNl.onclick?.();
+  const offNl = String(elements.get("#admLlmDrawer")!.innerHTML);
+  assert.match(offNl, /PC Offline/);
+  assert.match(offNl, /heartbeat/i);
+
+  // Switch to EN + Online state and click refresh
+  langEn.onclick?.();
+  currentLlmStatus = onlineSnap;
+  (elements.get("#admRefreshBtn")!.onclick as () => void)();
+  await new Promise((r) => setTimeout(r, 15));
+  const onHtml = String(elements.get("#admLlmDrawer")!.innerHTML);
+  assert.match(onHtml, /data-llm-bridge-state="online"/);
+  assert.match(onHtml, /PC Online/);
+  assert.match(onHtml, /luke-pc/);
+  assert.doesNotMatch(onHtml, /data-llm-empty="offline"/);
+});

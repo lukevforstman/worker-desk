@@ -66,6 +66,7 @@ import {
   resolveClassifierRuntimeFromEnv,
   type ClassifierTelemetry,
 } from "./core/ai/classifier-runtime.ts";
+import type { LlmBridgeHub } from "./core/ai/remote-bridge.ts";
 import { isAutomationEnabled } from "./core/cases/controls.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
@@ -150,6 +151,8 @@ export interface MetaRuntimeOptions {
   intakeEnabled?: boolean;
   /** Optional read-only classifier telemetry for GET /api/admin/health. */
   classifierTelemetry?: ClassifierTelemetry;
+  /** Optional outbound-polled local PC Qwen shadow bridge hub. */
+  llmBridge?: LlmBridgeHub | null;
   /** Optional read-only outbound dispatch timer telemetry for GET /api/admin/health (WO-7). */
   dispatchTimerTelemetry?: DispatchTimerTelemetry;
 }
@@ -491,6 +494,7 @@ export function buildMetaTransportRuntime(options: MetaRuntimeOptions): {
     outboundSender: routeOutboundByConversation(metaOutboundSender, options.telegramSender),
     templateSender: metaTemplateSender,
     classifierTelemetry: options.classifierTelemetry ?? options.classifier?.telemetry,
+    llmBridge: options.llmBridge,
     dispatchTimerTelemetry: options.dispatchTimerTelemetry,
   });
 
@@ -545,6 +549,7 @@ async function main(): Promise<void> {
     const onSignal = () => {
       if (shuttingDown) return;
       shuttingDown = true;
+      classifierRuntime.bridgeHub?.close();
       void timer.stop().finally(() => {
         process.exit(0);
       });
@@ -643,6 +648,7 @@ async function main(): Promise<void> {
       classifier: classifierOption,
       intakeEnabled,
       classifierTelemetry: classifierRuntime.telemetry,
+      llmBridge: classifierRuntime.bridgeHub,
       dispatchTimerTelemetry: dispatchTimer.telemetry,
       environment,
       inboxId,
@@ -824,6 +830,7 @@ async function main(): Promise<void> {
     staticDir,
     outboundSender: routeOutboundByConversation(wahaSender, telegramSender),
     classifierTelemetry: classifierRuntime.telemetry,
+    llmBridge: classifierRuntime.bridgeHub,
     dispatchTimerTelemetry: dispatchTimer.telemetry,
   });
   const wahaServer = createWahaWebhookHttpServer({ ingress });
