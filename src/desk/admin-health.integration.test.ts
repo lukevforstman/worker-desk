@@ -1829,13 +1829,14 @@ test("Local PC Qwen bridge CLASSIFIER_MODE=on: messy FAQ applied=true, offline/t
   assert.ok(rt.bridgeHub !== null);
 
   const onInboxId = "inbox-bridge-on-test";
+  const onPhoneNumberId = "900000000000099";
   await db
     .insertInto("persistence_inboxes")
     .values({
       environment: "staging",
       inbox_id: onInboxId,
       provider_account_id: "900000000000001",
-      phone_number_id: "900000000000002",
+      phone_number_id: onPhoneNumberId,
     })
     .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
     .execute();
@@ -1890,7 +1891,7 @@ test("Local PC Qwen bridge CLASSIFIER_MODE=on: messy FAQ applied=true, offline/t
       input: {
         event: {
           event_id: eventId,
-          dedupe_key: `staging:900000000000002:${providerMessageId}`,
+          dedupe_key: `staging:${onPhoneNumberId}:${providerMessageId}`,
           environment: "staging" as const,
           inbox_id: onInboxId,
           provider: "meta_cloud_api" as const,
