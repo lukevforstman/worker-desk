@@ -1567,6 +1567,17 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
     })
     .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
     .execute();
+  await db
+    .insertInto("persistence_controls")
+    .values({
+      environment: "staging",
+      automation_enabled: true,
+      version: 1,
+      updated_by: "test:bridge",
+      updated_at: clock().toISOString(),
+    })
+    .onConflict((oc) => oc.column("environment").doUpdateSet({ automation_enabled: true }))
+    .execute();
 
   const server = createDeskServer({
     db,
