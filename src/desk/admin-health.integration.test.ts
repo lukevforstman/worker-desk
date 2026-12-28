@@ -1556,10 +1556,22 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
   assert.ok(rt.provider !== null);
   assert.ok(rt.bridgeHub !== null);
 
+  const bridgeInboxId = "inbox-bridge-shadow-test";
+  await db
+    .insertInto("persistence_inboxes")
+    .values({
+      environment: "staging",
+      inbox_id: bridgeInboxId,
+      provider_account_id: "900000000000001",
+      phone_number_id: "900000000000002",
+    })
+    .onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing())
+    .execute();
+
   const server = createDeskServer({
     db,
     environment: "staging",
-    inboxId: "inbox-b3-probe",
+    inboxId: bridgeInboxId,
     env: bridgeEnv,
     now: clock,
     classifierTelemetry: rt.telemetry,
@@ -1691,7 +1703,7 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
         event_id: eventId,
         dedupe_key: `staging:bridge:${eventId}`,
         environment: "staging",
-        inbox_id: "inbox-b3-probe",
+        inbox_id: bridgeInboxId,
         provider: "meta_cloud_api",
         provider_account_id: "900000000000001",
         provider_message_id: `tg-${eventId}`,
@@ -1711,13 +1723,16 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
       },
     });
 
-    // Wait briefly for job to enqueue, then run one daemon poll tick over live HTTP
-    await new Promise((r) => setTimeout(r, 30));
-    const tick = await daemon.pollOnce();
+    // Poll daemon over live HTTP until the enqueued job is claimed & completed (bounded max 20 ticks).
+    let tick: { processed: boolean; jobId: string | null; outcome: string } = { processed: false, jobId: null, outcome: "idle" };
+    for (let i = 0; i < 20; i++) {
+      tick = await daemon.pollOnce();
+      if (tick.processed) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const receipt = await sinkPromise;
     assert.equal(tick.processed, true);
     assert.equal(tick.outcome, "ok");
-
-    const receipt = await sinkPromise;
     assert.ok(receipt !== null);
     assert.equal(receipt.status, "committed");
 
