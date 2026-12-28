@@ -1698,15 +1698,16 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
 
     const eventId = randomUUID();
     const convId = `conv_tg_bridge_${eventId.slice(0, 8)}`;
+    const providerMessageId = `wamid.BRIDGE_${eventId}`;
     const sinkPromise = sink({
       event: {
         event_id: eventId,
-        dedupe_key: `staging:bridge:${eventId}`,
+        dedupe_key: `staging:900000000000002:${providerMessageId}`,
         environment: "staging",
         inbox_id: bridgeInboxId,
         provider: "meta_cloud_api",
         provider_account_id: "900000000000001",
-        provider_message_id: `tg-${eventId}`,
+        provider_message_id: providerMessageId,
         signature_verified: true,
         worker_ref: `worker:bridge_${eventId.slice(0, 8)}`,
         conversation_id: convId,
