@@ -194,7 +194,7 @@ export interface ResolvedClassifierRuntime {
  * - Default mode is "off" (zero Ollama or bridge calls even if MODEL_PROVIDER is set).
  * - Permitted providers:
  *   1) "ollama": local loopback Ollama only.
- *   2) "local_bridge": outbound-polled PC Ollama bridge, STRICTLY shadow-only + LLM_BRIDGE_TOKEN >= 16 chars.
+ *   2) "local_bridge": outbound-polled PC Ollama bridge (shadow or on) with LLM_BRIDGE_TOKEN >= 16 chars.
  * - No hosted fallback is ever accepted.
  */
 export function resolveClassifierRuntimeFromEnv(
@@ -241,17 +241,6 @@ export function resolveClassifierRuntimeFromEnv(
   }
 
   if (rawProvider === "local_bridge") {
-    // Safety guardrail: local PC bridge is strictly SHADOW-ONLY (never modifies live worker replies).
-    if (mode !== "shadow") {
-      const telemetry = new ClassifierTelemetry({
-        mode,
-        provider: "none",
-        model: null,
-        timeoutMs: bridgeJobTimeoutMs,
-        initialError: "unsupported_provider",
-      });
-      return { mode, provider: null, telemetry, bridgeHub: null };
-    }
     if (!hasValidBridgeToken) {
       const telemetry = new ClassifierTelemetry({
         mode,
@@ -270,7 +259,7 @@ export function resolveClassifierRuntimeFromEnv(
       now: opts.now,
     });
     const telemetry = new ClassifierTelemetry({
-      mode: "shadow",
+      mode,
       provider: "local_bridge",
       model,
       timeoutMs: bridgeJobTimeoutMs,
@@ -281,11 +270,11 @@ export function resolveClassifierRuntimeFromEnv(
       timeoutMs: bridgeJobTimeoutMs,
       onOutcome: (entry) => telemetry.recordBridgeOutcome(entry),
     });
-    return { mode: "shadow", provider, telemetry, bridgeHub };
+    return { mode, provider, telemetry, bridgeHub };
   }
 
   if (rawProvider !== "ollama") {
-    // No hosted fallback — only loopback Ollama or shadow-only local_bridge is permitted (D5 / ADR-002).
+    // No hosted fallback — only loopback Ollama or local_bridge is permitted (D5 / ADR-002).
     const telemetry = new ClassifierTelemetry({
       mode,
       provider: "none",
@@ -349,17 +338,8 @@ export function resolveClassifierHealthFromEnv(
     }).snapshot();
   }
   if (rawProvider === "local_bridge") {
-    if (mode !== "shadow") {
-      return new ClassifierTelemetry({
-        mode,
-        provider: "none",
-        model: null,
-        timeoutMs: bridgeJobTimeoutMs,
-        initialError: "unsupported_provider",
-      }).snapshot();
-    }
     return new ClassifierTelemetry({
-      mode: "shadow",
+      mode,
       provider: "local_bridge",
       model,
       timeoutMs: bridgeJobTimeoutMs,
