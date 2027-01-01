@@ -2,13 +2,13 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning (`/speckit-plan`)
 **Created**: 2026-12-28
-**Updated**: 2027-01-01 (Blocker resolution pass following independent audit + Luke decisions `S06-DEC-01`..`S06-DEC-03`)
+**Updated**: 2027-01-01 (ENG-04 4-point precision & decision pass `S06-DEC-01`..`S06-DEC-04`)
 **Feature**: [specs/006-classifier-precision-intake-gaps/spec.md](../spec.md)
 
 ## Content Quality
 
 - [x] Grounded in verified codebase truth on `baac1dbcebecae35b92db0bfdf11e5a994cf95ae` and reported 07:31 CET (`06:31 UTC`) live staging incident with zero worker text, tokens, raw IDs, live hostnames, or VPS IPs (`A17` compliant)
-- [x] Luke's explicit 2027-01-01 owner decisions recorded (`S06-DEC-01` veto-only confidence override of Spec 003, `S06-DEC-02` `OD-2` pre-case max 1 Q preserved, `S06-DEC-03` `OD-3` narrowly amended for case-already-open approved operational topic cards max 3 Qs)
+- [x] Luke's explicit 2027-01-01 owner decisions recorded (`S06-DEC-01` veto-only confidence override of Spec 003, `S06-DEC-02` `OD-2` pre-case max 1 Q preserved, `S06-DEC-03` `OD-3` narrowly amended for case-already-open approved non-welfare/non-medical operational topic cards max 3 Qs, `S06-DEC-04` `llm_understanding_traces` writes only when `CLASSIFIER_MODE` is `shadow`/`on`)
 - [x] All mandatory `spec-template` sections completed (`Owner Decisions`, `User Scenarios & Testing`, `Requirements`, `Key Entities`, `Delivery Slices`, `Acceptance Criteria & Eval Gate`, `Success Criteria`, `Assumptions`)
 - [x] Synthetic examples only throughout
 
@@ -16,9 +16,9 @@
 
 - [x] **Blocker 1 (PC Bridge Protocol):** 8-field → 9-field (`confidence`) + optional opaque `recent_faq_context`, `v1`/`v2` protocol negotiation, explicit PC-daemon-first rollout order, and fail-closed `old daemon/new VPS` & `new daemon/old VPS` behavior (zero `100% bad_shape` lockout) specified (`FR-005`, Edge Cases)
 - [x] **Blocker 2 (Intake Coexistence):** Pre-case `clarify_for_faq` (`OD-2`, `case_id=null`, max 1 Q) vs narrowed operational `post_case_triage` (`OD-3` amended, case opened before Q1, max 3 Qs, `CLASSIFIER_MODE=on` allowed), `decision-gate.ts` precedence, `SUP-06`, `CLASSIFIER_TOPICS` `+ "ppe"`, per-`(card_id, step)` `telegram-buttons.ts` mapping, and timeout/double-text/`I4`/kill-switch behavior specified (`FR-012`, `FR-013`)
-- [x] **Blocker 3 (Bot-Only `unknown`):** Staff Desk Board `unknown_replies` + `POST /api/replies/:id/reconcile` cover both `desk_staff_replies` and bot-only `persistence_effects` (`case_id IS NULL`), `unknown_count` + `bot_only_unknown_count` exposed in runtime status, redacted diagnostic categories strictly outside frozen `reply.schema.json` envelope, alert clearable by operator (`FR-007`)
-- [x] **Blocker 4 (Migration `0014` Full DDL):** `confidence` + `correction_detected`, all 3 `CHECK` updates (`llm_understanding_traces.topic` `+ 'ppe'`, `llm_understanding_traces.reason_code` `+ 'low_confidence', 'topic_card_mismatch'`, `case_intake_sessions.topic` `+ 'ppe', 'contract'`), existing-row safety, and reversible `down.sql` path specified (`FR-002`)
-- [x] **Blocker 5 (Wrong-Card / Silence Holes + `FR-015` RBAC + Eval):** Explicit PPE/work-gear guard/topic blocking `FAQ-FIRST-DAY` misrouting, non-hardcoded intent/registry Topic-to-Card Lock, 5-minute correction window covering `pending`/`sending`/`accepted`/`sent`/`delivered`/`read`/`unknown` FAQs (excluding `suppressed`/`failed` and `callback_solved` with `to_regclass` guard), pinned `decision-gate.ts` precedence, `FR-015` `I7` RBAC for `case_id IS NULL` (`sick`/`restricted_welfare` excluded, `pay` → `payroll`, null-case → `intake`), and eval gates `E-01` (PPE), `E-07` (multi-turn correction), & `E-09` (confidence calibration) specified
+- [x] **Blocker 3 (Bot-Only & Case-Linked Bot `unknown`):** Staff Desk Board `unknown_replies` (`loadScopedDeskState`) + `POST /api/replies/:id/reconcile` cover `desk_staff_replies` and `persistence_effects` joined via `persistence_case_events` → `persistence_cases.queue` (case-linked follows `pc.queue` RBAC; only `pce.case_id IS NULL` is bot-only `intake`-gated), preview from `persistence_decisions.envelope->>'text'`, `^wamid\.` enforced on `accepted`, `unknown_count` + `bot_only_unknown_count` exposed in runtime status, redacted diagnostic categories strictly outside frozen `reply.schema.json` envelope (`FR-007`)
+- [x] **Blocker 4 (Migration `0014` Full DDL + Health Probe + Startup):** `confidence` + `correction_detected`, all 3 `CHECK` updates (`llm_understanding_traces.topic` `+ 'ppe'`, `llm_understanding_traces.reason_code` `+ 'low_confidence', 'topic_card_mismatch', 'correction_detected'`, `case_intake_sessions.topic` `+ 'ppe', 'contract'`), `admin-health.ts` `MIGRATION_TABLE_CHECKS` `information_schema.columns` probe for `confidence` (never reporting applied when `0014` unapplied), `vps-start.ts` `ensureAllBaseMigrations()` wiring, and reversible `down.sql` path (`FR-002`)
+- [x] **Blocker 5 (Wrong-Card / Silence / `FR-011` / `FR-015` / Eval):** Explicit PPE/work-gear guard/topic blocking `FAQ-FIRST-DAY`, intent/registry Topic-to-Card Lock requiring explicit registry entry before auto-serve + `/faqs` staff warning for unregistered intents (`FR-004`), 5-min correction window covering `pending`/`sending`/`accepted`/`sent`/`delivered`/`read`/`unknown` FAQs (excluding `suppressed`/`failed` and `callback_solved`), `FR-011` `CLASSIFIER_MODE` trace write rules (`off` = 0 trace rows; `shadow` never alters worker reply; `provider='rules'`/`model='deterministic_correction'`/`reason_code='correction_detected'`), `FR-015` `I7` RBAC resolving case via `COALESCE(t.case_id, pce.case_id)` + `COALESCE(pc.queue, ...) IN allowedQueues` (incl. `safety`, excluding `sick`/`restricted_welfare`, `pay` → `payroll`, unlinked → `intake`), and eval gates `E-01`, `E-07`, `E-09`
 
 ## Feature Readiness
 
@@ -27,4 +27,4 @@
 
 ## Notes
 
-- All 5 audit blockers + `FR-015` RBAC + eval gates closed in spec text. Ready for independent re-review of exact new PR #83 HEAD and Luke approval before `/speckit-plan`.
+- All 5 audit blockers + ENG-04 4-point precision fixes + `S06-DEC-01`..`S06-DEC-04` closed in spec text. Ready for fresh ENG-04 delta re-check on exact new PR #83 HEAD and Luke approval before `/speckit-plan`.
