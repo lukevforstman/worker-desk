@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning (`/speckit-plan`)
 **Created**: 2026-12-28
-**Updated**: 2027-01-01 (ENG-04 4-point precision & decision pass `S06-DEC-01`..`S06-DEC-04`)
+**Updated**: 2027-01-02 (P1–P5 live-phone acceptance/eval addendum; preserving all 4 ENG-04 fixes & `S06-DEC-01`..`S06-DEC-04`)
 **Feature**: [specs/006-classifier-precision-intake-gaps/spec.md](../spec.md)
 
 ## Content Quality
@@ -20,6 +20,13 @@
 - [x] **Blocker 4 (Migration `0014` Full DDL + Health Probe + Startup):** `confidence` + `correction_detected`, all 3 `CHECK` updates (`llm_understanding_traces.topic` `+ 'ppe'`, `llm_understanding_traces.reason_code` `+ 'low_confidence', 'topic_card_mismatch', 'correction_detected'`, `case_intake_sessions.topic` `+ 'ppe', 'contract'`), `admin-health.ts` `MIGRATION_TABLE_CHECKS` `information_schema.columns` probe for `confidence` (never reporting applied when `0014` unapplied), `vps-start.ts` `ensureAllBaseMigrations()` wiring, and reversible `down.sql` path (`FR-002`)
 - [x] **Blocker 5 (Wrong-Card / Silence / `FR-011` / `FR-015` / Eval):** Explicit PPE/work-gear guard/topic blocking `FAQ-FIRST-DAY`, intent/registry Topic-to-Card Lock requiring explicit registry entry before auto-serve + `/faqs` staff warning for unregistered intents (`FR-004`), 5-min correction window covering `pending`/`sending`/`accepted`/`sent`/`delivered`/`read`/`unknown` FAQs (excluding `suppressed`/`failed` and `callback_solved`), `FR-011` `CLASSIFIER_MODE` trace write rules (`off` = 0 trace rows; `shadow` never alters worker reply; `provider='rules'`/`model='deterministic_correction'`/`reason_code='correction_detected'`), `FR-015` `I7` RBAC resolving case via `COALESCE(t.case_id, pce.case_id)` + `COALESCE(pc.queue, ...) IN allowedQueues` (incl. `safety`, excluding `sick`/`restricted_welfare`, `pay` → `payroll`, unlinked → `intake`), and eval gates `E-01`, `E-07`, `E-09`
 
+- [x] **Live Phone Addendum (`P1`–`P5`, 2027-01-01):**
+  - `P1` (`FR-018`, `E-01`, `E-09`): Ambiguous salary/pay questions (`"Where is my salary?"`) clarify (`INTAKE-CLARIFY-PAY-V1`) or escalate to human (`SUP-02`/`SUP-11`) before guessing `FAQ-PAY-DAY`, with pinned eval rows;
+  - `P2` (`FR-019`, `E-10`): Expired (`> 15 min`) or superseded `Solved`/`Human` buttons fail closed with clear approved worker ack, cleared markup, and `0` state corruption / duplicate cases;
+  - `P3` (`FR-020`, `E-10`): Minimal Desk status badge shows `Needs staff` / `Bot paused` (never `Bot answering`) on unclaimed human handoff cases or paused bot (zero Spec 005 redesign);
+  - `P4` (`FR-021`, `E-10`): Minimal Desk visibility shows worker `Solved` outcome + timestamp in thread and `Solved` filter chip + count reusing `desk_telegram_updates` within `I7` RBAC;
+  - `P5` (`FR-022`, `E-11`): Head-to-head `temp=0` 3-run A/B eval of custom `worker-desk-qwen` vs base `qwen3:8b` on exact 9-field schema (wrong-card, unknown, latency, consistency) required before any bridge model swap + explicit Luke approval
+
 ## Feature Readiness
 
 - [x] Slices `6A`, `6B`, and `6C` map cleanly to small, independently testable, reversible PRs with safe rollback flags (`CLASSIFIER_MODE=off`, `INTAKE_CONVERSATION_ENABLED=false`)
@@ -27,4 +34,4 @@
 
 ## Notes
 
-- All 5 audit blockers + ENG-04 4-point precision fixes + `S06-DEC-01`..`S06-DEC-04` closed in spec text. Ready for fresh ENG-04 delta re-check on exact new PR #83 HEAD and Luke approval before `/speckit-plan`.
+- All 5 audit blockers + ENG-04 4-point precision fixes + `S06-DEC-01`..`S06-DEC-04` + live-phone findings `P1`–`P5` closed in spec text. Ready for fresh ENG-04 delta re-check on exact new PR #83 HEAD and Luke approval before `/speckit-plan`.
