@@ -128,6 +128,12 @@ const BSUIDS = [
   "BSUID-PNY-DBLTK",
   "BSUID-PNY-DBLKS",
   "BSUID-PNY-EXPPOST",
+  "BSUID-6C-PPE1",
+  "BSUID-6C-PPE2",
+  "BSUID-6C-PPE3",
+  "BSUID-6C-PPE4",
+  "BSUID-6C-PPE5",
+  "BSUID-6C-PPE6",
 ];
 
 const metaConfig: MetaAdapterConfig = {
@@ -2193,4 +2199,229 @@ test("15. ENG-04 Blocker 1 & Blocker 2 PG proofs: pre-sweep expired session (sta
   for (const c of await db.selectFrom("persistence_cases").select(["envelope"]).where("state", "=", "open").execute()) {
     assert.equal(validateCaseContract(c.envelope), true, `case.schema.json violation: ${JSON.stringify(validateCaseContract.errors)}`);
   }
+});
+
+test("Spec 006 Slice 6C (T033 PG): INTAKE-PPE-V1 (SUP-06) under CLASSIFIER_MODE=on — case opened before Q1, 3 steps, all 6 interrupts, and OD-2/OD-3 coexistence", async () => {
+  const { migrateClassifierPrecisionAndPpeIntake } = await import("../core/persistence/database.ts");
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
+  const ctrl6c = await getAutomationControl(db, "staging");
+  if (!ctrl6c.automation_enabled) {
+    await setAutomationEnabled(db, {
+      environment: "staging",
+      automation_enabled: true,
+      expected_version: ctrl6c.version,
+      actor: "staff-joost",
+      at: currentNow.toISOString(),
+    });
+  }
+
+  const ppeCard = APPROVED_INTAKE_CARDS.find((c) => c.card_id === "INTAKE-PPE-V1");
+  assert.ok(ppeCard, "INTAKE-PPE-V1 must be registered in APPROVED_INTAKE_CARDS");
+
+  const fakeModel: ModelProvider = {
+    name: "ollama:qwen3:8b",
+    async classify() {
+      return {
+        type: "unknown",
+        topic: "other",
+        card_id: null,
+        needs_intake: false,
+        intake_question_id: null,
+        language: "en",
+        risk_flags: [],
+        reason_code: "no_matching_card",
+        confidence: 0.4,
+      };
+    },
+  };
+  const ingressOn = await makeIngress(true, { classifier: { mode: "on", provider: fakeModel } });
+  const sent: OutboundSendRequest[] = [];
+
+  // 1. Happy path: PPE request opens SUP-06 operations case BEFORE Q1, runs 3 steps, completes cleanly (0 duplicate cases)
+  await ingressOn(
+    signedMeta(makeTextPayload("wamid.6C_PPE1_1", "BSUID-6C-PPE1", "I need safety shoes and a helmet for my shift")),
+  );
+  const ev1 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.6C_PPE1_1")
+    .executeTakeFirstOrThrow();
+  const casesAfterQ1 = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", ev1.conversation_id)
+    .execute();
+  assert.equal(casesAfterQ1.length, 1, "SUP-06 case must be open BEFORE Q1");
+  assert.equal(casesAfterQ1[0]!.sup_id, "SUP-06");
+  assert.equal(casesAfterQ1[0]!.queue, "operations");
+
+  const sess1 = await db
+    .selectFrom("case_intake_sessions")
+    .selectAll()
+    .where("conversation_id", "=", ev1.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(sess1.card_id, "INTAKE-PPE-V1");
+  assert.equal(sess1.topic, "ppe");
+  assert.equal(sess1.mode, "post_case_triage");
+  assert.equal(sess1.case_id, casesAfterQ1[0]!.case_id);
+  assert.equal(sess1.status, "active");
+  assert.equal(sess1.current_step, 1);
+  assert.equal(sess1.max_steps, 3);
+
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)?.text, ppeCard.questions[0]!.prompt);
+
+  // Step 1 answer -> Q2
+  currentNow = new Date(currentNow.getTime() + 30_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE1_2", "BSUID-6C-PPE1", "🥾 Safety shoes")));
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)?.text, ppeCard.questions[1]!.prompt);
+
+  // Step 2 answer -> Q3
+  currentNow = new Date(currentNow.getTime() + 30_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE1_3", "BSUID-6C-PPE1", "43")));
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)?.text, ppeCard.questions[2]!.prompt);
+
+  // Step 3 answer -> completed + handoff_text
+  currentNow = new Date(currentNow.getTime() + 30_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE1_4", "BSUID-6C-PPE1", "📅 Tomorrow")));
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)?.text, ppeCard.handoff_text);
+
+  const sess1Done = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status"])
+    .where("session_id", "=", sess1.session_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(sess1Done.status, "completed");
+  const answers1 = await db
+    .selectFrom("case_intake_answers")
+    .selectAll()
+    .where("session_id", "=", sess1.session_id)
+    .orderBy("step", "asc")
+    .execute();
+  assert.equal(answers1.length, 3);
+  assert.equal(
+    (await db.selectFrom("persistence_cases").selectAll().where("conversation_id", "=", ev1.conversation_id).execute()).length,
+    1,
+    "Full 3-step PPE intake must produce 0 duplicate cases",
+  );
+
+  // 2. Interrupt: skip stops session cleanly while keeping open SUP-06 case
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE2_1", "BSUID-6C-PPE2", "I need gloves for work")));
+  await dispatchAll(sent);
+  currentNow = new Date(currentNow.getTime() + 30_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE2_2", "BSUID-6C-PPE2", "skip")));
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)?.text, INTAKE_SKIP_HANDOFF_TEXT);
+  const ev2 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.6C_PPE2_1")
+    .executeTakeFirstOrThrow();
+  const sess2 = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status"])
+    .where("conversation_id", "=", ev2.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(sess2.status, "stopped_by_worker");
+
+  // 3. Interrupt: 15s rapid double-text merges without duplicate case
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE3_1", "BSUID-6C-PPE3", "I need safety boots")));
+  currentNow = new Date(currentNow.getTime() + 5_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE3_2", "BSUID-6C-PPE3", "size 42 please")));
+  const ev3 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.6C_PPE3_1")
+    .executeTakeFirstOrThrow();
+  assert.equal(
+    (await db.selectFrom("persistence_cases").selectAll().where("conversation_id", "=", ev3.conversation_id).execute()).length,
+    1,
+    "15s double-text during PPE Q1 must create 0 duplicate cases",
+  );
+  await dispatchAll(sent);
+
+  // 4. Interrupt: I4 staff takeover stops session & suppresses pending follow_up
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE4_1", "BSUID-6C-PPE4", "I need a helmet")));
+  await dispatchAll(sent);
+  const ev4 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.6C_PPE4_1")
+    .executeTakeFirstOrThrow();
+  const case4 = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", ev4.conversation_id)
+    .executeTakeFirstOrThrow();
+  await claimCaseWithTakeover(db, {
+    case_id: case4.case_id,
+    expected_version: case4.version,
+    scope: {
+      environment: "staging",
+      inbox_id: "inbox-intake-staging",
+      actor: "staff-elvijs",
+      allowedQueues: ["intake", "operations"],
+    },
+    at: currentNow.toISOString(),
+  });
+  const sess4 = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status"])
+    .where("conversation_id", "=", ev4.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(sess4.status, "stopped_by_takeover");
+
+  // 5. Interrupt: 15m silent timeout (0 timeout nag sent)
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE5_1", "BSUID-6C-PPE5", "I need a high-vis vest")));
+  await dispatchAll(sent);
+  const ev5 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.6C_PPE5_1")
+    .executeTakeFirstOrThrow();
+  const sendsBeforeTimeout = sent.length;
+  currentNow = new Date(currentNow.getTime() + INTAKE_TIMEOUT_MS + 5_000);
+  const timer = createDispatchTimer({
+    db,
+    intervalMs: 30_000,
+    channels: [{ channel: "whatsapp", sender: async (req) => { sent.push(req); return { ok: true, provider_message_id: `wamid.OUT_${randomUUID()}` }; } }],
+    now: () => currentNow,
+  });
+  await timer.runOnce();
+  timer.stop();
+  const sess5 = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status"])
+    .where("conversation_id", "=", ev5.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(sess5.status, "timed_out");
+  assert.equal(sent.length, sendsBeforeTimeout, "15m timeout must be silent (0 timeout nag)");
+
+  // 6. Interrupt: mid-intake safety preemption wins immediately (Call 112) & kill-switch OFF stops intake
+  currentNow = new Date(currentNow.getTime() + 60_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE6_1", "BSUID-6C-PPE6", "I need safety shoes")));
+  await dispatchAll(sent);
+  currentNow = new Date(currentNow.getTime() + 20_000);
+  await ingressOn(signedMeta(makeTextPayload("wamid.6C_PPE6_2", "BSUID-6C-PPE6", "I fell and am bleeding at work")));
+  await dispatchAll(sent);
+  assert.equal(sent.at(-1)?.kind, "safety");
+  assert.equal(sent.at(-1)?.text, SAFETY_112_NOTICE_TEXT);
+  const ev6 = await db
+    .selectFrom("persistence_events")
+    .select(["conversation_id"])
+    .where("dedupe_key", "=", "staging:900000000000002:wamid.6C_PPE6_1")
+    .executeTakeFirstOrThrow();
+  const sess6 = await db
+    .selectFrom("case_intake_sessions")
+    .select(["status"])
+    .where("conversation_id", "=", ev6.conversation_id)
+    .executeTakeFirstOrThrow();
+  assert.equal(sess6.status, "preempted_by_policy");
 });

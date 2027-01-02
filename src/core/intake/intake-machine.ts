@@ -53,6 +53,8 @@ export interface Turn1IntakeInput {
   globalAutomationEnabled: boolean;
   conversationAutomationState: "auto" | "human";
   supId: string;
+  /** Optional classifier mode; when "on", only operational cards with allowedWithClassifierOn=true run (S06-DEC-03). */
+  classifierMode?: "off" | "shadow" | "on";
   attachmentPresent?: boolean;
   localeHint?: string | null;
   contextLocale?: string | null;
@@ -164,6 +166,9 @@ export function evaluateTurn1Intake(input: Turn1IntakeInput): Turn1IntakePlan | 
 
   const card = getIntakeCardForSupId(input.supId);
   if (!card) return null;
+  if (input.classifierMode === "on" && card.allowedWithClassifierOn !== true) {
+    return null;
+  }
 
   const firstQuestion = card.questions[0];
   if (!firstQuestion) return null;

@@ -69,6 +69,11 @@
       faqSaved: "Saved {id} ({lang}).", faqImported: "Imported {n} answer(s) as Draft.",
       faqSaveFailed: "Could not save the answer.", faqImportFailed: "Import refused.",
       faqSummary: "{live} of {answers} live · bot sends {sent} · {topics} topics",
+      faqGapsTitle: "FAQ Gaps (read-only)",
+      faqGapsNote: "Redacted counts only (no worker text, restricted welfare/sick excluded, no auto-publish).",
+      faqGapsEmpty: "No unanswered topic gaps recorded for your queues yet.",
+      faqGapsCount: "{n}×",
+      faqGapsCorrections: "{n} correction(s)",
       faqLangGroup: "Show answers in", faqLangAll: "All",
       faqSynthAll: "Test answers. These are example texts for the trial, not your company's rules. Workers on the test numbers do get them.",
       faqSynthSome: "{n} of {t} answers are test answers: example texts for the trial, not your company's rules.",
@@ -439,6 +444,11 @@
       faqSaved: "{id} ({lang}) opgeslagen.", faqImported: "{n} antwoord(en) geïmporteerd als Concept.",
       faqSaveFailed: "Antwoord opslaan is niet gelukt.", faqImportFailed: "Import geweigerd.",
       faqSummary: "{live} van {answers} live · bot stuurt {sent} · {topics} onderwerpen",
+      faqGapsTitle: "FAQ-hiaten (alleen-lezen)",
+      faqGapsNote: "Alleen geanonimiseerde tellingen (geen tekst van medewerkers, ziekte/welzijn uitgesloten, geen automatische publicatie).",
+      faqGapsEmpty: "Nog geen onbeantwoorde onderwerphiaten voor jouw wachtrijen.",
+      faqGapsCount: "{n}×",
+      faqGapsCorrections: "{n} correctie(s)",
       faqLangGroup: "Toon antwoorden in", faqLangAll: "Alle",
       faqSynthAll: "Testantwoorden. Dit zijn voorbeeldteksten voor de proef, geen regels van jullie bedrijf. Medewerkers op de testnummers krijgen ze wel.",
       faqSynthSome: "{n} van {t} antwoorden zijn testantwoorden: voorbeeldteksten voor de proef, geen regels van jullie bedrijf.",
@@ -820,6 +830,7 @@
     llmLoading: false,
     llmError: false,
     faqData: null,
+    faqGaps: null,
     faqSearch: "",
     faqLang: "en", // language filter for the FAQ list: "all" or a locale code; a fresh page starts on English, the language the bot sends
     faqReview: null, // { key, body, before } while the moderator checks a change before saving
@@ -1413,9 +1424,13 @@
       state.faqReview = null;
       state.faqEdit = null;
     }
-    const data = await api("/api/faqs");
+    const [data, gapsData] = await Promise.all([
+      api("/api/faqs"),
+      api("/api/faqs/gaps").catch(() => ({ gaps: [], excluded_restricted: true })),
+    ]);
     if (seq !== faqSeq) return;
     state.faqData = data;
+    state.faqGaps = gapsData && Array.isArray(gapsData.gaps) ? gapsData : { gaps: [], excluded_restricted: true };
     const all = state.faqData?.cards || [];
     if (state.selectedFaqKey && !all.some((c) => faqKeyOf(c) === state.selectedFaqKey)) {
       state.selectedFaqKey = all[0] ? faqKeyOf(all[0]) : null;
@@ -2350,6 +2365,25 @@
         </div>`
       : "";
 
+    const gapRows = (state.faqGaps && Array.isArray(state.faqGaps.gaps)) ? state.faqGaps.gaps : [];
+    const faqGapsSection =
+      `<section class="dk-card dk-faq-gaps" id="dkFaqGaps" aria-label="${esc(L().faqGapsTitle)}">
+        <div class="dk-lhead-top">
+          <h3>${esc(L().faqGapsTitle)}</h3>
+          <span class="dk-note">${esc(String(gapRows.length))}</span>
+        </div>
+        <p class="dk-note">${esc(L().faqGapsNote)}</p>
+        ${gapRows.length === 0
+          ? `<p class="dk-note">${esc(L().faqGapsEmpty)}</p>`
+          : `<ul class="dk-faq-gaps-list">${gapRows.map((g) => {
+              const corr = Number(g.correction_count || 0) > 0
+                ? ` · ${esc(fmt(L().faqGapsCorrections, { n: g.correction_count }))}`
+                : "";
+              const when = g.last_seen_at ? ` · ${esc(String(g.last_seen_at).slice(0, 10))}` : "";
+              return `<li class="dk-faq-gap-row"><strong>${esc(g.topic)}</strong> <code>${esc(g.reason_code)}</code> — <span>${esc(fmt(L().faqGapsCount, { n: g.occurrence_count }))}${corr}${when}</span></li>`;
+            }).join("")}</ul>`}
+      </section>`;
+
     $("#dkList").innerHTML =
       `<div class="dk-lhead dk-fhead">
         <div class="dk-lhead-top">
@@ -2366,6 +2400,7 @@
       ${synthBanner}
       ${expiryBanner}
       ${conflictBanner}
+      ${faqGapsSection}
       <div class="dk-rows dk-frows" id="dkFaqRows" role="list" aria-label="${esc(L().faqTitle)}">${faqRowsHtml()}</div>`;
 
     $("#dkFaqSearch").oninput = (e) => { state.faqSearch = e.target.value; renderFaqRows(); };

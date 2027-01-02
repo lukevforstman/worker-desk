@@ -1551,3 +1551,188 @@ test("Spec 006 Slice 6B (T025 PG): P4 Solved feedback surfaces cb_solved:<update
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Spec 006 Slice 6C (T034 PG): GET /api/faqs/gaps enforces COALESCE(t.case_id, pce.case_id) I7 RBAC across joost/elvijs/dorine, excludes sick/restricted_welfare, and leaks 0 PII", async () => {
+  assert.ok(db);
+  const database = db;
+  await resetDb();
+  const {
+    migrateCaseIntakeSessions,
+    migrateClarifyingIntakePrecase,
+    migrateLlmUnderstandingTraces,
+    migrateClassifierPrecisionAndPpeIntake,
+  } = await import("../core/persistence/database.ts");
+  await migrateCaseIntakeSessions(database, "up");
+  await migrateClarifyingIntakePrecase(database, "up");
+  await migrateLlmUnderstandingTraces(database, "up");
+  await migrateClassifierPrecisionAndPpeIntake(database, "up");
+
+  const server = createDeskServer({
+    db: database,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    env: {
+      DESK_ADMIN_USERNAME: "deskadmin",
+      DESK_ADMIN_PASSWORD: "test-admin-password-6c",
+    },
+    now: () => new Date("2027-01-02T12:00:00.000Z"),
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const elvijs = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "elvijs", password: "elvijs" } })).cookie!;
+    const dorine = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "dorine", password: "dorine" } })).cookie!;
+    const admin = (
+      await apiReq(baseUrl, "/api/auth/login", {
+        method: "POST",
+        body: { username: "deskadmin", password: "test-admin-password-6c" },
+      })
+    ).cookie!;
+
+    // Auth & method boundaries
+    assert.equal((await apiReq(baseUrl, "/api/faqs/gaps")).status, 401);
+    assert.equal((await apiReq(baseUrl, "/api/faqs/gaps", { cookie: admin })).status, 403);
+    assert.equal((await apiReq(baseUrl, "/api/faqs/gaps", { method: "POST", cookie: joost, body: {} })).status, 404);
+
+    // Seed conversations, events, decisions, cases, case_events, and redacted llm_understanding_traces
+    const seedCaseAndTrace = async (opts: {
+      tag: string;
+      topic: string;
+      reasonCode: string;
+      riskFlags?: string[];
+      correctionDetected?: boolean;
+      queue: "intake" | "operations" | "payroll" | "safety" | "restricted_welfare" | null;
+      linkViaCaseEventOnly?: boolean;
+      at: string;
+    }) => {
+      const convId = `conv_gap_${opts.tag}`;
+      const evId = `eeeeeeee-0000-4000-8000-${opts.tag.padStart(12, "0")}`;
+      const actId = `dddddddd-0000-4000-8000-${opts.tag.padStart(12, "0")}`;
+      const traceId = `ffffffff-0000-4000-8000-${opts.tag.padStart(12, "0")}`;
+      const caseId = opts.queue ? `cccccccc-0000-4000-8000-${opts.tag.padStart(12, "0")}` : null;
+      await database
+        .insertInto("persistence_conversations")
+        .values({ conversation_id: convId, environment: "local", inbox_id: inbox.inbox_id, worker_ref: `worker:gap_${opts.tag}` })
+        .onConflict((oc) => oc.doNothing())
+        .execute();
+      await database
+        .insertInto("persistence_events")
+        .values({
+          event_id: evId,
+          environment: "local",
+          inbox_id: inbox.inbox_id,
+          worker_ref: `worker:gap_${opts.tag}`,
+          conversation_id: convId,
+          dedupe_key: `local:999:wamid.GAP_${opts.tag}`,
+          envelope: JSON.stringify({ event_id: evId, received_at: opts.at }),
+        })
+        .execute();
+      if (caseId && opts.queue) {
+        await database
+          .insertInto("persistence_decisions")
+          .values({
+            action_id: actId,
+            event_id: evId,
+            envelope: JSON.stringify({ action_id: actId, event_id: evId, conversation_id: convId, kind: "create_case" }),
+          })
+          .execute();
+        await database
+          .insertInto("persistence_cases")
+          .values({
+            case_id: caseId,
+            conversation_id: convId,
+            environment: "local",
+            inbox_id: inbox.inbox_id,
+            worker_ref: `worker:gap_${opts.tag}`,
+            sup_id: opts.queue === "payroll" ? "SUP-02" : opts.queue === "safety" ? "SUP-12" : opts.queue === "restricted_welfare" ? "SUP-08" : "SUP-06",
+            queue: opts.queue,
+            visibility: opts.queue === "payroll" || opts.queue === "restricted_welfare" ? "restricted" : "queue",
+            severity: opts.queue === "safety" ? "urgent" : "routine",
+            state: "open",
+            assignee: null,
+            version: 0,
+            next_update_due: null,
+            reopen_count: 0,
+            envelope: JSON.stringify({ case_id: caseId, state: "open" }),
+            created_at: opts.at,
+            updated_at: opts.at,
+          })
+          .execute();
+        await database
+          .insertInto("persistence_case_events")
+          .values({
+            environment: "local",
+            inbox_id: inbox.inbox_id,
+            worker_ref: `worker:gap_${opts.tag}`,
+            conversation_id: convId,
+            case_id: caseId,
+            event_id: evId,
+            action_id: actId,
+            created_at: opts.at,
+          })
+          .execute();
+      }
+      await sql`
+        INSERT INTO llm_understanding_traces
+          (trace_id, event_id, conversation_id, case_id, environment, mode, stage, provider, model,
+           msg_type, topic, card_id, needs_intake, intake_question_id, language, risk_flags,
+           reason_code, confidence, correction_detected, applied, final_outcome, error_code, latency_ms, created_at)
+        VALUES (
+          ${traceId}::uuid, ${evId}::uuid, ${convId}, ${opts.linkViaCaseEventOnly ? null : caseId},
+          'local', 'on', 'initial', 'ollama', 'qwen3:8b',
+          'unknown', ${opts.topic}, NULL, false, NULL, 'en', ${sql.val(opts.riskFlags ?? [])}::text[],
+          ${opts.reasonCode}, 0.450, ${opts.correctionDetected === true}, false, 'fallback', NULL, 250, ${opts.at}::timestamptz
+        )
+      `.execute(database);
+    };
+
+    // 1. PPE linked via t.case_id (operations) — 2 occurrences, 1 with correction_detected
+    await seedCaseAndTrace({ tag: "1", topic: "ppe", reasonCode: "no_matching_card", queue: "operations", at: "2027-01-02T11:00:00.000Z" });
+    await seedCaseAndTrace({ tag: "2", topic: "ppe", reasonCode: "no_matching_card", queue: "operations", correctionDetected: true, at: "2027-01-02T11:05:00.000Z" });
+    // 2. Pay linked ONLY via persistence_case_events (t.case_id = NULL, pce.case_id = payroll)
+    await seedCaseAndTrace({ tag: "3", topic: "pay", reasonCode: "low_confidence", queue: "payroll", linkViaCaseEventOnly: true, at: "2027-01-02T11:10:00.000Z" });
+    // 3. Safety linked to safety queue
+    await seedCaseAndTrace({ tag: "4", topic: "safety", reasonCode: "topic_card_mismatch", queue: "safety", at: "2027-01-02T11:15:00.000Z" });
+    // 4. Restricted / sick — MUST ALWAYS BE EXCLUDED even for Dorine!
+    await seedCaseAndTrace({ tag: "5", topic: "sick", reasonCode: "no_matching_card", queue: "restricted_welfare", at: "2027-01-02T11:20:00.000Z" });
+    await seedCaseAndTrace({ tag: "6", topic: "other", reasonCode: "no_matching_card", riskFlags: ["sick_medical"], queue: "intake", at: "2027-01-02T11:25:00.000Z" });
+    await seedCaseAndTrace({ tag: "7", topic: "housing", reasonCode: "no_matching_card", queue: "restricted_welfare", at: "2027-01-02T11:30:00.000Z" });
+    // 5. Unlinked (COALESCE(t.case_id, pce.case_id) IS NULL) -> intake-gated
+    await seedCaseAndTrace({ tag: "8", topic: "other", reasonCode: "out_of_scope_topic", queue: null, at: "2027-01-02T11:35:00.000Z" });
+
+    // Joost (intake, operations, payroll, safety): sees ppe (2, corr 1), pay (1), safety (1), unlinked other (1); ZERO sick/restricted_welfare!
+    const jRes = await apiReq(baseUrl, "/api/faqs/gaps", { cookie: joost });
+    assert.equal(jRes.status, 200);
+    assert.equal(jRes.json.excluded_restricted, true);
+    const jGaps = jRes.json.gaps as Array<{ topic: string; reason_code: string; occurrence_count: number; correction_count: number; last_seen_at: string }>;
+    const jPpe = jGaps.find((g) => g.topic === "ppe" && g.reason_code === "no_matching_card");
+    assert.ok(jPpe);
+    assert.equal(jPpe.occurrence_count, 2);
+    assert.equal(jPpe.correction_count, 1);
+    assert.ok(jGaps.some((g) => g.topic === "pay" && g.reason_code === "low_confidence"), "Joost must see payroll gap resolved via pce.case_id");
+    assert.ok(jGaps.some((g) => g.topic === "safety" && g.reason_code === "topic_card_mismatch"), "Joost must see safety gap");
+    assert.ok(jGaps.some((g) => g.topic === "other" && g.reason_code === "out_of_scope_topic"), "Joost must see unlinked intake gap");
+    assert.equal(jGaps.some((g) => g.topic === "sick" || g.topic === "housing"), false, "Sick/sick_medical/restricted_welfare must NEVER appear");
+    const jDump = JSON.stringify(jRes.json);
+    assert.equal(jDump.includes("worker:gap_"), false, "Zero worker_ref in FAQ gaps payload");
+    assert.equal(jDump.includes("conv_gap_"), false, "Zero conversation_id in FAQ gaps payload");
+    assert.equal(jDump.includes("cccccccc-"), false, "Zero case_id in FAQ gaps payload");
+
+    // Elvijs & Dorine: see ONLY ppe + unlinked other; ZERO pay, ZERO safety, ZERO sick/restricted_welfare!
+    for (const [label, cookie] of [["elvijs", elvijs], ["dorine", dorine]] as const) {
+      const r = await apiReq(baseUrl, "/api/faqs/gaps", { cookie });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.excluded_restricted, true);
+      const gaps = r.json.gaps as Array<{ topic: string; reason_code: string }>;
+      assert.ok(gaps.some((g) => g.topic === "ppe"), `${label} must see operations ppe gap`);
+      assert.ok(gaps.some((g) => g.topic === "other" && g.reason_code === "out_of_scope_topic"), `${label} must see unlinked intake gap`);
+      assert.equal(gaps.some((g) => g.topic === "pay"), false, `${label} must NEVER see payroll gap`);
+      assert.equal(gaps.some((g) => g.topic === "safety"), false, `${label} must NEVER see safety gap`);
+      assert.equal(gaps.some((g) => g.topic === "sick" || g.topic === "housing"), false, `${label} must NEVER see sick/restricted_welfare gap`);
+    }
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

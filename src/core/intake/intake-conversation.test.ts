@@ -63,7 +63,7 @@ test("ID-8: parseIntakeConversationEnabled defaults strictly false", () => {
 test("ID-1 & ID-7: all approved intake cards are synthetic, GDPR-clean, <= 280 chars, and have zero invented policy", () => {
   assert.equal(INTAKE_HARD_MAX_QUESTIONS, 3);
   assert.equal(INTAKE_TIMEOUT_MS, 15 * 60_000);
-  assert.equal(APPROVED_INTAKE_CARDS.length, 4);
+  assert.equal(APPROVED_INTAKE_CARDS.length, 5);
 
   const violations = validateAllApprovedIntakeCards();
   assert.deepEqual(violations, [], `Expected 0 GDPR/policy violations, got: ${JSON.stringify(violations)}`);

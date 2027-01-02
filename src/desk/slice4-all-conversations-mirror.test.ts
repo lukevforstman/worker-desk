@@ -810,3 +810,186 @@ test("Spec 006 Slice 6B (T025 UI): Desk & read-only Admin render Solved/Opgelost
   assert.match(adminJs, /has_solved_feedback/, "admin.js must support has_solved_feedback filter/badge");
   assert.match(adminJs, /mirrorFilterSolved/, "admin.js must localize Solved / Opgelost filter chip");
 });
+
+test("Spec 006 Slice 6C (T034/T039 UI): Staff Desk /faqs loads GET /api/faqs/gaps and renders compact read-only FAQ Gaps panel (EN & NL, zero auto-publish)", async () => {
+  const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
+  const gdprJs = readFileSync(new URL("../../desk/faq-gdpr-rules.cjs", import.meta.url), "utf8");
+  assert.match(deskJs, /\/api\/faqs\/gaps/, "desk.js must fetch GET /api/faqs/gaps");
+  assert.match(deskJs, /dkFaqGaps/, "desk.js must render FAQ Gaps container id=dkFaqGaps");
+  assert.match(deskJs, /faqGapsTitle/, "desk.js must localize FAQ Gaps title EN/NL");
+  assert.match(deskJs, /FAQ-hiaten/, "desk.js must include Dutch FAQ Gaps title");
+
+  // Run desk.js in sandboxed VM navigating to /faqs and verify rendered gap rows & zero auto-publish controls
+  const els = new Map<string, ReturnType<typeof makeEl>>();
+  const getEl = (sel: string) => {
+    if (!els.has(sel)) els.set(sel, makeEl(sel.replace(/^#/, "")));
+    return els.get(sel)!;
+  };
+  const langEn = { dataset: { lang: "en" }, setAttribute() {}, onclick: undefined as (() => void) | undefined };
+  const langNl = { dataset: { lang: "nl" }, setAttribute() {}, onclick: undefined as (() => void) | undefined };
+  const docListeners = new Map<string, Array<(e: unknown) => void>>();
+  const pending: Promise<unknown>[] = [];
+  let gapsRequested = false;
+
+  vm.runInNewContext(
+    `${gdprJs}\n${deskJs}`,
+    {
+      window: {
+        location: { pathname: "/faqs", search: "", hash: "" },
+        history: { replaceState() {}, pushState() {} },
+        addEventListener() {},
+        innerWidth: 1400,
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+      },
+      document: {
+        hidden: false,
+        visibilityState: "visible",
+        title: "",
+        activeElement: null,
+        querySelector: (s: string) => getEl(s),
+        querySelectorAll: (s: string) => (s === "[data-lang]" ? [langEn, langNl] : []),
+        addEventListener: (ev: string, fn: (e: unknown) => void) => {
+          const arr = docListeners.get(ev) ?? [];
+          arr.push(fn);
+          docListeners.set(ev, arr);
+        },
+        body: makeEl("body"),
+        documentElement: { lang: "en", dataset: {} },
+      },
+      localStorage: {
+        store: new Map<string, string>([["wd_desk_lang", "en"]]),
+        getItem(k: string) { return this.store.get(k) ?? null; },
+        setItem(k: string, v: string) { this.store.set(k, v); },
+        removeItem(k: string) { this.store.delete(k); },
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      fetch: (url: string) => {
+        const p = Promise.resolve().then(() => {
+          if (url === "/api/auth/me") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  authenticated: true,
+                  staff: { username: "joost", actor: "staff-joost", displayName: "Joost", role: "staff", allowedQueues: ["intake", "operations", "payroll", "safety"], canManageKillSwitch: true },
+                };
+              },
+            };
+          }
+          if (url === "/api/faqs") {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  environment: "staging",
+                  total_count: 1,
+                  servable_count: 1,
+                  conflicts: [],
+                  cards: [
+                    {
+                      card_id: "FAQ-PAY-DAY",
+                      sup_id: "SUP-01",
+                      intent: "pay_day",
+                      version: 1,
+                      locale: "en",
+                      status: "approved",
+                      text: "Weekly wages are paid on Friday.",
+                      aliases: ["when is payday"],
+                      policy_owner: "SYNTH",
+                      approved_by: "SYNTH",
+                      effective_from: "2026-12-08",
+                      review_by: "2027-03-08",
+                      fallback_queue: "payroll",
+                      synthetic: true,
+                      conflict: false,
+                      topic_registry_registered: true,
+                      allowed_topics: ["pay"],
+                    },
+                  ],
+                };
+              },
+            };
+          }
+          if (url === "/api/faqs/gaps") {
+            gapsRequested = true;
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  excluded_restricted: true,
+                  gaps: [
+                    {
+                      topic: "ppe",
+                      reason_code: "no_matching_card",
+                      occurrence_count: 4,
+                      correction_count: 1,
+                      last_seen_at: "2027-01-02T07:00:00.000Z",
+                    },
+                  ],
+                };
+              },
+            };
+          }
+          if (url.startsWith("/api/faqs/FAQ-PAY-DAY/en/history")) {
+            return { ok: true, status: 200, async json() { return { history: [] }; } };
+          }
+          if (url.startsWith("/api/cases")) {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return {
+                  staff_on_duty: true,
+                  automation_control: { automation_enabled: true, version: 1, updated_by: "staff-joost", updated_at: "2027-01-02T07:00:00.000Z" },
+                  counts: { open: 0, claimed: 0, waiting: 0, resolved: 0, overdue: 0, unknown_outbox: 0 },
+                  triage_counts: {},
+                  task_desk_groups: { overdue: [], due_today: [], waiting_on_worker: [], unassigned: [] },
+                  cases: [],
+                  tasks: [],
+                  staff_directory: [],
+                  controlled_tags: [],
+                  templates: [],
+                  unknown_replies: [],
+                  runtime_status: {},
+                };
+              },
+            };
+          }
+          return { ok: true, status: 200, async json() { return {}; } };
+        });
+        pending.push(p);
+        return p;
+      },
+      Date, Promise, Number, String, Boolean, Math, Error, RegExp, Object, Array, Set, Map, JSON,
+      encodeURIComponent, decodeURIComponent, console,
+    },
+    { filename: "desk/desk.js" },
+  );
+
+  for (let i = 0; i < 12; i += 1) {
+    await Promise.all(pending);
+    await new Promise((r) => setImmediate(r));
+  }
+
+  assert.equal(gapsRequested, true, "Opening /faqs must fetch GET /api/faqs/gaps");
+  const listHtml = getEl("#dkList").innerHTML;
+  assert.ok(listHtml.includes('id="dkFaqGaps"'), "/faqs must render #dkFaqGaps panel");
+  assert.ok(listHtml.includes("ppe"), "FAQ Gaps panel must display redacted topic");
+  assert.ok(listHtml.includes("no_matching_card"), "FAQ Gaps panel must display reason_code");
+  assert.ok(listHtml.includes("4"), "FAQ Gaps panel must display occurrence_count");
+  assert.equal(/auto-?publish/i.test(listHtml.replace(/no auto-?publish/gi, "")), false, "Must never expose auto-publish action");
+
+  // Switch to NL and confirm Dutch localization
+  langNl.onclick?.();
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.all(pending);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.ok(getEl("#dkList").innerHTML.includes("FAQ-hiaten"), "NL view must render Dutch FAQ Gaps heading");
+});

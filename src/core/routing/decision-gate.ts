@@ -775,9 +775,10 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
       };
     }
 
-    // OD-3: Park Spec 001 post_case_triage whenever classifierMode === "on" OR clarifySession is active!
+    // S06-DEC-03 (OD-3 narrowly amended): When classifierMode === "on", ONLY approved operational
+    // post_case_triage cards with allowedWithClassifierOn === true (e.g. INTAKE-PPE-V1 / SUP-06)
+    // may start after opening the human case; all other legacy post_case_triage cards stay parked.
     const postCasePlan =
-      classifierMode !== "on" &&
       !clarifySession &&
       intakeEnabled &&
       priorClose?.status !== "preempted_by_policy" &&
@@ -787,6 +788,7 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
             globalAutomationEnabled,
             conversationAutomationState,
             supId: caseDetails.sup_id,
+            classifierMode,
             attachmentPresent: event.attachment_present === true,
             localeHint: typeof event.locale_hint === "string" ? event.locale_hint : null,
             contextLocale: context?.locale ?? null,
@@ -1368,26 +1370,54 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
       const visibility = deriveCaseVisibility(guarded.queue);
       const hardStop = isModelHardStop(guarded.classification);
       const redactionOverride = deriveModelTranscriptRedaction(guarded.classification);
-      const sessionOp: SessionOp = clarifySession
-        ? {
-            kind: "complete_case",
-            sessionId: clarifySession.session.session_id,
-            status: hardStop ? "preempted_by_policy" : "completed",
-            linkCase: true,
-            // Never write restricted or hard-stop answers into case_intake_answers (I7/GDPR).
-            ...(!hardStop && visibility !== "restricted"
-              ? {
-                  recordAnswer: {
-                    step: 1,
-                    questionKey: getStep1QuestionKey(clarifySession.session.card_id),
-                    rawAnswerText: det.rawText,
-                  },
-                }
-              : {}),
-          }
-        : det.priorCloseOp;
-
       const isVetoedFaq = Boolean(guarded.veto_reason);
+
+      // S06-DEC-03 (FR-012): If the model classified an eligible operational request (e.g. SUP-06 PPE)
+      // on Turn 1 without a veto or hard stop, start its approved operational post_case_triage card on the new case.
+      const modelPostCasePlan =
+        !clarifySession &&
+        intakeEnabled &&
+        !hardStop &&
+        !isVetoedFaq &&
+        det.priorClose?.status !== "preempted_by_policy"
+          ? evaluateTurn1Intake({
+              intakeEnabled: true,
+              globalAutomationEnabled: freshGlobalAutomationEnabled,
+              conversationAutomationState: freshConversationAutomationState ?? "auto",
+              supId: guarded.sup_id,
+              classifierMode: "on",
+              rawText: det.rawText,
+              now,
+            })
+          : null;
+
+      const sessionOp: SessionOp = modelPostCasePlan
+        ? {
+            kind: "start_post_case",
+            card: modelPostCasePlan.card,
+            maxSteps: modelPostCasePlan.maxSteps,
+            expiresAt: modelPostCasePlan.expiresAt,
+            ...(det.priorClose ? { priorClose: det.priorClose } : {}),
+          }
+        : clarifySession
+          ? {
+              kind: "complete_case",
+              sessionId: clarifySession.session.session_id,
+              status: hardStop ? "preempted_by_policy" : "completed",
+              linkCase: true,
+              // Never write restricted or hard-stop answers into case_intake_answers (I7/GDPR).
+              ...(!hardStop && visibility !== "restricted"
+                ? {
+                    recordAnswer: {
+                      step: 1,
+                      questionKey: getStep1QuestionKey(clarifySession.session.card_id),
+                      rawAnswerText: det.rawText,
+                    },
+                  }
+                : {}),
+            }
+          : det.priorCloseOp;
+
       const isCorrection =
         guarded.veto_reason === "correction_blocks_second_faq" ||
         guarded.classification.reason_code === "correction_detected";
@@ -1404,7 +1434,7 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
         nextUpdateDue: null,
         notice: {
           kind: guarded.sup_id === "SUP-12" ? "safety" : "acknowledgment",
-          text: guarded.send_text,
+          text: modelPostCasePlan ? modelPostCasePlan.replyText : guarded.send_text,
         },
         sessionOp,
         trace: {

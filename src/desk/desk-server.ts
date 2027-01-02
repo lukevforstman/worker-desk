@@ -54,6 +54,7 @@ import {
   loadScopedConversationDetail,
   loadScopedConversations,
   loadScopedDeskState,
+  loadScopedFaqGaps,
   loadStaffDutyMap,
   reconcileUnknownReply,
   sendTemplateReplyGuarded,
@@ -869,6 +870,15 @@ export function createDeskServer(config: DeskServerConfig): Server {
 
         if (req.method === "GET" && path === "/api/faqs") {
           const result = await listFaqCards(db, environment, { now: now() });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/faqs/gaps") {
+          const result = await loadScopedFaqGaps(db, {
+            environment,
+            allowedQueues: staff.allowedQueues,
+          });
           sendJson(res, 200, result);
           return;
         }

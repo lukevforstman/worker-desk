@@ -3292,6 +3292,128 @@ export async function escalateConversationToCase(
   });
 }
 
+export interface RedactedFaqGapBucket {
+  topic: string;
+  reason_code: string;
+  occurrence_count: number;
+  correction_count: number;
+  last_seen_at: string;
+}
+
+export interface ScopedFaqGapsResult {
+  gaps: RedactedFaqGapBucket[];
+  excluded_restricted: true;
+}
+
+/**
+ * Loads strictly I7-scoped redacted FAQ Gap buckets from llm_understanding_traces
+ * (Spec 006 Slice 6C FR-015, DEC-04 — read-only, zero raw worker text/PII, zero auto-publish).
+ * Always excludes sick, sick_medical, and restricted_welfare rows even for welfare staff.
+ */
+export async function loadScopedFaqGaps(
+  db: Kysely<PersistenceDatabase>,
+  opts: {
+    environment: Environment;
+    allowedQueues: readonly CaseQueue[];
+  },
+): Promise<ScopedFaqGapsResult> {
+  const queues = opts.allowedQueues.filter((q) => q !== "restricted_welfare");
+  if (queues.length === 0) {
+    return { gaps: [], excluded_restricted: true };
+  }
+
+  const tableCheck = await sql<{ has_traces: boolean; has_correction_col: boolean }>`
+    SELECT
+      to_regclass('public.llm_understanding_traces') IS NOT NULL AS has_traces,
+      EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'llm_understanding_traces'
+          AND column_name = 'correction_detected'
+      ) AS has_correction_col
+  `.execute(db);
+
+  if (!tableCheck.rows[0]?.has_traces) {
+    return { gaps: [], excluded_restricted: true };
+  }
+
+  const hasCorrectionCol = tableCheck.rows[0]?.has_correction_col === true;
+  const corrExpr = hasCorrectionCol ? sql`COALESCE(t.correction_detected, false)` : sql`false`;
+
+  const res = await sql<{
+    topic: string;
+    reason_code: string;
+    occurrence_count: number;
+    correction_count: number;
+    last_seen_at: Date | string;
+  }>`
+    WITH scoped_traces AS (
+      SELECT DISTINCT ON (t.trace_id)
+        t.trace_id,
+        COALESCE(t.topic, 'other') AS topic,
+        COALESCE(t.reason_code, 'no_matching_card') AS reason_code,
+        ${corrExpr} AS correction_detected,
+        t.created_at,
+        COALESCE(t.case_id, pce.case_id) AS resolved_case_id,
+        pc.queue AS resolved_queue,
+        t.risk_flags
+      FROM llm_understanding_traces t
+      LEFT JOIN persistence_case_events pce ON pce.event_id = t.event_id
+      LEFT JOIN persistence_cases pc ON pc.case_id = COALESCE(t.case_id, pce.case_id)
+      WHERE t.environment = ${opts.environment}
+        AND (
+          t.reason_code IN (
+            'no_matching_card',
+            'out_of_scope_topic',
+            'low_confidence',
+            'topic_card_mismatch',
+            'correction_detected'
+          )
+          OR ${corrExpr} = true
+        )
+      ORDER BY t.trace_id, pc.created_at DESC NULLS LAST
+    )
+    SELECT
+      topic,
+      reason_code,
+      COUNT(*)::int AS occurrence_count,
+      COUNT(*) FILTER (WHERE correction_detected = true)::int AS correction_count,
+      MAX(created_at) AS last_seen_at
+    FROM scoped_traces
+    WHERE topic <> 'sick'
+      AND NOT ('sick_medical' = ANY(COALESCE(risk_flags, ARRAY[]::text[])))
+      AND COALESCE(resolved_queue, '') <> 'restricted_welfare'
+      AND (topic <> 'pay' OR 'payroll' = ANY(${sql.val(queues)}::text[]))
+      AND (topic <> 'safety' OR 'safety' = ANY(${sql.val(queues)}::text[]))
+      AND (resolved_case_id IS NOT NULL OR 'intake' = ANY(${sql.val(queues)}::text[]))
+      AND COALESCE(
+        resolved_queue,
+        CASE
+          WHEN topic = 'pay' THEN 'payroll'
+          WHEN topic = 'safety' THEN 'safety'
+          WHEN topic IN ('ppe', 'housing', 'transport', 'schedule') THEN 'operations'
+          ELSE 'intake'
+        END
+      ) = ANY(${sql.val(queues)}::text[])
+    GROUP BY topic, reason_code
+    ORDER BY occurrence_count DESC, last_seen_at DESC, topic ASC, reason_code ASC
+    LIMIT 100
+  `.execute(db);
+
+  return {
+    gaps: res.rows.map((row) => ({
+      topic: row.topic,
+      reason_code: row.reason_code,
+      occurrence_count: Number(row.occurrence_count ?? 0),
+      correction_count: Number(row.correction_count ?? 0),
+      last_seen_at:
+        row.last_seen_at instanceof Date ? row.last_seen_at.toISOString() : new Date(row.last_seen_at).toISOString(),
+    })),
+    excluded_restricted: true,
+  };
+}
+
 export {
   CONTROLLED_TAGS,
   TriageValidationError,

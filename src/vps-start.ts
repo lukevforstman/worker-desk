@@ -79,8 +79,8 @@ import {
 import type { LlmBridgeHub } from "./core/ai/remote-bridge.ts";
 import { isAutomationEnabled } from "./core/cases/controls.ts";
 import {
-  cancelPrecaseClarifySessionForConversation,
   getActiveIntakeSessionForConversation,
+  stopActiveIntakeForNavigation,
 } from "./core/intake/intake-store.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
@@ -366,10 +366,10 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       recordCallbackReceipt: (input) => recordTelegramCallbackReceipt(options.db, input),
       getAutomationControlState: (lookup) => getTelegramAutomationControlState(options.db, lookup),
       getCallbackFreshnessState: (lookup) => getTelegramCallbackFreshnessState(options.db, lookup),
-      cancelPrecaseClarifySession: (input) => cancelPrecaseClarifySessionForConversation(options.db, input),
+      cancelPrecaseClarifySession: (input) => stopActiveIntakeForNavigation(options.db, input),
       hasActiveClarifySession: async ({ conversationId }) => {
         const active = await getActiveIntakeSessionForConversation(options.db, conversationId);
-        return Boolean(active && active.session.mode === "clarify_for_faq");
+        return Boolean(active && active.session.status === "active");
       },
       getConversationStatusSummary: (lookup) => getTelegramConversationStatusSummary(options.db, lookup),
       answerCallbackQuery: (input) => callbackResponder.answerCallbackQuery(input),
