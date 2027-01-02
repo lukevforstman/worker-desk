@@ -3480,3 +3480,126 @@ test("Spec 006 Slice 6B ENG-04 F1–F6 PG regressions: FAQ-WELCOME exclusion/key
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
 });
+
+test("Spec 006 Slice 6C (T037 PG E2E): Telegram INTAKE-PPE-V1 reply-keyboard worker-message steps 1->2->3 (incl. active '❓ Other' & keyboard removal on handoff, 0 Selected edits)", async () => {
+  assert.ok(db);
+  await resetDb();
+  const {
+    migrateCaseIntakeSessions,
+    migrateClarifyingIntakePrecase,
+    migrateLlmUnderstandingTraces,
+    migrateClassifierPrecisionAndPpeIntake,
+  } = await import("../../core/persistence/database.ts");
+  await migrateCaseIntakeSessions(db, "up");
+  await migrateClarifyingIntakePrecase(db, "up");
+  await migrateLlmUnderstandingTraces(db, "up");
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
+
+  let nowRef = new Date("2027-01-02T12:00:00.000Z");
+  let nextMsgId = 9800;
+  const mockTg = await startMockTelegramApi(async (req) => {
+    if (req.url.endsWith("/sendMessage")) {
+      nextMsgId += 1;
+      return { status: 200, json: { ok: true, result: { message_id: nextMsgId } } };
+    }
+    return { status: 200, json: { ok: true, result: true } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    intakeEnabled: true,
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify() {
+          return {
+            type: "unknown",
+            topic: "other",
+            card_id: null,
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "no_matching_card",
+            confidence: 0.4,
+          };
+        },
+      },
+    },
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => nowRef,
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  const post = async (payload: unknown) => {
+    const res = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { outcome: string };
+  };
+
+  try {
+    const chat = 770098001;
+    const workerRef = deriveTelegramWorkerRef(String(chat), TEST_WORKER_SALT);
+    const convId = deriveTelegramConversationId("local", inbox.inbox_id, workerRef);
+
+    // Turn 1: PPE request -> SUP-06 case open + Q1 hero + step 1 reply keyboard
+    assert.equal((await post(makePrivateTextUpdate(98001, 1, "I need safety shoes for my shift", { chatId: chat, userId: chat, languageCode: "en" }))).outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    const q1Send = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === chat).at(-1);
+    assert.ok(String(q1Send?.body.text).startsWith("🦺 <b>Work gear (1/3)</b>\n\n"));
+    const q1Kb = ((q1Send?.body.reply_markup as { keyboard?: Array<Array<{ text: string }>> })?.keyboard ?? []).flat().map((b) => b.text);
+    assert.ok(q1Kb.includes("🥾 Safety shoes") && q1Kb.includes("❓ Other") && q1Kb.includes("👤 Talk to a person"));
+
+    // Turn 2: Tap "🥾 Safety shoes" -> Q2 hero + step 2 reply keyboard
+    nowRef = new Date("2027-01-02T12:00:25.000Z");
+    assert.equal((await post(makePrivateTextUpdate(98002, 2, "🥾 Safety shoes", { chatId: chat, userId: chat, languageCode: "en" }))).outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    const q2Send = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === chat).at(-1);
+    assert.ok(String(q2Send?.body.text).startsWith("🦺 <b>Work gear (2/3)</b>\n\n"));
+    const q2Kb = ((q2Send?.body.reply_markup as { keyboard?: Array<Array<{ text: string }>> })?.keyboard ?? []).flat().map((b) => b.text);
+    assert.ok(q2Kb.includes("📏 M") && q2Kb.includes("❓ Other"));
+
+    // Turn 3: Tap "❓ Other" during active PPE intake -> accepted (NOT ignored_stale_choice!), advances to Q3!
+    nowRef = new Date("2027-01-02T12:00:50.000Z");
+    assert.equal((await post(makePrivateTextUpdate(98003, 3, "❓ Other", { chatId: chat, userId: chat, languageCode: "en" }))).outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    const q3Send = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === chat).at(-1);
+    assert.ok(String(q3Send?.body.text).startsWith("🦺 <b>Work gear (3/3)</b>\n\n"));
+    const q3Kb = ((q3Send?.body.reply_markup as { keyboard?: Array<Array<{ text: string }>> })?.keyboard ?? []).flat().map((b) => b.text);
+    assert.ok(q3Kb.includes("📅 Tomorrow") && q3Kb.includes("⬅️ Back"));
+
+    // Turn 4: Tap "📅 Tomorrow" -> completes INTAKE-PPE-V1, removes reply keyboard, 1 SUP-06 case total, 0 Selected: edits
+    nowRef = new Date("2027-01-02T12:01:15.000Z");
+    assert.equal((await post(makePrivateTextUpdate(98004, 4, "📅 Tomorrow", { chatId: chat, userId: chat, languageCode: "en" }))).outcome, "committed");
+    await new Promise((r) => setTimeout(r, 80));
+    const doneSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === chat).at(-1);
+    assert.deepEqual(doneSend?.body.reply_markup, { remove_keyboard: true });
+    assert.equal(mockTg.requests.filter((r) => r.url.endsWith("/editMessageText")).length, 0);
+
+    const cases = await db.selectFrom("persistence_cases").selectAll().where("conversation_id", "=", convId).execute();
+    assert.equal(cases.length, 1);
+    assert.equal(cases[0]!.sup_id, "SUP-06");
+
+    const transcripts = await sql<{ body: string }>`SELECT body FROM desk_transcripts WHERE conversation_id = ${convId}`.execute(db);
+    const bodies = transcripts.rows.map((r) => r.body);
+    assert.ok(bodies.includes("🥾 Safety shoes") && bodies.includes("❓ Other") && bodies.includes("📅 Tomorrow"));
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});

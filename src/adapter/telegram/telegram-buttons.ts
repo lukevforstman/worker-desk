@@ -674,6 +674,18 @@ export const REPLY_BTN = {
   // After FAQ
   solved: "✅ Solved",
   wrong_answer: "❌ Wrong answer",
+  // Operational Intake: INTAKE-PPE-V1 steps 1..3 (FR-013, FR-023)
+  ppe_shoes: "🥾 Safety shoes",
+  ppe_helmet: "🪖 Helmet",
+  ppe_gloves: "🧤 Gloves",
+  ppe_vest: "🦺 High-vis vest",
+  ppe_size_s: "📏 S",
+  ppe_size_m: "📏 M",
+  ppe_size_l: "📏 L",
+  ppe_size_xl: "📏 XL",
+  ppe_today: "📅 Today",
+  ppe_tomorrow: "📅 Tomorrow",
+  ppe_next_shift: "📅 Next shift",
   // Navigation (always available on sub-screens)
   back: "⬅️ Back",
   main_menu: "🏠 Main menu",
@@ -748,6 +760,55 @@ export function buildClarifyingReplyKeyboard(cardId: ClarifyingKeyboardCardId): 
   return makeReplyKeyboard(CLARIFYING_REPLY_ROWS_BY_CARD_ID[cardId]);
 }
 
+const INTAKE_STEP_REPLY_ROWS: Readonly<Record<string, Readonly<Record<number, readonly (readonly string[])[]>>>> = {
+  "INTAKE-PPE-V1": {
+    1: [
+      [REPLY_BTN.ppe_shoes, REPLY_BTN.ppe_helmet],
+      [REPLY_BTN.ppe_gloves, REPLY_BTN.ppe_vest],
+      [REPLY_BTN.other, REPLY_BTN.human],
+      [REPLY_BTN.back, REPLY_BTN.main_menu],
+    ],
+    2: [
+      [REPLY_BTN.ppe_size_s, REPLY_BTN.ppe_size_m, REPLY_BTN.ppe_size_l],
+      [REPLY_BTN.ppe_size_xl, REPLY_BTN.other],
+      [REPLY_BTN.back, REPLY_BTN.main_menu, REPLY_BTN.human],
+    ],
+    3: [
+      [REPLY_BTN.ppe_today, REPLY_BTN.ppe_tomorrow],
+      [REPLY_BTN.ppe_next_shift, REPLY_BTN.other],
+      [REPLY_BTN.back, REPLY_BTN.main_menu, REPLY_BTN.human],
+    ],
+  },
+};
+
+/**
+ * Builds the worker-facing Telegram ReplyKeyboardMarkup for a specific operational intake
+ * (card_id, step) (Spec 006 Slice 6C FR-013 + FR-023 reply-keyboard worker-message steps).
+ */
+export function buildIntakeStepReplyKeyboard(cardId: string, step: number): TelegramReplyKeyboardMarkup | null {
+  const rows = INTAKE_STEP_REPLY_ROWS[cardId]?.[step];
+  if (!rows) return null;
+  return makeReplyKeyboard(rows);
+}
+
+/**
+ * Matches an outbound approved operational intake prompt back to its exact (card_id, step, totalSteps).
+ */
+export function resolveIntakeStepFromPrompt(
+  text: string,
+): { cardId: string; step: number; totalSteps: number } | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  for (const card of APPROVED_INTAKE_CARDS) {
+    for (const q of card.questions) {
+      if (q.prompt.trim() === trimmed) {
+        return { cardId: card.card_id, step: q.step, totalSteps: card.questions.length };
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves the fresh ReplyKeyboardMarkup or explicit ReplyKeyboardRemove for EVERY outbound
  * Telegram message (never leaves a stale keyboard attached).
@@ -784,6 +845,11 @@ export function buildTelegramReplyMarkupForOutbound(input: {
     const clarifyCardId = resolveClarifyingCardIdFromPrompt(input.text);
     if (clarifyCardId) {
       return buildClarifyingReplyKeyboard(clarifyCardId);
+    }
+    const intakeStep = resolveIntakeStepFromPrompt(input.text);
+    if (intakeStep) {
+      const stepKb = buildIntakeStepReplyKeyboard(intakeStep.cardId, intakeStep.step);
+      if (stepKb) return stepKb;
     }
   }
   return buildRemoveReplyKeyboard();
@@ -944,6 +1010,10 @@ function resolveHeroLine(input: { text: string; kind: string; idempotencyKey: st
       return FAQ_HERO_BY_CARD_ID[cardId]!;
     }
     return "✅ <b>Approved answer</b>";
+  }
+  const intakeStep = resolveIntakeStepFromPrompt(t);
+  if (intakeStep && intakeStep.cardId === "INTAKE-PPE-V1") {
+    return `🦺 <b>Work gear (${intakeStep.step}/${intakeStep.totalSteps})</b>`;
   }
   if (input.kind === "follow_up" || resolveClarifyingCardIdFromPrompt(t)) {
     return "❓ <b>Quick question</b>";

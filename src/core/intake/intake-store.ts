@@ -1109,3 +1109,22 @@ export async function cancelPrecaseClarifySessionForConversation(
   `.execute(db);
   return Number(res.numAffectedRows ?? 0n) > 0;
 }
+
+/**
+ * Stops any active intake session (pre-case clarify_for_faq OR operational post_case_triage)
+ * when a worker taps Back / Main menu / /menu, leaving any already-opened case intact.
+ */
+export async function stopActiveIntakeForNavigation(
+  db: Kysely<PersistenceDatabase>,
+  input: { conversationId: string; at: string },
+): Promise<boolean> {
+  if (!(await hasCaseIntakeTables(db))) return false;
+  const res = await sql`
+    UPDATE case_intake_sessions
+    SET status = 'stopped_by_worker',
+        updated_at = ${input.at}::timestamptz
+    WHERE conversation_id = ${input.conversationId}
+      AND status = 'active'
+  `.execute(db);
+  return Number(res.numAffectedRows ?? 0n) > 0;
+}

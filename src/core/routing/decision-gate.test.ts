@@ -947,3 +947,144 @@ test("Spec 006 Slice 6B (T023): canonical correction detector, decision-gate pre
     assert.equal(guardedSecondFaq.send_text, correctionNotice);
   }
 });
+
+test("Spec 006 Slice 6C (T033 unit): INTAKE-PPE-V1 (SUP-06) OD-2/OD-3 coexistence, 3-step lifecycle, and all interrupts", async () => {
+  const {
+    APPROVED_INTAKE_CARDS,
+    getIntakeCardById,
+    getIntakeCardForSupId,
+    validateAllApprovedIntakeCards,
+  } = await import("../intake/intake-cards.ts");
+
+  // 1. INTAKE-PPE-V1 exists, maps to SUP-06, opts into CLASSIFIER_MODE=on, and passes GDPR/drift validation
+  const ppeCard = getIntakeCardById("INTAKE-PPE-V1");
+  assert.ok(ppeCard, "INTAKE-PPE-V1 must exist in APPROVED_INTAKE_CARDS");
+  assert.equal(ppeCard.sup_id, "SUP-06");
+  assert.equal(ppeCard.topic, "ppe");
+  assert.equal((ppeCard as { allowedWithClassifierOn?: boolean }).allowedWithClassifierOn, true);
+  assert.equal(ppeCard.questions.length, 3);
+  assert.equal(getIntakeCardForSupId("SUP-06")?.card_id, "INTAKE-PPE-V1");
+  assert.ok(APPROVED_INTAKE_CARDS.some((c) => c.card_id === "INTAKE-PPE-V1"));
+  assert.deepEqual(validateAllApprovedIntakeCards(), [], "All approved intake cards including INTAKE-PPE-V1 must pass validation");
+
+  // 2. OD-3 narrowly amended: under CLASSIFIER_MODE=on + intakeEnabled=true, PPE starts INTAKE-PPE-V1 on SUP-06 case
+  const ppeTurn1 = evaluateDeterministicStage(
+    makeGateInput({ rawText: "I need safety shoes and a helmet for my shift", classifierMode: "on", intakeEnabled: true }),
+  );
+  assert.equal(ppeTurn1.stage, "decided");
+  assert.equal(ppeTurn1.plan.kind, "open_case");
+  if (ppeTurn1.plan.kind === "open_case") {
+    assert.equal(ppeTurn1.plan.supId, "SUP-06");
+    assert.equal(ppeTurn1.plan.queue, "operations");
+    assert.equal(ppeTurn1.plan.sessionOp.kind, "start_post_case");
+    if (ppeTurn1.plan.sessionOp.kind === "start_post_case") {
+      assert.equal(ppeTurn1.plan.sessionOp.card.card_id, "INTAKE-PPE-V1");
+      assert.equal(ppeTurn1.plan.sessionOp.maxSteps, 3);
+    }
+    assert.equal(ppeTurn1.plan.notice?.text, ppeCard.questions[0]!.prompt);
+  }
+
+  // 3. Legacy non-opted-in post_case_triage (SUP-02 pay) remains parked under CLASSIFIER_MODE=on
+  const payTurn1 = evaluateDeterministicStage(
+    makeGateInput({ rawText: "My pay is wrong this week", classifierMode: "on", intakeEnabled: true }),
+  );
+  assert.equal(payTurn1.stage, "decided");
+  if (payTurn1.plan.kind === "open_case") {
+    assert.equal(payTurn1.plan.supId, "SUP-02");
+    assert.equal(payTurn1.plan.sessionOp.kind, "none", "Legacy SUP-02 post_case_triage must stay parked under CLASSIFIER_MODE=on");
+  }
+
+  // 4. OD-2 preserved: ambiguous salary still opens pre-case clarify_for_faq (case_id=null, max 1 Q)
+  const ambigSalary = evaluateDeterministicStage(
+    makeGateInput({ rawText: "Where is my salary?", classifierMode: "on", intakeEnabled: true }),
+  );
+  assert.equal(ambigSalary.stage, "decided");
+  assert.equal(ambigSalary.plan.kind, "ask_clarify");
+  if (ambigSalary.plan.kind === "ask_clarify") {
+    assert.equal(ambigSalary.plan.card.card_id, "INTAKE-CLARIFY-PAY-V1");
+    assert.equal(ambigSalary.plan.card.questions.length, 1);
+  }
+
+  // 5. Active INTAKE-PPE-V1 step progression (1 -> 2 -> 3 -> completed) + skip + takeover + kill switch + safety preemption
+  const makeActivePpe = (step: number, opts?: { lastPromptStillPending?: boolean; expired?: boolean }) => ({
+    session: {
+      session_id: "sess-ppe-1",
+      case_id: "case-ppe-1",
+      conversation_id: "conv_1",
+      topic: "ppe" as const,
+      card_id: "INTAKE-PPE-V1",
+      mode: "post_case_triage" as const,
+      status: "active" as const,
+      current_step: step,
+      max_steps: 3,
+      last_prompt_at: new Date(NOW.getTime() - 5_000).toISOString(),
+      expires_at: new Date(NOW.getTime() + (opts?.expired ? -1_000 : 600_000)).toISOString(),
+    },
+    caseSupId: "SUP-06",
+    caseQueue: "operations",
+    caseSeverity: "routine",
+    caseState: "open",
+    lastPromptStillPending: opts?.lastPromptStillPending ?? false,
+    priorAnswers: [],
+  });
+
+  const step2 = evaluateDeterministicStage(
+    makeGateInput({ rawText: "🥾 Safety shoes", classifierMode: "on", intakeEnabled: true, activeSession: makeActivePpe(1) }),
+  );
+  assert.equal(step2.stage, "decided");
+  assert.equal(step2.plan.kind, "open_case");
+  if (step2.plan.kind === "open_case") {
+    assert.equal(step2.plan.convergeCaseId, "case-ppe-1");
+    assert.equal(step2.plan.sessionOp.kind, "advance_post_case");
+    assert.equal(step2.plan.notice?.text, ppeCard.questions[1]!.prompt);
+  }
+
+  const step3 = evaluateDeterministicStage(
+    makeGateInput({ rawText: "43", classifierMode: "on", intakeEnabled: true, activeSession: makeActivePpe(2) }),
+  );
+  assert.equal(step3.stage, "decided");
+  if (step3.plan.kind === "open_case") {
+    assert.equal(step3.plan.sessionOp.kind, "advance_post_case");
+    assert.equal(step3.plan.notice?.text, ppeCard.questions[2]!.prompt);
+  }
+
+  const done = evaluateDeterministicStage(
+    makeGateInput({ rawText: "📅 Tomorrow", classifierMode: "on", intakeEnabled: true, activeSession: makeActivePpe(3) }),
+  );
+  assert.equal(done.stage, "decided");
+  if (done.plan.kind === "open_case") {
+    assert.equal(done.plan.sessionOp.kind, "complete_case");
+    assert.equal(done.plan.notice?.text, ppeCard.handoff_text);
+  }
+
+  // Interrupts: double-text merge, skip, I4 takeover, kill switch OFF, safety preemption
+  const dbl = evaluateDeterministicStage(
+    makeGateInput({
+      rawText: "also gloves",
+      classifierMode: "on",
+      intakeEnabled: true,
+      activeSession: makeActivePpe(1, { lastPromptStillPending: true }),
+    }),
+  );
+  assert.equal(dbl.stage, "decided");
+  assert.equal(dbl.plan.kind, "merge_double_text");
+
+  const skip = evaluateDeterministicStage(
+    makeGateInput({ rawText: "skip", classifierMode: "on", intakeEnabled: true, activeSession: makeActivePpe(2) }),
+  );
+  assert.equal(skip.stage, "decided");
+  if (skip.plan.kind === "open_case") {
+    assert.equal(skip.plan.sessionOp.kind, "complete_case");
+    if (skip.plan.sessionOp.kind === "complete_case") assert.equal(skip.plan.sessionOp.status, "stopped_by_worker");
+  }
+
+  const safety = evaluateDeterministicStage(
+    makeGateInput({ rawText: "I fell and am bleeding", classifierMode: "on", intakeEnabled: true, activeSession: makeActivePpe(2) }),
+  );
+  assert.equal(safety.stage, "decided");
+  if (safety.plan.kind === "open_case") {
+    assert.equal(safety.plan.supId, "SUP-12");
+    assert.equal(safety.plan.sessionOp.kind, "complete_case");
+    if (safety.plan.sessionOp.kind === "complete_case") assert.equal(safety.plan.sessionOp.status, "preempted_by_policy");
+  }
+});

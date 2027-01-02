@@ -49,10 +49,16 @@ export interface IntakeQuestionDef {
 
 export interface IntakeCardDef {
   readonly card_id: string;
-  readonly sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-11";
+  readonly sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-06" | "SUP-11";
   readonly topic: IntakeTopic;
   readonly locale: "en";
   readonly synthetic: true;
+  /**
+   * Narrowly opts an approved non-welfare/non-medical operational post_case_triage card into
+   * running alongside CLASSIFIER_MODE=on after a human case is already open (Spec 006 S06-DEC-03, FR-012).
+   * All other post_case_triage cards remain parked while CLASSIFIER_MODE=on (OD-3).
+   */
+  readonly allowedWithClassifierOn?: boolean;
   readonly policy_owner: string;
   readonly approved_by: string;
   readonly source_ref: string;
@@ -150,6 +156,45 @@ export const APPROVED_INTAKE_CARDS: readonly IntakeCardDef[] = [
     ],
     handoff_text:
       "Details added to your transport case. Operations will review it and reply to you here.",
+  },
+  {
+    card_id: "INTAKE-PPE-V1",
+    sup_id: "SUP-06",
+    topic: "ppe",
+    locale: "en",
+    synthetic: true,
+    allowedWithClassifierOn: true,
+    policy_owner: "SYNTH-OWNER-OPS",
+    approved_by: "SYNTH-APPROVER-PILOT",
+    source_ref: "synthetic pilot intake card v1 — NOT client policy",
+    questions: [
+      {
+        step: 1,
+        key: "ppe_item",
+        labelEn: "Item needed",
+        labelNl: "Benodigd artikel",
+        prompt:
+          "We received your work gear request and opened a case for our operations team. Which item do you need (safety shoes, helmet, gloves, or high-vis vest)? (Write 'human' anytime to skip.)",
+      },
+      {
+        step: 2,
+        key: "ppe_size",
+        labelEn: "Size",
+        labelNl: "Maat",
+        prompt:
+          "Recorded. What size do you need (for example shoe size or clothing size S, M, L, or XL)?",
+      },
+      {
+        step: 3,
+        key: "ppe_needed_by",
+        labelEn: "Needed by",
+        labelNl: "Nodig op",
+        prompt:
+          "Recorded. When do you need it by (today, tomorrow, or next shift)?",
+      },
+    ],
+    handoff_text:
+      "Details added to your work gear case. Operations will review it and reply to you here.",
   },
   {
     card_id: "INTAKE-GENERAL-V1",

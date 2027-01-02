@@ -80,9 +80,9 @@ test("Exact approved worker notice wording: acknowledges concern, short plain En
   assert.deepEqual(validateAllApprovedIntakeCards(), []);
 });
 
-test("Exact approved intake & clarifying card templates: zero fake empathy/human phrasing across all 9 cards", () => {
+test("Exact approved intake & clarifying card templates: zero fake empathy/human phrasing across all 10 cards", () => {
   const allCards = [...APPROVED_INTAKE_CARDS, ...APPROVED_CLARIFYING_CARDS];
-  assert.equal(allCards.length, 9);
+  assert.equal(allCards.length, 10);
 
   for (const card of allCards) {
     const turn1 = card.questions[0]!.prompt;

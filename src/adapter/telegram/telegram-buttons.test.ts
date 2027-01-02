@@ -1358,3 +1358,59 @@ test("Spec 006 Slice 6B ENG-04 F1–F6 unit regressions: F2 takeover/kill-switch
   assert.equal(freshSolved.outcome, "callback_solved", "F6: Solved with no newer inbound turn must succeed");
   assert.equal(recordedCallbacks.at(-1)?.effectKind, "callback_solved");
 });
+
+test("Spec 006 Slice 6C (T033/T037 unit): INTAKE-PPE-V1 per-(card_id, step) reply keyboards, outbound markup wiring, formatting, and active intake Other/Back/Main-menu handling", async () => {
+  const { getIntakeCardById, INTAKE_SKIP_HANDOFF_TEXT } = await import("../../core/intake/intake-cards.ts");
+  const buttonsMod = (await import("./telegram-buttons.ts")) as Record<string, unknown>;
+  const buildIntakeStepReplyKeyboard = buttonsMod.buildIntakeStepReplyKeyboard as
+    | ((cardId: string, step: number) => { keyboard: Array<Array<{ text: string }>>; resize_keyboard: boolean; input_field_placeholder?: string } | null)
+    | undefined;
+  assert.equal(typeof buildIntakeStepReplyKeyboard, "function", "T037 must export buildIntakeStepReplyKeyboard(cardId, step)");
+
+  const ppeCard = getIntakeCardById("INTAKE-PPE-V1");
+  assert.ok(ppeCard, "INTAKE-PPE-V1 must exist");
+
+  for (const step of [1, 2, 3]) {
+    const kb = buildIntakeStepReplyKeyboard!("INTAKE-PPE-V1", step);
+    assert.ok(kb, `INTAKE-PPE-V1 step ${step} must return a reply keyboard`);
+    assert.equal(kb.resize_keyboard, true);
+    assert.equal(kb.input_field_placeholder, TELEGRAM_INPUT_PLACEHOLDER);
+    for (const row of kb.keyboard) {
+      assert.ok(row.length >= 1 && row.length <= TELEGRAM_MAX_BUTTONS_PER_ROW, `step ${step} row must have 1..3 buttons`);
+    }
+    const flat = kb.keyboard.flat().map((b) => b.text);
+    assert.ok(flat.includes(REPLY_BTN.other), `step ${step} must include Other`);
+    assert.ok(flat.includes(REPLY_BTN.back), `step ${step} must include Back`);
+    assert.ok(flat.includes(REPLY_BTN.main_menu), `step ${step} must include Main menu`);
+    assert.ok(flat.includes(REPLY_BTN.human), `step ${step} must include Talk to a person`);
+    assert.equal(flat.some((t) => /voice|photo/i.test(t)), false, "No voice/photo invitations");
+
+    // Outbound markup auto-selects exact step keyboard from prompt text
+    const prompt = ppeCard.questions[step - 1]!.prompt;
+    const outboundMarkup = buildTelegramReplyMarkupForOutbound({
+      kind: step === 1 ? "acknowledgment" : "follow_up",
+      idempotencyKey: `k:ppe:${step}`,
+      text: prompt,
+    });
+    assert.deepEqual(outboundMarkup, kb, `Outbound markup for INTAKE-PPE-V1 Q${step} must match step ${step} reply keyboard`);
+
+    // Formatting uses bold work-gear hero
+    const fmt = formatTelegramWorkerMessage({
+      kind: step === 1 ? "acknowledgment" : "follow_up",
+      idempotencyKey: `k:ppe:${step}`,
+      text: prompt,
+    });
+    assert.equal(fmt.parse_mode, "HTML");
+    assert.ok(fmt.text.startsWith(`🦺 <b>Work gear (${step}/3)</b>\n\n`), `Expected bold Work gear (${step}/3) hero, got: ${fmt.text}`);
+  }
+
+  // Handoff & skip remove reply keyboard
+  assert.deepEqual(
+    buildTelegramReplyMarkupForOutbound({ kind: "follow_up", idempotencyKey: "k:ppe:done", text: ppeCard.handoff_text }),
+    buildRemoveReplyKeyboard(),
+  );
+  assert.deepEqual(
+    buildTelegramReplyMarkupForOutbound({ kind: "follow_up", idempotencyKey: "k:ppe:skip", text: INTAKE_SKIP_HANDOFF_TEXT }),
+    buildRemoveReplyKeyboard(),
+  );
+});
