@@ -28,6 +28,7 @@ import {
 import { TelegramConversationLock } from "./telegram-outbound.ts";
 import type {
   ClaimedTelegramDisclosure,
+  TelegramCallbackFreshnessState,
   TelegramRouteRecord,
   TelegramRouteState,
   TelegramStoredUpdate,
@@ -68,6 +69,7 @@ export interface TelegramIngressResponse {
     | "ignored_non_text"
     | "ignored_callback_invalid"
     | "ignored_callback_expired"
+    | "ignored_callback_stale"
     | "ignored_callback_takeover"
     | "ignored_callback_automation_off"
     | "no_effect"
@@ -271,6 +273,12 @@ export interface TelegramIngressDeps {
     environment: "local" | "staging";
     conversationId: string;
   }) => Promise<{ globalAutomationEnabled: boolean; conversationAutomationState: "auto" | "human" }>;
+  /** Queries latest superseding timestamps for P2 stale/superseded faq_solved & faq_human callbacks (FR-019). */
+  getCallbackFreshnessState?: (lookup: {
+    environment: "local" | "staging";
+    inboxId: string;
+    conversationId: string;
+  }) => Promise<TelegramCallbackFreshnessState>;
   /** Sends Telegram answerCallbackQuery acknowledgment. */
   answerCallbackQuery?: (input: { callbackQueryId: string; text?: string }) => Promise<boolean | void>;
   /** Removes inline keyboard from the tapped Telegram message via editMessageReplyMarkup. */
@@ -1109,6 +1117,38 @@ export function createTelegramIngress(
                 ? "ignored_callback_automation_off"
                 : "ignored_callback_takeover",
             },
+          };
+        }
+      }
+
+      // 6b. P2 Stale/superseded guard for After-FAQ buttons (FR-019):
+      // Compare using (verified.issuedAtSec + 1) * 1000 so same-second taps are NEVER falsely marked stale,
+      // while any newer turn, open human case, active intake, or prior callback_solved fails closed cleanly.
+      if (
+        (verified.action === "faq_solved" || verified.action === "faq_human") &&
+        deps.getCallbackFreshnessState
+      ) {
+        const freshness = await deps.getCallbackFreshnessState({
+          environment: resolved.environment,
+          inboxId: resolved.inboxId,
+          conversationId,
+        });
+        const cutoffMs = (verified.issuedAtSec + 1) * 1000;
+        const supersededByState =
+          (freshness.latestCallbackSolvedMs !== null && freshness.latestCallbackSolvedMs > cutoffMs) ||
+          (freshness.latestOpenCaseMs !== null && freshness.latestOpenCaseMs > cutoffMs) ||
+          (freshness.latestActiveIntakeMs !== null && freshness.latestActiveIntakeMs > cutoffMs);
+        const supersededByTurn =
+          freshness.latestInboundEventMs !== null && freshness.latestInboundEventMs > cutoffMs;
+        if (supersededByState || supersededByTurn) {
+          seenMemoryCallbackUpdates.add(updateId);
+          seenMemoryCallbackDedupeKeys.add(dedupeKey);
+          return {
+            kind: "ack_clear",
+            ackText: supersededByState
+              ? APPROVED_TELEGRAM_CALLBACK_ACKS.already_handled
+              : APPROVED_TELEGRAM_CALLBACK_ACKS.expired,
+            response: { status: 200, outcome: "ignored_callback_stale" },
           };
         }
       }

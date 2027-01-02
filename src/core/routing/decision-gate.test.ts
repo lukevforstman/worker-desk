@@ -823,3 +823,127 @@ test("Spec 006 Slice 6A (T008): PPE deterministic SUP-06, P1 ambiguous salary cl
   assert.equal(postVeto.trace?.finalOutcome, "veto:low_confidence");
   assert.equal(postVeto.trace?.classification?.reason_code, "low_confidence");
 });
+
+test("Spec 006 Slice 6B (T023): canonical correction detector, decision-gate precedence, hard ban on second model FAQ, and FR-011 off/shadow/on trace rules", async () => {
+  const policyMod = (await import("../policy/policy-engine.ts")) as Record<string, unknown>;
+  assert.equal(typeof policyMod.detectCorrectionPhrase, "function", "policy-engine must export detectCorrectionPhrase");
+  assert.equal(typeof policyMod.CORRECTION_HANDOFF_NOTICE_TEXT, "string", "policy-engine must export CORRECTION_HANDOFF_NOTICE_TEXT");
+  const detectCorrectionPhrase = policyMod.detectCorrectionPhrase as (raw: string) => boolean;
+  const correctionNotice = policyMod.CORRECTION_HANDOFF_NOTICE_TEXT as string;
+  const findDrift = policyMod.findWorkerTemplateDriftIssues as (raw: string) => string[];
+
+  assert.deepEqual(findDrift(correctionNotice), [], "CORRECTION_HANDOFF_NOTICE_TEXT must pass no-drift/GDPR validation");
+  assert.equal(detectCorrectionPhrase("No, I meant safety shoes, not housing"), true);
+  assert.equal(detectCorrectionPhrase("wrong answer"), true);
+  assert.equal(detectCorrectionPhrase("that's not what I asked"), true);
+  assert.equal(detectCorrectionPhrase("that didn't help"), true);
+  assert.equal(detectCorrectionPhrase("no about my boots"), true);
+  assert.equal(detectCorrectionPhrase("when is payday"), false);
+
+  const recentFaq = { previous_bot_card_id: "FAQ-HOUSING-CHECKIN", previous_bot_topic: "housing" as const };
+
+  // 1. Precedence: safety / sick / complaint / exact EN FAQ alias / non-English run BEFORE correction!
+  const safetyFirst = evaluateDeterministicStage(
+    makeGateInput({ rawText: "wrong answer, I am bleeding after a forklift accident", recentFaqContext: recentFaq } as never),
+  );
+  assert.equal(safetyFirst.stage, "decided");
+  if (safetyFirst.stage === "decided" && safetyFirst.plan.kind === "open_case") {
+    assert.equal(safetyFirst.plan.supId, "SUP-12");
+  }
+
+  const exactAliasFirst = evaluateDeterministicStage(
+    makeGateInput({ rawText: "when is payday", recentFaqContext: recentFaq } as never),
+  );
+  assert.equal(exactAliasFirst.stage, "decided");
+  assert.equal(exactAliasFirst.plan.kind, "serve_faq");
+
+  // 2. Deterministic correction under CLASSIFIER_MODE=off -> opens case + correction notice, ZERO trace
+  const corrOff = evaluateDeterministicStage(
+    makeGateInput({ rawText: "wrong answer, not housing", classifierMode: "off", recentFaqContext: recentFaq } as never),
+  );
+  assert.equal(corrOff.stage, "decided");
+  assert.equal(corrOff.plan.kind, "open_case");
+  if (corrOff.plan.kind === "open_case") {
+    assert.equal(corrOff.plan.notice?.text, correctionNotice);
+    assert.equal(corrOff.plan.trace, undefined, "FR-011(1): CLASSIFIER_MODE=off must write 0 traces");
+  }
+
+  // 3. Deterministic correction under CLASSIFIER_MODE=shadow -> identical worker reply, shadow trace applied=false
+  const corrShadow = evaluateDeterministicStage(
+    makeGateInput({ rawText: "wrong answer, not housing", classifierMode: "shadow", recentFaqContext: recentFaq } as never),
+  );
+  assert.equal(corrShadow.stage, "decided");
+  assert.equal(corrShadow.plan.kind, "open_case");
+  if (corrShadow.plan.kind === "open_case") {
+    assert.equal(corrShadow.plan.notice?.text, correctionNotice, "FR-011(3): shadow must NEVER alter worker reply vs off");
+    assert.equal(corrShadow.plan.trace?.mode, "shadow");
+    assert.equal(corrShadow.plan.trace?.modelId.provider, "rules");
+    assert.equal(corrShadow.plan.trace?.modelId.name, "deterministic_correction");
+    assert.equal(corrShadow.plan.trace?.applied, false);
+    assert.equal(corrShadow.plan.trace?.finalOutcome, "shadow:deterministic_correction");
+    assert.equal((corrShadow.plan.trace as { correctionDetected?: boolean })?.correctionDetected, true);
+    assert.equal((corrShadow.plan.trace as { reasonCodeOverride?: string | null })?.reasonCodeOverride, "correction_detected");
+    assert.equal(corrShadow.plan.trace?.latencyMs, 0);
+  }
+
+  // 4. Deterministic correction under CLASSIFIER_MODE=on -> skips model, trace applied=true, correctionDetected=true
+  const corrOn = evaluateDeterministicStage(
+    makeGateInput({ rawText: "No, I meant safety shoes, not housing", classifierMode: "on", recentFaqContext: recentFaq } as never),
+  );
+  assert.equal(corrOn.stage, "decided");
+  assert.equal(corrOn.plan.kind, "open_case");
+  if (corrOn.plan.kind === "open_case") {
+    assert.equal(corrOn.plan.supId, "SUP-06", "PPE correction should route to SUP-06 operations");
+    assert.equal(corrOn.plan.queue, "operations");
+    assert.equal(corrOn.plan.notice?.text, correctionNotice);
+    assert.equal(corrOn.plan.trace?.mode, "on");
+    assert.equal(corrOn.plan.trace?.modelId.provider, "rules");
+    assert.equal(corrOn.plan.trace?.modelId.name, "deterministic_correction");
+    assert.equal(corrOn.plan.trace?.applied, true);
+    assert.equal(corrOn.plan.trace?.finalOutcome, "deterministic_correction");
+    assert.equal((corrOn.plan.trace as { correctionDetected?: boolean })?.correctionDetected, true);
+    assert.equal((corrOn.plan.trace as { reasonCodeOverride?: string | null })?.reasonCodeOverride, "correction_detected");
+    assert.equal(corrOn.plan.trace?.latencyMs, 0);
+  }
+
+  // 5. Hard ban on second model FAQ when recentFaqContext is active (even if model returns confidence=0.99!)
+  const { evaluateWithModelGuardrails } = await import("../ai/model-provider.ts");
+  let seenInput: unknown = null;
+  const guardedSecondFaq = await evaluateWithModelGuardrails(
+    {
+      raw_worker_text: "I meant the other thing about getting paid",
+      automation: "auto",
+      kill_switch_enabled: true,
+      environment: "staging",
+      approved_english_cards: SAMPLE_CARDS,
+      now: NOW,
+      recent_faq_context: recentFaq,
+    } as never,
+    {
+      name: "ollama:qwen3:8b",
+      async classify(input) {
+        seenInput = input;
+        return makeCls({
+          type: "faq_question",
+          topic: "pay",
+          card_id: "FAQ-PAY-DAY",
+          needs_intake: false,
+          intake_question_id: null,
+          reason_code: "matched_approved_card",
+          confidence: 0.99,
+        });
+      },
+    },
+  );
+  assert.deepEqual(
+    (seenInput as { recent_faq_context?: unknown })?.recent_faq_context,
+    recentFaq,
+    "Opaque recent_faq_context must be forwarded to provider",
+  );
+  assert.equal(guardedSecondFaq.outcome, "classified_case", "Second model FAQ must be hard-blocked during active 5m window");
+  if (guardedSecondFaq.outcome === "classified_case") {
+    assert.equal(guardedSecondFaq.classification.card_id, null);
+    assert.equal(guardedSecondFaq.classification.reason_code, "correction_detected");
+    assert.equal(guardedSecondFaq.send_text, correctionNotice);
+  }
+});

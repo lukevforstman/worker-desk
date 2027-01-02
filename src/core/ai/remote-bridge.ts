@@ -11,6 +11,7 @@ import {
   type ModelClassification,
   type ModelClassifierInput,
   type ModelProvider,
+  type RecentFaqContext,
 } from "./model-provider.ts";
 import {
   sanitizeModelName,
@@ -61,6 +62,7 @@ export interface ClaimedBridgeJob {
       text: string;
       aliases?: string[];
     }>;
+    recent_faq_context?: RecentFaqContext;
   };
 }
 
@@ -337,6 +339,14 @@ export class LlmBridgeHub {
         text: c.text,
         ...(c.aliases ? { aliases: [...c.aliases] } : {}),
       })),
+      ...(input.recent_faq_context
+        ? {
+            recent_faq_context: {
+              previous_bot_card_id: input.recent_faq_context.previous_bot_card_id,
+              previous_bot_topic: input.recent_faq_context.previous_bot_topic,
+            },
+          }
+        : {}),
     };
 
     return new Promise((resolve) => {

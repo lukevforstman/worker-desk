@@ -26,6 +26,9 @@ export const SAFETY_112_NOTICE_TEXT =
 export const NEW_CASE_NOTICE_TEXT =
   "We received your message. This automated helper cannot answer this question, so it has been sent to a colleague. A colleague will review it and reply to you here.";
 
+export const CORRECTION_HANDOFF_NOTICE_TEXT =
+  "Understood — that answer did not match your question. I have sent your message to a colleague, who will review it and reply to you here.";
+
 export const HUMAN_HANDOFF_NOTICE_TEXT =
   "We received your request to speak with a colleague. Your message has been sent to our team, and a colleague will reply to you here.";
 
@@ -83,6 +86,7 @@ export const APPROVED_WORKER_TEMPLATES = {
   human_handoff: HUMAN_HANDOFF_NOTICE_TEXT,
   payroll_ack: SYNTHETIC_PAYROLL_ACK_TEXT,
   new_case: NEW_CASE_NOTICE_TEXT,
+  correction_handoff: CORRECTION_HANDOFF_NOTICE_TEXT,
   english_only: ENGLISH_ONLY_NOTICE_TEXT,
   attachment_en: ATTACHMENT_NOTICE_TEXT.en,
   attachment_nl: ATTACHMENT_NOTICE_TEXT.nl,
@@ -284,6 +288,28 @@ export function isAmbiguousSalaryPayQuestion(rawText: string): boolean {
   if (!norm) return false;
   if (PAYSLIP_DOCUMENT_WORD_RE.test(norm)) return false;
   return AMBIGUOUS_SALARY_PAY_RE.test(norm);
+}
+
+const CORRECTION_PHRASE_PATTERNS: readonly RegExp[] = [
+  /\b(?:wrong\s+(?:answer|card|info|information|topic|reply|faq))\b/iu,
+  /\b(?:not\s+what\s+i\s+(?:asked|meant|mean|wanted|need|needed))\b/iu,
+  /\b(?:(?:that|this|it)\s+(?:is\s+not|isnt|was\s+not|wasnt)\s+(?:what\s+i|helpful|right|correct))\b/iu,
+  /\b(?:(?:that|this|it)\s+(?:did\s+not|didnt|does\s+not|doesnt)\s+(?:help|answer|match))\b/iu,
+  /\b(?:did\s+not|didnt)\s+help\b/iu,
+  /\b(?:no\s+(?:i\s+(?:meant|mean|asked|need|wanted)|about|not\s+(?:that|this|housing|pay|payday|payslip|onboarding|first\s+day|bsn)))\b/iu,
+  /\b(?:i\s+meant\b.{1,40}\bnot\b)/iu,
+  /\b(?:not\s+(?:about\s+)?(?:housing|check\s*in|payday|pay\s+day|payslip|first\s+day|bsn))\b/iu,
+  /\b(?:you\s+misunderstood|different\s+question|unrelated\s+answer)\b/iu,
+];
+
+/**
+ * Single canonical deterministic post-FAQ correction phrase detector (Spec 006 Slice 6B, FR-009).
+ * Active ONLY when the pipeline confirms a recent unsolved FAQ reply within the 5-minute window.
+ */
+export function detectCorrectionPhrase(rawText: string): boolean {
+  const norm = normalizePolicyText(rawText);
+  if (!norm) return false;
+  return CORRECTION_PHRASE_PATTERNS.some((re) => re.test(norm));
 }
 
 const NON_LATIN_SCRIPT_PATTERN = /[\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Greek}]/u;

@@ -726,3 +726,81 @@ export async function getTelegramAutomationControlState(
 
   return { globalAutomationEnabled, conversationAutomationState };
 }
+
+export interface TelegramCallbackFreshnessState {
+  latestInboundEventMs: number | null;
+  latestOpenCaseMs: number | null;
+  latestActiveIntakeMs: number | null;
+  latestCallbackSolvedMs: number | null;
+}
+
+function parseTimestampMs(raw: Date | string | null | undefined): number | null {
+  if (!raw) return null;
+  const ms = raw instanceof Date ? raw.getTime() : Date.parse(String(raw));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Queries latest superseding timestamps for P2 stale/superseded faq_solved & faq_human
+ * callback checks (Spec 006 Slice 6B, FR-019). Guards optional tables with to_regclass.
+ */
+export async function getTelegramCallbackFreshnessState(
+  db: Kysely<PersistenceDatabase>,
+  lookup: { environment: Environment; inboxId: string; conversationId: string },
+): Promise<TelegramCallbackFreshnessState> {
+  const [evRes, caseRes, tableCheck] = await Promise.all([
+    sql<{ latest_at: string | null }>`
+      SELECT MAX(COALESCE(envelope->>'received_at', envelope->>'provider_timestamp')) AS latest_at
+      FROM persistence_events
+      WHERE environment = ${lookup.environment}
+        AND inbox_id = ${lookup.inboxId}
+        AND conversation_id = ${lookup.conversationId}
+        AND COALESCE(envelope->>'kind', '') <> 'staff_reply_trigger'
+    `.execute(db),
+    sql<{ latest_at: Date | string | null }>`
+      SELECT MAX(created_at) AS latest_at
+      FROM persistence_cases
+      WHERE environment = ${lookup.environment}
+        AND inbox_id = ${lookup.inboxId}
+        AND conversation_id = ${lookup.conversationId}
+        AND state <> 'resolved'
+    `.execute(db),
+    sql<{ has_intake: boolean; has_tg_updates: boolean }>`
+      SELECT
+        to_regclass('public.case_intake_sessions') IS NOT NULL AS has_intake,
+        to_regclass('public.desk_telegram_updates') IS NOT NULL AS has_tg_updates
+    `.execute(db),
+  ]);
+
+  let latestActiveIntakeMs: number | null = null;
+  if (tableCheck.rows[0]?.has_intake) {
+    const intakeRes = await sql<{ latest_at: Date | string | null }>`
+      SELECT MAX(created_at) AS latest_at
+      FROM case_intake_sessions
+      WHERE environment = ${lookup.environment}
+        AND conversation_id = ${lookup.conversationId}
+        AND status = 'active'
+    `.execute(db);
+    latestActiveIntakeMs = parseTimestampMs(intakeRes.rows[0]?.latest_at);
+  }
+
+  let latestCallbackSolvedMs: number | null = null;
+  if (tableCheck.rows[0]?.has_tg_updates) {
+    const solvedRes = await sql<{ latest_at: Date | string | null }>`
+      SELECT MAX(received_at) AS latest_at
+      FROM desk_telegram_updates
+      WHERE environment = ${lookup.environment}
+        AND inbox_id = ${lookup.inboxId}
+        AND conversation_id = ${lookup.conversationId}
+        AND effect_kind = 'callback_solved'
+    `.execute(db);
+    latestCallbackSolvedMs = parseTimestampMs(solvedRes.rows[0]?.latest_at);
+  }
+
+  return {
+    latestInboundEventMs: parseTimestampMs(evRes.rows[0]?.latest_at),
+    latestOpenCaseMs: parseTimestampMs(caseRes.rows[0]?.latest_at),
+    latestActiveIntakeMs,
+    latestCallbackSolvedMs,
+  };
+}

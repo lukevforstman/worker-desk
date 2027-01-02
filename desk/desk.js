@@ -14,8 +14,8 @@
       menu: "Menu",
       modeBoard: "Board", modeConversations: "Conversations", modeFaqs: "FAQ answers",
       convTitle: "All conversations", convSearchPh: "Search worker, message, FAQ card…",
-      convFilterAll: "All", convFilterBotOnly: "Bot only", convFilterFailed: "Failed reply", convFilterCases: "With case",
-      convBotOnly: "Bot only", convFailedReply: "Failed reply", convWithCases: "{n} case(s)",
+      convFilterAll: "All", convFilterBotOnly: "Bot only", convFilterFailed: "Failed reply", convFilterCases: "With case", convFilterSolved: "Solved",
+      convBotOnly: "Bot only", convFailedReply: "Failed reply", convWithCases: "{n} case(s)", convSolvedBadge: "Solved",
       convEmpty: "No conversations match this filter.", convSelectPrompt: "Pick a conversation on the left to inspect the exact chat and bot trace.",
       convReadOnlyNote: "Read-only conversation mirror. Escalate to open a case and reply as staff.",
       convEscalateBtn: "Escalate to case", convEscalateQueue: "Queue", convEscalateDone: "Escalated to a new case and switched conversation to staff.",
@@ -144,6 +144,7 @@
         follow_up: "Intake follow-up",
         disclosure: "Intro",
         optout: "Opt-out",
+        callback_solved: "Solved",
       },
       sourceLabels: { rules: "Rules", model: "AI" },
       errorCodePrefix: "Error {code}",
@@ -383,8 +384,8 @@
       menu: "Menu",
       modeBoard: "Bord", modeConversations: "Gesprekken", modeFaqs: "FAQ-antwoorden",
       convTitle: "Alle gesprekken", convSearchPh: "Zoek op medewerker, bericht, FAQ-kaart…",
-      convFilterAll: "Alles", convFilterBotOnly: "Alleen bot", convFilterFailed: "Mislukt antwoord", convFilterCases: "Met zaak",
-      convBotOnly: "Alleen bot", convFailedReply: "Mislukt antwoord", convWithCases: "{n} zaak/zaken",
+      convFilterAll: "Alles", convFilterBotOnly: "Alleen bot", convFilterFailed: "Mislukt antwoord", convFilterCases: "Met zaak", convFilterSolved: "Opgelost",
+      convBotOnly: "Alleen bot", convFailedReply: "Mislukt antwoord", convWithCases: "{n} zaak/zaken", convSolvedBadge: "Opgelost",
       convEmpty: "Geen gesprekken voor dit filter.", convSelectPrompt: "Kies links een gesprek om de exacte chat en bot-trace te bekijken.",
       convReadOnlyNote: "Alleen-lezen gespreksspiegel. Zet door naar een zaak om als medewerker te antwoorden.",
       convEscalateBtn: "Doorzetten naar zaak", convEscalateQueue: "Team", convEscalateDone: "Doorgezet naar een nieuwe zaak en overgenomen door medewerker.",
@@ -513,6 +514,7 @@
         follow_up: "Intake-vraag",
         disclosure: "Intro",
         optout: "Uitgeschreven",
+        callback_solved: "Opgelost",
       },
       sourceLabels: { rules: "Regels", model: "AI" },
       errorCodePrefix: "Fout {code}",
@@ -2094,12 +2096,13 @@
     app.classList.toggle("open-case", Boolean(state.convDetail));
     const listEl = $("#dkList");
     const all = state.convData?.conversations || [];
-    const counts = state.convData?.counts || { total: all.length, bot_only: 0, with_cases: 0, failed_replies: 0 };
+    const counts = state.convData?.counts || { total: all.length, bot_only: 0, with_cases: 0, failed_replies: 0, solved: 0 };
     const q = state.convSearch.trim().toLowerCase();
     const filtered = all.filter((c) => {
       if (state.convFilter === "bot_only" && !c.bot_only) return false;
       if (state.convFilter === "failed" && !c.has_failed_reply) return false;
       if (state.convFilter === "with_cases" && c.bot_only) return false;
+      if (state.convFilter === "solved" && !c.has_solved_feedback) return false;
       if (!q) return true;
       return `${c.worker_display_name || ""} ${c.preview || ""} ${c.latest_faq_card_id || ""} ${c.channel || ""} ${c.conversation_id || ""}`
         .toLowerCase()
@@ -2111,6 +2114,7 @@
       ["bot_only", L().convFilterBotOnly, counts.bot_only],
       ["failed", L().convFilterFailed, counts.failed_replies],
       ["with_cases", L().convFilterCases, counts.with_cases],
+      ["solved", L().convFilterSolved, counts.solved || 0],
     ];
     const filterBar = `<div class="dk-conv-filters" role="group" aria-label="${esc(L().convTitle)}">
       ${filters.map(([id, lbl, n]) => `<button type="button" class="dk-chip" data-conv-filter="${id}" aria-pressed="${state.convFilter === id}">${esc(lbl)} <b>${n}</b></button>`).join("")}
@@ -2134,6 +2138,7 @@
                   <span class="dk-pill ${statusInfo.cls}" data-conv-status="${esc(statusInfo.key)}">${esc(statusInfo.text)}</span>
                   ${c.bot_only ? `<span class="dk-pill p-normal">${esc(L().convBotOnly)}</span>` : `<span class="dk-pill">${esc(fmt(L().convWithCases, { n: c.case_count }))}</span>`}
                   ${c.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
+                  ${c.has_solved_feedback ? `<span class="dk-pill p-open" data-solved-badge="true">${esc(L().convSolvedBadge)}</span>` : ""}
                 </span>
                 ${timeLbl ? `<small class="dk-note">${esc(timeLbl)}</small>` : ""}
               </div>
@@ -2185,10 +2190,10 @@
         parts.push(`<div class="dk-date-sep" role="separator"><span>${esc(dayLabelOf(m.at))}</span></div>`);
       }
       const isBot = BOT_TIMELINE_KINDS.has(m.kind);
-      const isCmd = m.kind === "start_command" || m.kind === "worker_command";
+      const isCmd = m.kind === "start_command" || m.kind === "worker_command" || m.kind === "callback_solved";
       const sender = m.kind === "worker" || isCmd ? wName : actorDisplayName(m.actor, staffDir, wName);
       const stLabel = m.state ? (L().replyStateLabels[m.state] || m.state) : "";
-      const kindLbl = isBot ? (L().botKindLabels?.[m.kind] || "") : m.kind === "staff_reply" ? L().staffBadge : "";
+      const kindLbl = isBot || m.kind === "callback_solved" ? (L().botKindLabels?.[m.kind] || "") : m.kind === "staff_reply" ? L().staffBadge : "";
       const srcLbl = m.decision_source ? (L().sourceLabels?.[m.decision_source] || m.decision_source) : "";
       const errLbl = m.state === "failed" && m.error_code ? fmt(L().errorCodePrefix, { code: m.error_code }) : "";
       const classes = ["dk-b"];
@@ -2299,6 +2304,7 @@
             <span class="dk-pill ${convStatusInfo.cls}" data-conv-status="${esc(convStatusInfo.key)}">${esc(convStatusInfo.text)}</span>
             ${conv.bot_only ? `<span class="dk-pill p-normal">${esc(L().convBotOnly)}</span>` : ""}
             ${conv.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
+            ${conv.has_solved_feedback ? `<span class="dk-pill p-open" data-solved-badge="true">${esc(L().convSolvedBadge)}</span>` : ""}
           </div>
           <p class="dk-note">${esc(L().convReadOnlyNote)}</p>
         </div>
@@ -3264,10 +3270,10 @@
       }
 
       const isBot = BOT_TIMELINE_KINDS.has(m.kind);
-      const isCmd = m.kind === "start_command" || m.kind === "worker_command";
+      const isCmd = m.kind === "start_command" || m.kind === "worker_command" || m.kind === "callback_solved";
       const sender = m.kind === "worker" || isCmd ? wName : actorDisplayName(m.actor, staffDir, wName);
       const stLabel = m.state ? (L().replyStateLabels[m.state] || m.state) : "";
-      const kindLbl = isBot ? (L().botKindLabels?.[m.kind] || "") : m.kind === "staff_reply" ? L().staffBadge : "";
+      const kindLbl = isBot || m.kind === "callback_solved" ? (L().botKindLabels?.[m.kind] || "") : m.kind === "staff_reply" ? L().staffBadge : "";
       const srcLbl = m.decision_source ? (L().sourceLabels?.[m.decision_source] || m.decision_source) : "";
       const errLbl = m.state === "failed" && m.error_code ? fmt(L().errorCodePrefix, { code: m.error_code }) : "";
       const classes = ["dk-b"];

@@ -43,8 +43,11 @@ import {
 } from "../core/ai/classifier-runtime.ts";
 import {
   evaluateWithModelGuardrails,
+  type ClassifierTopic,
   type ModelProvider,
+  type RecentFaqContext,
 } from "../core/ai/model-provider.ts";
+import { getAllowedTopicsForIntent } from "../core/faq/topic-card-registry.ts";
 import {
   buildLlmUnderstandingTraceRecord,
   insertLlmUnderstandingTraceInTx,
@@ -82,6 +85,7 @@ import {
 import {
   evaluateDeterministicStage,
   evaluatePostModelStage,
+  RECENT_FAQ_CONTEXT_WINDOW_MS,
   type InboundDecisionPlan,
   type PendingTraceSpec,
   type PriorCloseSpec,
@@ -218,6 +222,8 @@ function toTraceRecord(
     provider: trace.modelId.provider,
     model: trace.modelId.name,
     classification: trace.classification,
+    ...(trace.reasonCodeOverride !== undefined ? { reasonCodeOverride: trace.reasonCodeOverride } : {}),
+    ...(trace.correctionDetected !== undefined ? { correctionDetected: trace.correctionDetected } : {}),
     applied: trace.applied,
     finalOutcome: trace.finalOutcome,
     errorCode: trace.errorCode,
@@ -1098,6 +1104,74 @@ async function applyCaseSessionOpInTx(
   }
 }
 
+/**
+ * Looks up whether this conversation has any recent unsolved FAQ reply within the last 5 minutes
+ * (pending/sending/accepted/sent/delivered/read/unknown; excluding suppressed/failed and excluding
+ * FAQs followed by a durable desk_telegram_updates callback_solved receipt).
+ * Uses a to_regclass('public.desk_telegram_updates') guard so non-Telegram DBs stay unaffected.
+ * Returns strictly opaque { previous_bot_card_id, previous_bot_topic } (zero raw worker text).
+ */
+async function findRecentUnsolvedFaqContext(
+  db: Kysely<PersistenceDatabase>,
+  input: {
+    environment: Environment;
+    inboxId: string;
+    conversationId: string;
+    now: Date;
+    activeCards: readonly RoutingCard[];
+  },
+): Promise<RecentFaqContext | null> {
+  const cutoffIso = new Date(input.now.getTime() - RECENT_FAQ_CONTEXT_WINDOW_MS).toISOString();
+  const faqRes = await sql<{ card_id: string | null; created_at: string | null }>`
+    SELECT pe.envelope->'faq'->>'card_id' AS card_id,
+           pe.envelope->>'created_at' AS created_at
+    FROM persistence_effects pe
+    JOIN persistence_events ev ON ev.event_id = pe.event_id
+    WHERE ev.environment = ${input.environment}
+      AND ev.inbox_id = ${input.inboxId}
+      AND ev.conversation_id = ${input.conversationId}
+      AND pe.kind = 'reply'
+      AND pe.envelope->>'kind' = 'faq'
+      AND pe.envelope->>'state' IN ('pending', 'sending', 'accepted', 'sent', 'delivered', 'read', 'unknown')
+      AND pe.envelope->>'created_at' IS NOT NULL
+      AND (pe.envelope->>'created_at')::timestamptz >= ${cutoffIso}::timestamptz
+      AND (pe.envelope->>'created_at')::timestamptz <= ${input.now.toISOString()}::timestamptz
+    ORDER BY (pe.envelope->>'created_at')::timestamptz DESC
+    LIMIT 1
+  `.execute(db);
+
+  const row = faqRes.rows[0];
+  if (!row?.card_id || !row.created_at) return null;
+
+  const hasTgUpdates = await sql<{ exists: boolean }>`
+    SELECT to_regclass('public.desk_telegram_updates') IS NOT NULL AS exists
+  `.execute(db);
+  if (hasTgUpdates.rows[0]?.exists) {
+    const solvedRes = await sql<{ exists: boolean }>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM desk_telegram_updates
+        WHERE environment = ${input.environment}
+          AND inbox_id = ${input.inboxId}
+          AND conversation_id = ${input.conversationId}
+          AND effect_kind = 'callback_solved'
+          AND received_at >= ${row.created_at}::timestamptz
+      ) AS exists
+    `.execute(db);
+    if (solvedRes.rows[0]?.exists) {
+      return null;
+    }
+  }
+
+  const matchedCard = input.activeCards.find((c) => c.card_id === row.card_id);
+  const allowedTopics = matchedCard ? getAllowedTopicsForIntent(matchedCard.intent) : null;
+  const previousTopic: ClassifierTopic = allowedTopics?.[0] ?? "other";
+  return {
+    previous_bot_card_id: row.card_id,
+    previous_bot_topic: previousTopic,
+  };
+}
+
 export function createStage1InboundSink(
   deps: Stage1InboundSinkDeps,
 ): (input: InboundSinkInput) => Promise<DurableReceipt | null> {
@@ -1141,6 +1215,16 @@ export function createStage1InboundSink(
     // Always inspect active intake session (even if intakeEnabled was rolled back to false mid-session!).
     const activeSession = await getActiveIntakeSessionForConversation(deps.db, event.conversation_id);
     const activeCards = deps.loadCards ? await deps.loadCards(event.environment) : deps.cards;
+    const recentFaqContext =
+      globalAutomationEnabled && convAutomationState === "auto"
+        ? await findRecentUnsolvedFaqContext(deps.db, {
+            environment: event.environment,
+            inboxId: event.inbox_id,
+            conversationId: event.conversation_id,
+            now: currentNow,
+            activeCards,
+          })
+        : null;
 
     // 2. ONE central pure deterministic gate (identical for Turn 1 and Turn 2).
     const det = evaluateDeterministicStage({
@@ -1154,6 +1238,7 @@ export function createStage1InboundSink(
       classifierMode,
       hasClassifierProvider,
       activeSession,
+      recentFaqContext,
       now: currentNow,
       nextId,
     });
@@ -1177,6 +1262,7 @@ export function createStage1InboundSink(
           locale_hint: typeof event.locale_hint === "string" ? event.locale_hint : null,
           approved_english_cards: activeCards,
           now: currentNow,
+          ...(det.recentFaqContext ? { recent_faq_context: det.recentFaqContext } : {}),
           ...(typeof cls!.minConfidence === "number" ? { min_confidence: cls!.minConfidence } : {}),
         },
         provider,
@@ -1464,6 +1550,7 @@ export function createStage1TelegramIngress(
     hasCallbackDedupeReceipt: deps.hasCallbackDedupeReceipt,
     recordCallbackReceipt: deps.recordCallbackReceipt,
     getAutomationControlState: deps.getAutomationControlState,
+    getCallbackFreshnessState: deps.getCallbackFreshnessState,
     answerCallbackQuery: deps.answerCallbackQuery,
     clearInlineKeyboard: deps.clearInlineKeyboard,
     editMessageSelected: deps.editMessageSelected,

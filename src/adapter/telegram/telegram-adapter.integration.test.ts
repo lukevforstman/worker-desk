@@ -3040,3 +3040,149 @@ test("Spec 006 Slice 6A (T010): telegram-outbound emits redacted unknown diagnos
   assert.equal(blob.includes(secretChatId), false);
   assert.equal(blob.includes(secretBody), false);
 });
+
+test("Spec 006 Slice 6B (T024): P2 expired and superseded faq_solved/faq_human callbacks fail closed using (issuedAtSec + 1) * 1000 without same-second false-stale", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  let nowRef = new Date("2027-01-02T10:00:00.250Z");
+  let nextMsgId = 8100;
+  const mockTg = await startMockTelegramApi(async (req) => {
+    if (req.url.endsWith("/sendMessage")) {
+      nextMsgId += 1;
+      return { status: 200, json: { ok: true, result: { message_id: nextMsgId } } };
+    }
+    return { status: 200, json: { ok: true, result: true } };
+  });
+
+  const { telegramServer } = buildTelegramLiveComponents({
+    db,
+    cards,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    providerAccountId: inbox.provider_account_id,
+    phoneNumberId: inbox.phone_number_id,
+    botToken: TEST_BOT_TOKEN,
+    webhookSecret: TEST_WEBHOOK_SECRET,
+    workerRefSalt: TEST_WORKER_SALT,
+    apiBaseUrl: mockTg.baseUrl,
+    outboundRateLimiter: fastTestOutboundLimiter(),
+    now: () => nowRef,
+  });
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+  const signingSecret = deriveTelegramCallbackSecret(TEST_WEBHOOK_SECRET, TEST_WORKER_SALT);
+
+  const postHook = async (payload: unknown) => {
+    const res = await fetch(`${hookUrl}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { outcome: string };
+  };
+
+  const makeCb = (updateId: number, cbId: string, chatId: number, msgId: number, data: string) => ({
+    update_id: updateId,
+    callback_query: {
+      id: cbId,
+      from: { id: chatId, is_bot: false, language_code: "en" },
+      message: {
+        message_id: msgId,
+        date: Math.floor(nowRef.getTime() / 1000),
+        chat: { id: chatId, type: "private" },
+        text: "FAQ reply",
+      },
+      data,
+    },
+  });
+
+  try {
+    // 1. Same-second tap MUST NOT be false-stale: inbound event at 10:00:00.800Z, button issuedAtSec = 10:00:00 (cutoff = 10:00:01.000Z)
+    const c1 = 770096001;
+    nowRef = new Date("2027-01-02T10:00:00.800Z");
+    await postHook(makePrivateTextUpdate(96001, 1, "where is my payslip", { chatId: c1, userId: c1, languageCode: "en" }));
+    const w1Ref = deriveTelegramWorkerRef(String(c1), TEST_WORKER_SALT);
+    const c1ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w1Ref);
+    const sameSecSolved = signTelegramCallbackData({
+      signingSecret,
+      scope: { environment: "local", inboxId: inbox.inbox_id, workerRef: w1Ref, conversationId: c1ConvId },
+      action: "faq_solved",
+      issuedAt: new Date("2027-01-02T10:00:00.200Z"),
+    });
+    const sameSecRes = await postHook(makeCb(96002, "cq-samesec", c1, 8110, sameSecSolved));
+    assert.equal(sameSecRes.outcome, "callback_solved", "Same-second tap within (issuedAtSec+1)*1000 must succeed, NOT false-stale");
+
+    // 2. Prior callback_solved supersedes an earlier faq_human button on a different message -> ack_clear, 0 cases
+    nowRef = new Date("2027-01-02T10:00:05.000Z");
+    const supersededBySolved = signTelegramCallbackData({
+      signingSecret,
+      scope: { environment: "local", inboxId: inbox.inbox_id, workerRef: w1Ref, conversationId: c1ConvId },
+      action: "faq_human",
+      issuedAt: new Date("2027-01-02T09:59:55.000Z"),
+    });
+    const casesBefore = (await db.selectFrom("persistence_cases").selectAll().execute()).length;
+    const afterSolvedRes = await postHook(makeCb(96003, "cq-after-solved", c1, 8111, supersededBySolved));
+    assert.equal(afterSolvedRes.outcome, "ignored_callback_stale");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, casesBefore, "Stale faq_human must create 0 cases");
+    assert.ok(
+      mockTg.requests.some(
+        (r) =>
+          r.url.endsWith("/editMessageReplyMarkup") &&
+          r.body.message_id === 8111 &&
+          JSON.stringify(r.body.reply_markup) === JSON.stringify({ inline_keyboard: [] }),
+      ),
+      "Superseded button must clear inline markup",
+    );
+
+    // 3. Newer inbound turn (> issuedAtSec + 1s) supersedes old faq_human / faq_solved button -> ignored_callback_stale, 0 cases
+    const c2 = 770096002;
+    nowRef = new Date("2027-01-02T10:01:00.000Z");
+    await postHook(makePrivateTextUpdate(96010, 1, "where is my payslip", { chatId: c2, userId: c2, languageCode: "en" }));
+    const w2Ref = deriveTelegramWorkerRef(String(c2), TEST_WORKER_SALT);
+    const c2ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w2Ref);
+    const olderBtn = signTelegramCallbackData({
+      signingSecret,
+      scope: { environment: "local", inboxId: inbox.inbox_id, workerRef: w2Ref, conversationId: c2ConvId },
+      action: "faq_human",
+      issuedAt: new Date("2027-01-02T10:01:00.000Z"),
+    });
+    nowRef = new Date("2027-01-02T10:01:10.000Z");
+    await postHook(makePrivateTextUpdate(96011, 2, "when do i get paid", { chatId: c2, userId: c2, languageCode: "en" }));
+    const casesBeforeNewTurn = (await db.selectFrom("persistence_cases").selectAll().execute()).length;
+    const staleNewTurnRes = await postHook(makeCb(96012, "cq-new-turn", c2, 8120, olderBtn));
+    assert.equal(staleNewTurnRes.outcome, "ignored_callback_stale");
+    assert.equal((await db.selectFrom("persistence_cases").selectAll().execute()).length, casesBeforeNewTurn);
+
+    // 4. Open human case supersedes old faq_solved button -> ignored_callback_stale, 0 callback_solved overwrite
+    const c3 = 770096003;
+    nowRef = new Date("2027-01-02T10:02:00.000Z");
+    await postHook(makePrivateTextUpdate(96020, 1, "where is my payslip", { chatId: c3, userId: c3, languageCode: "en" }));
+    const w3Ref = deriveTelegramWorkerRef(String(c3), TEST_WORKER_SALT);
+    const c3ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w3Ref);
+    const oldSolvedBtn = signTelegramCallbackData({
+      signingSecret,
+      scope: { environment: "local", inboxId: inbox.inbox_id, workerRef: w3Ref, conversationId: c3ConvId },
+      action: "faq_solved",
+      issuedAt: new Date("2027-01-02T10:02:00.000Z"),
+    });
+    nowRef = new Date("2027-01-02T10:02:05.000Z");
+    await postHook(makePrivateTextUpdate(96021, 2, "my salary is wrong this week", { chatId: c3, userId: c3, languageCode: "en" }));
+    const staleSolvedAfterCase = await postHook(makeCb(96022, "cq-after-case", c3, 8130, oldSolvedBtn));
+    assert.equal(staleSolvedAfterCase.outcome, "ignored_callback_stale");
+    const solvedRowsC3 = await sql<{ cnt: string }>`
+      SELECT COUNT(*)::text AS cnt FROM desk_telegram_updates
+      WHERE conversation_id = ${c3ConvId} AND effect_kind = 'callback_solved'
+    `.execute(db);
+    assert.equal(Number(solvedRowsC3.rows[0]?.cnt ?? "0"), 0, "Stale faq_solved after open case must write 0 callback_solved rows");
+
+    // 5. Expired (> 15 min) faq_human button -> ignored_callback_expired, clears markup, 0 cases
+    nowRef = new Date("2027-01-02T10:30:00.000Z");
+    const expiredRes = await postHook(makeCb(96023, "cq-expired", c2, 8140, olderBtn));
+    assert.equal(expiredRes.outcome, "ignored_callback_expired");
+  } finally {
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});
