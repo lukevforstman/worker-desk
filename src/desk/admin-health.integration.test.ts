@@ -305,7 +305,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     assert.equal(health.telegram_webhook_info.pending_update_count, 0);
     assert.equal(health.telegram_webhook_info.has_last_error, false);
     assert.equal(health.migrations.applied_count, 6);
-    assert.equal(health.migrations.pending_count, 7);
+    assert.equal(health.migrations.pending_count, 8);
     assert.equal(health.bot.status, "paused");
     assert.equal(health.faq_sync.table_present, true);
     assert.equal(health.faq_sync.by_environment.local, 4);
@@ -2145,8 +2145,8 @@ test("Spec 006 Slice 6A (T003): Migration 0014 up -> down -> up reversibility, h
   await db.insertInto("persistence_inboxes").values({
     environment: "staging",
     inbox_id: "inbox-m14",
-    provider_account_id: "900000000000001",
-    phone_number_id: "900000000000002",
+    provider_account_id: "900000000000014",
+    phone_number_id: "900000000000014",
   }).onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing()).execute();
   await db.insertInto("persistence_conversations").values({
     conversation_id: preConvId,
