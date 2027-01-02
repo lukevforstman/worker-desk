@@ -334,6 +334,8 @@
       closeHandbackOpt: "Also hand back to bot after closing",
       closeHandbackNote: "Only check this if the worker can now be answered by the bot again.",
       closeHandbackBlockedNote: "Another open case exists in this conversation, so it will stay with staff after closing.",
+      closeHandbackRestrictedNote: "Another open case exists in a restricted queue, so an authorized colleague must close it before handing back to the bot.",
+      convHandbackDone: "Conversation handed back to the bot.",
       closePartialNotice: "Case closed, but another open case remains in this conversation — it stayed with staff.",
       reasonReleaseTitle: "Let go of case",
       reasonReassignTitle: "Reassign case",
@@ -709,6 +711,8 @@
       closeHandbackOpt: "Na afsluiten ook teruggeven aan de bot",
       closeHandbackNote: "Vink dit alleen aan als de bot dit gesprek weer mag overnemen.",
       closeHandbackBlockedNote: "Er is nog een andere open melding in dit gesprek, dus het gesprek blijft bij het team.",
+      closeHandbackRestrictedNote: "Er staat nog een open melding in een afgeschermde wachtrij; een bevoegde collega moet die eerst afsluiten voordat het gesprek terug kan naar de bot.",
+      convHandbackDone: "Gesprek is teruggegeven aan de bot.",
       closePartialNotice: "Melding afgesloten, maar er is nog een andere open melding in dit gesprek — het gesprek bleef bij het team.",
       reasonReleaseTitle: "Melding vrijgeven",
       reasonReassignTitle: "Melding opnieuw toewijzen",
@@ -2302,6 +2306,18 @@
           </button>`).join("")
       : `<p class="dk-note">${esc(L().convNoCases)}</p>`;
 
+    const convHandbackHtml =
+      conv.automation_state === "human" && Number(conv.open_case_count || 0) === 0
+        ? `<button type="button" class="btn btn-warn" data-act="conv-handback" data-conv-id="${esc(conv.conversation_id)}">${esc(L().handback)}</button>`
+        : "";
+    const convRestrictedHandbackNote =
+      conv.automation_state === "human" &&
+      Number(conv.open_case_count || 0) > 0 &&
+      Number(conv.hidden_open_case_count || 0) > 0 &&
+      Number(conv.visible_open_case_count || 0) === 0
+        ? `<p class="dk-note" data-handback-blocked="restricted">${esc(L().closeHandbackRestrictedNote)}</p>`
+        : "";
+
     const convStatusInfo = resolveConversationStatusLabel(conv, globalAutoOn);
 
     box.innerHTML = `
@@ -2312,7 +2328,7 @@
               <button type="button" class="btn btn-sm dk-backbtn" data-act="conv-back">← ${esc(L().modeConversations)}</button>
               <h2>${esc(wName)}</h2>
             </div>
-            <div class="dk-cacts">${escalateHtml}</div>
+            <div class="dk-cacts">${convHandbackHtml}${escalateHtml}</div>
           </div>
           <div class="dk-pills">
             <span class="dk-pill ${conv.channel === "Telegram" ? "p-ch-telegram" : "p-ch-whatsapp"}">${esc(conv.channel)}</span>
@@ -2321,6 +2337,7 @@
             ${conv.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
             ${conv.has_solved_feedback ? `<span class="dk-pill p-open" data-solved-badge="true">${esc(L().convSolvedBadge)}</span>` : ""}
           </div>
+          ${convRestrictedHandbackNote}
           <p class="dk-note">${esc(L().convReadOnlyNote)}</p>
         </div>
         <div class="dk-thread">
@@ -2925,6 +2942,8 @@
         const conv = detail.conversation;
         const missFields = missingResolveFields(detail.triage);
         const openCount = typeof conv.open_case_count === "number" ? conv.open_case_count : 1;
+        const hiddenOpenCount = typeof conv.hidden_open_case_count === "number" ? conv.hidden_open_case_count : 0;
+        const onlyRestrictedOthers = hiddenOpenCount > 0 && openCount - hiddenOpenCount <= 1;
         const canOfferHandback = conv.automation_state === "human" && openCount === 1;
         const handbackHtml = canOfferHandback
           ? `<label class="dk-close-handback">
@@ -2932,7 +2951,7 @@
               <span><b>${esc(L().closeHandbackOpt)}</b><br/><small class="dk-note">${esc(L().closeHandbackNote)}</small></span>
             </label>`
           : conv.automation_state === "human" && openCount > 1
-            ? `<p class="dk-note">${esc(L().closeHandbackBlockedNote)}</p>`
+            ? `<p class="dk-note" data-handback-blocked="${onlyRestrictedOthers ? "restricted" : "open"}">${esc(onlyRestrictedOthers ? L().closeHandbackRestrictedNote : L().closeHandbackBlockedNote)}</p>`
             : "";
 
         closeEl.innerHTML = `
@@ -3248,6 +3267,12 @@
       const hasOpenCases = typeof conv.open_case_count === "number" ? conv.open_case_count > 0 : k.state !== "resolved";
       if (!hasOpenCases) {
         actions.push(`<button type="button" class="btn btn-warn" data-act="handback">${esc(L().handback)}</button>`);
+      } else if (
+        k.state === "resolved" &&
+        Number(conv.hidden_open_case_count || 0) > 0 &&
+        Number(conv.visible_open_case_count || 0) === 0
+      ) {
+        actions.push(`<span class="dk-note" data-handback-blocked="restricted">${esc(L().closeHandbackRestrictedNote)}</span>`);
       }
     }
 
@@ -4331,6 +4356,25 @@
       return;
     }
     const actBtn = target.closest("[data-act]");
+    if (actBtn && actBtn.dataset?.act === "conv-handback") {
+      const convId = actBtn.dataset.convId || state.selectedConvId;
+      const conv = state.convDetail?.conversation;
+      if (!convId || !conv || conv.conversation_id !== convId) return;
+      void (async () => {
+        try {
+          await api(`/api/conversations/${encodeURIComponent(convId)}/handback`, "POST", {
+            expected_automation_version: conv.automation_version,
+          });
+          showBanner(L().convHandbackDone);
+          await refreshConversations(convId);
+          await refreshAll();
+        } catch (err) {
+          showBanner(friendlyError(err), true);
+          await refreshConversations(convId);
+        }
+      })();
+      return;
+    }
     if (actBtn && actBtn.dataset?.act === "escalate-conv") {
       const convId = actBtn.dataset.convId || state.selectedConvId;
       if (!convId) return;

@@ -1667,6 +1667,10 @@ export async function loadScopedCaseDetail(
     .orderBy("created_at", "asc")
     .execute();
   const openCaseCount = convCases.filter((c) => c.state !== "resolved").length;
+  const visibleOpenCaseCount = convCases.filter(
+    (c) => c.state !== "resolved" && staff.allowedQueues.includes(c.queue),
+  ).length;
+  const hiddenOpenCaseCount = Math.max(0, openCaseCount - visibleOpenCaseCount);
   const siblingCases = convCases
     .filter((c) => staff.allowedQueues.includes(c.queue))
     .map((c) => ({
@@ -2088,6 +2092,8 @@ export async function loadScopedCaseDetail(
       automation_state: conv.automation_state,
       automation_version: conv.automation_version,
       open_case_count: openCaseCount,
+      visible_open_case_count: visibleOpenCaseCount,
+      hidden_open_case_count: hiddenOpenCaseCount,
       first_contact_disclosed_at: conv.first_contact_disclosed_at,
       last_inbound_at: lastInboundIso,
       within_24h_window: conv.conversation_id.startsWith("conv_tg_") ? true : isWithin24hReplyWindow(lastInboundIso, now),
@@ -2179,6 +2185,8 @@ export interface ConversationSummaryItem {
   last_inbound_at: string | null;
   case_count: number;
   open_case_count: number;
+  visible_open_case_count: number;
+  hidden_open_case_count: number;
   bot_only: boolean;
   has_failed_reply: boolean;
   failed_reply_count: number;
@@ -2266,6 +2274,8 @@ async function buildConversationMirrorData(
   const visibleCases =
     opts.mode === "staff" ? allCases.filter((c) => allowedSet.has(c.queue)) : allCases;
   const openCaseCount = allCases.filter((c) => c.state !== "resolved").length;
+  const visibleOpenCaseCount = visibleCases.filter((c) => c.state !== "resolved").length;
+  const hiddenOpenCaseCount = Math.max(0, openCaseCount - visibleOpenCaseCount);
 
   const [allEvents, caseEventLinks, profRow] = await Promise.all([
     db
@@ -2745,6 +2755,8 @@ async function buildConversationMirrorData(
       automation_state: conv.automation_state,
       automation_version: conv.automation_version,
       open_case_count: openCaseCount,
+      visible_open_case_count: visibleOpenCaseCount,
+      hidden_open_case_count: hiddenOpenCaseCount,
       bot_only: allCases.length === 0,
       has_failed_reply: hasFailedReply,
       has_solved_feedback: latestSolvedAtIso !== null,
@@ -2951,6 +2963,9 @@ async function listConversationsInternal(
 
     const latestCase = visibleCases[0] ?? null;
     const solvedAt = solvedAtByConv.get(conv.conversation_id) ?? null;
+    const totalOpenCaseCount = convCases.filter((c) => c.state !== "resolved").length;
+    const visibleOpenCaseCount = visibleCases.filter((c) => c.state !== "resolved").length;
+    const hiddenOpenCaseCount = Math.max(0, totalOpenCaseCount - visibleOpenCaseCount);
     items.push({
       conversation_id: conv.conversation_id,
       channel,
@@ -2961,7 +2976,9 @@ async function listConversationsInternal(
       automation_version: conv.automation_version,
       last_inbound_at: toIsoOrNullShared(conv.last_inbound_at) ?? toIsoOrNullShared(latestInbound?.at_iso),
       case_count: visibleCases.length,
-      open_case_count: visibleCases.filter((c) => c.state !== "resolved").length,
+      open_case_count: totalOpenCaseCount,
+      visible_open_case_count: visibleOpenCaseCount,
+      hidden_open_case_count: hiddenOpenCaseCount,
       bot_only: convCases.length === 0,
       has_failed_reply: failedReplies.length > 0,
       failed_reply_count: failedReplies.length,
