@@ -82,6 +82,7 @@ import { parseIntakeConversationEnabled } from "./core/intake/intake-cards.ts";
 import {
   migrateCaseIntakeSessions,
   migrateClarifyingIntakePrecase,
+  migrateClassifierPrecisionAndPpeIntake,
   migrateCleanSyntheticFaqPrefix,
   migrateFaqCardsStagingApprovedSeed,
   migrateFaqCardsStagingSeed,
@@ -562,6 +563,7 @@ async function ensureAllBaseMigrations(db: Kysely<PersistenceDatabase>): Promise
   await migrateLlmUnderstandingTraces(db, "up");
   await migrateCleanSyntheticFaqPrefix(db, "up");
   await migrateClarifyingIntakePrecase(db, "up");
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
 }
 
 async function main(): Promise<void> {
@@ -601,6 +603,7 @@ async function main(): Promise<void> {
       ? {
           mode: classifierRuntime.mode,
           provider: classifierRuntime.provider,
+          minConfidence: classifierRuntime.minConfidence,
           telemetry: classifierRuntime.telemetry,
           onClassifierEvent: (ev) => {
             console.log(

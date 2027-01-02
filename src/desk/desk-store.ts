@@ -346,6 +346,25 @@ export interface DeskStaffReplyRow {
   updated_at: string;
 }
 
+export interface DeskUnknownReplyItem {
+  reply_id: string;
+  outbox_event_id?: string | null;
+  case_id: string | null;
+  conversation_id: string;
+  environment: Environment;
+  actor: string;
+  body: string;
+  state: "unknown";
+  retry_of: string | null;
+  provider_message_id: string | null;
+  source: "staff_reply" | "bot_effect";
+  created_at: string;
+  updated_at: string;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WAMID_PATTERN = /^wamid\./;
+
 /**
  * Ensures ENG-03 Stage 1 operational tables exist alongside Migrations 0001 & 0002.
  * Non-destructive so Slice 1 / Migration 0002 up/down tests remain unaffected.
@@ -918,80 +937,171 @@ export async function reconcileUnknownReply(
     at: string;
   },
 ): Promise<{ reply_id: string; state: "accepted" | "failed"; provider_message_id: string | null }> {
+  const replyId = typeof input.reply_id === "string" ? input.reply_id.trim() : "";
+  if (!replyId) throw new CaseLifecycleError("not_found");
+
+  // Reconciling to 'accepted' requires an actual provider_message_id matching ^wamid\. (contracts/reply.schema.json).
+  const confirmedPmid =
+    input.resolution === "accepted"
+      ? typeof input.provider_message_id === "string" && input.provider_message_id.trim()
+        ? input.provider_message_id.trim()
+        : null
+      : null;
+  if (input.resolution === "accepted" && (!confirmedPmid || !WAMID_PATTERN.test(confirmedPmid))) {
+    throw new CaseLifecycleError("invalid_input");
+  }
+
   return db.transaction().execute(async (trx) => {
-    const res = await sql<{
-      reply_id: string;
-      outbox_event_id: string | null;
-      case_id: string;
-      state: string;
+    // 1. Check staff-authored replies ONLY when reply_id is a valid UUID and desk_staff_replies table exists
+    // (avoids PG 22P02 500 on ::uuid cast and works cleanly on minimal DBs without desk_staff_replies).
+    const hasStaffRepliesTable = UUID_PATTERN.test(replyId)
+      ? Boolean(
+          (
+            await sql<{ exists: boolean }>`
+              SELECT to_regclass('public.desk_staff_replies') IS NOT NULL AS exists
+            `.execute(trx)
+          ).rows[0]?.exists,
+        )
+      : false;
+    if (hasStaffRepliesTable) {
+      const res = await sql<{
+        reply_id: string;
+        outbox_event_id: string | null;
+        case_id: string;
+        state: string;
+        environment: Environment;
+        outbox_envelope: Record<string, unknown> | null;
+      }>`
+        SELECT r.reply_id,
+               r.outbox_event_id,
+               r.case_id,
+               COALESCE(pe.envelope->>'state', r.state) AS state,
+               r.environment,
+               pe.envelope AS outbox_envelope
+        FROM desk_staff_replies r
+        LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
+        WHERE r.reply_id = ${replyId}::uuid
+        FOR UPDATE OF r
+      `.execute(trx);
+      const row = res.rows[0];
+      if (row) {
+        if (row.state !== "unknown") throw new CaseLifecycleError("invalid_transition");
+
+        const kase = await trx
+          .selectFrom("persistence_cases")
+          .select(["queue", "environment", "inbox_id"])
+          .where("case_id", "=", row.case_id)
+          .where("environment", "=", input.scope.environment)
+          .where("inbox_id", "=", input.scope.inbox_id)
+          .executeTakeFirst();
+        if (!kase) throw new CaseLifecycleError("not_found");
+        if (!input.scope.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
+
+        if (row.outbox_event_id && row.outbox_envelope) {
+          const prevHist = Array.isArray(row.outbox_envelope.history) ? row.outbox_envelope.history : [];
+          const updatedEnv = {
+            ...row.outbox_envelope,
+            state: input.resolution,
+            provider_message_id: confirmedPmid,
+            history: [...prevHist, { state: input.resolution, source: "reconciliation", at: input.at }],
+          };
+          await trx
+            .updateTable("persistence_effects")
+            .set({ envelope: JSON.stringify(updatedEnv) })
+            .where("event_id", "=", row.outbox_event_id)
+            .where("kind", "=", "reply")
+            .execute();
+        }
+
+        await sql`
+          UPDATE desk_staff_replies
+          SET state = ${input.resolution}, provider_message_id = ${confirmedPmid}, updated_at = ${input.at}::timestamptz
+          WHERE reply_id = ${row.reply_id}::uuid
+        `.execute(trx);
+
+        await trx
+          .insertInto("persistence_audit_log")
+          .values({
+            audit_id: randomUUID(),
+            environment: kase.environment,
+            entity_kind: "reply",
+            entity_id: row.reply_id,
+            action: `reply_reconciled_${input.resolution}`,
+            actor: input.scope.actor,
+            revision: null,
+            at: input.at,
+          })
+          .execute();
+
+        return { reply_id: row.reply_id, state: input.resolution, provider_message_id: confirmedPmid };
+      }
+    }
+
+    // 2. Fallback: bot-authored persistence_effects (both case-linked via persistence_case_events and bot-only case_id IS NULL).
+    const botRes = await sql<{
+      effect_id: string;
+      event_id: string;
+      action_id: string;
       environment: Environment;
-      outbox_envelope: Record<string, unknown> | null;
+      envelope: Record<string, unknown>;
+      case_id: string | null;
+      case_queue: CaseQueue | null;
     }>`
-      SELECT r.reply_id,
-             r.outbox_event_id,
-             r.case_id,
-             COALESCE(pe.envelope->>'state', r.state) AS state,
-             r.environment,
-             pe.envelope AS outbox_envelope
-      FROM desk_staff_replies r
-      LEFT JOIN persistence_effects pe ON pe.effect_id = r.reply_id::text AND pe.kind = 'reply'
-      WHERE r.reply_id = ${input.reply_id}::uuid
-      FOR UPDATE OF r
+      SELECT pe.effect_id,
+             pe.event_id,
+             pe.action_id,
+             ev.environment,
+             pe.envelope,
+             pce.case_id,
+             pc.queue AS case_queue
+      FROM persistence_effects pe
+      JOIN persistence_events ev ON ev.event_id = pe.event_id
+      LEFT JOIN persistence_case_events pce ON pce.event_id = pe.event_id
+      LEFT JOIN persistence_cases pc ON pc.case_id = pce.case_id
+      WHERE pe.effect_id = ${replyId}
+        AND pe.kind = 'reply'
+        AND ev.environment = ${input.scope.environment}
+        AND ev.inbox_id = ${input.scope.inbox_id}
+      LIMIT 1
+      FOR UPDATE OF pe
     `.execute(trx);
-    const row = res.rows[0];
-    if (!row) throw new CaseLifecycleError("not_found");
-    if (row.state !== "unknown") throw new CaseLifecycleError("invalid_transition");
+    const botRow = botRes.rows[0];
+    if (!botRow) throw new CaseLifecycleError("not_found");
 
-    const kase = await trx
-      .selectFrom("persistence_cases")
-      .select(["queue", "environment", "inbox_id"])
-      .where("case_id", "=", row.case_id)
-      .where("environment", "=", input.scope.environment)
-      .where("inbox_id", "=", input.scope.inbox_id)
-      .executeTakeFirst();
-    if (!kase) throw new CaseLifecycleError("not_found");
-    if (!input.scope.allowedQueues.includes(kase.queue)) throw new CaseLifecycleError("forbidden");
+    const currentState = typeof botRow.envelope.state === "string" ? botRow.envelope.state : "";
+    if (currentState !== "unknown") throw new CaseLifecycleError("invalid_transition");
 
-    // Reconciling to 'accepted' requires an actual provider_message_id confirmation; never fabricate one locally.
-    const confirmedPmid =
-      input.resolution === "accepted"
-        ? typeof input.provider_message_id === "string" && input.provider_message_id.trim()
-          ? input.provider_message_id.trim()
-          : null
-        : null;
-    if (input.resolution === "accepted" && !confirmedPmid) {
-      throw new CaseLifecycleError("invalid_input");
+    // I7 RBAC: case-linked bot replies follow linked case's queue; bot-only (pce.case_id IS NULL) require intake permission.
+    if (botRow.case_id !== null) {
+      if (!botRow.case_queue || !input.scope.allowedQueues.includes(botRow.case_queue)) {
+        throw new CaseLifecycleError("forbidden");
+      }
+    } else if (!input.scope.allowedQueues.includes("intake")) {
+      throw new CaseLifecycleError("forbidden");
     }
 
-    if (row.outbox_event_id && row.outbox_envelope) {
-      const prevHist = Array.isArray(row.outbox_envelope.history) ? row.outbox_envelope.history : [];
-      const updatedEnv = {
-        ...row.outbox_envelope,
-        state: input.resolution,
-        provider_message_id: confirmedPmid,
-        history: [...prevHist, { state: input.resolution, source: "reconciliation", at: input.at }],
-      };
-      await trx
-        .updateTable("persistence_effects")
-        .set({ envelope: JSON.stringify(updatedEnv) })
-        .where("event_id", "=", row.outbox_event_id)
-        .where("kind", "=", "reply")
-        .execute();
-    }
-
-    await sql`
-      UPDATE desk_staff_replies
-      SET state = ${input.resolution}, provider_message_id = ${confirmedPmid}, updated_at = ${input.at}::timestamptz
-      WHERE reply_id = ${row.reply_id}::uuid
-    `.execute(trx);
+    const prevHist = Array.isArray(botRow.envelope.history) ? botRow.envelope.history : [];
+    const updatedEnv = {
+      ...botRow.envelope,
+      state: input.resolution,
+      provider_message_id: confirmedPmid,
+      history: [...prevHist, { state: input.resolution, source: "reconciliation", at: input.at }],
+    };
+    await trx
+      .updateTable("persistence_effects")
+      .set({ envelope: JSON.stringify(updatedEnv) })
+      .where("event_id", "=", botRow.event_id)
+      .where("action_id", "=", botRow.action_id)
+      .where("kind", "=", "reply")
+      .execute();
 
     await trx
       .insertInto("persistence_audit_log")
       .values({
         audit_id: randomUUID(),
-        environment: kase.environment,
+        environment: botRow.environment,
         entity_kind: "reply",
-        entity_id: row.reply_id,
+        entity_id: botRow.effect_id,
         action: `reply_reconciled_${input.resolution}`,
         actor: input.scope.actor,
         revision: null,
@@ -999,7 +1109,7 @@ export async function reconcileUnknownReply(
       })
       .execute();
 
-    return { reply_id: row.reply_id, state: input.resolution, provider_message_id: confirmedPmid };
+    return { reply_id: botRow.effect_id, state: input.resolution, provider_message_id: confirmedPmid };
   });
 }
 
@@ -1137,7 +1247,7 @@ export async function loadScopedDeskState(
   staff_directory: StaffAssigneeInfo[];
   controlled_tags: readonly string[];
   templates: WhatsappTemplateRow[];
-  unknown_replies: DeskStaffReplyRow[];
+  unknown_replies: DeskUnknownReplyItem[];
 }> {
   const automationControl = await getAutomationControl(db, environment);
   const allCases = await db
@@ -1311,6 +1421,88 @@ export async function loadScopedDeskState(
       `.execute(db)
     : { rows: [] };
 
+  // Spec 006 FR-007: Include bot-authored persistence_effects in state='unknown' (both case-linked via
+  // persistence_case_events -> persistence_cases.queue and bot-only pce.case_id IS NULL gated on intake).
+  // Filter out human staff replies by envelope kind ('human') and staffReplyIds so minimal DBs without
+  // desk_staff_replies stay 100% compatible.
+  const botUnknownRes = await sql<{
+    effect_id: string;
+    event_id: string;
+    conversation_id: string;
+    case_id: string | null;
+    case_queue: CaseQueue | null;
+    decision_text: string | null;
+    created_at: string | null;
+  }>`
+    SELECT DISTINCT ON (pe.effect_id)
+           pe.effect_id,
+           pe.event_id,
+           ev.conversation_id,
+           pce.case_id,
+           pc.queue AS case_queue,
+           pd.envelope->>'text' AS decision_text,
+           COALESCE(pe.envelope->>'created_at', ev.envelope->>'received_at') AS created_at
+    FROM persistence_effects pe
+    JOIN persistence_events ev ON ev.event_id = pe.event_id
+    LEFT JOIN persistence_decisions pd ON pd.action_id = pe.action_id
+    LEFT JOIN persistence_case_events pce ON pce.event_id = pe.event_id
+    LEFT JOIN persistence_cases pc ON pc.case_id = pce.case_id
+    WHERE ev.environment = ${environment}
+      AND ev.inbox_id = ${inboxId}
+      AND pe.kind = 'reply'
+      AND pe.envelope->>'state' = 'unknown'
+      AND COALESCE(pe.envelope->>'kind', '') <> 'human'
+    ORDER BY pe.effect_id, pce.case_id NULLS LAST
+  `.execute(db);
+
+  const staffUnknownItems: DeskUnknownReplyItem[] = unknownRes.rows.map((r) => ({
+    reply_id: r.reply_id,
+    outbox_event_id: r.outbox_event_id ?? null,
+    case_id: r.case_id,
+    conversation_id: r.conversation_id,
+    environment: r.environment,
+    actor: r.actor,
+    body: r.body,
+    state: "unknown",
+    retry_of: r.retry_of,
+    provider_message_id: r.provider_message_id,
+    source: "staff_reply",
+    created_at: typeof r.created_at === "string" ? r.created_at : new Date(r.created_at).toISOString(),
+    updated_at: typeof r.updated_at === "string" ? r.updated_at : new Date(r.updated_at).toISOString(),
+  }));
+
+  const staffReplyIdSet = new Set(staffUnknownItems.map((r) => r.reply_id));
+  const botUnknownItems: DeskUnknownReplyItem[] = botUnknownRes.rows
+    .filter((r) => {
+      if (staffReplyIdSet.has(r.effect_id)) return false;
+      if (r.case_id !== null) {
+        return r.case_queue !== null && staff.allowedQueues.includes(r.case_queue);
+      }
+      return staff.allowedQueues.includes("intake");
+    })
+    .map((r) => {
+      const ts = r.created_at ?? now.toISOString();
+      return {
+        reply_id: r.effect_id,
+        outbox_event_id: r.event_id,
+        case_id: r.case_id,
+        conversation_id: r.conversation_id,
+        environment,
+        actor: "bot",
+        body: r.decision_text ?? "[Automated reply]",
+        state: "unknown",
+        retry_of: null,
+        provider_message_id: null,
+        source: "bot_effect",
+        created_at: ts,
+        updated_at: ts,
+      };
+    });
+
+  const unknownReplies: DeskUnknownReplyItem[] = [...staffUnknownItems, ...botUnknownItems].sort((a, b) =>
+    b.created_at.localeCompare(a.created_at),
+  );
+
   const mapped = visibleCases.map((c) => {
     const conv = convMap.get(c.conversation_id);
     const meta = triageMap.get(c.case_id);
@@ -1427,7 +1619,7 @@ export async function loadScopedDeskState(
       waiting: sorted.filter((c) => c.state === "waiting").length,
       resolved: sorted.filter((c) => c.state === "resolved").length,
       overdue: triageCounts.overdue,
-      unknown_outbox: unknownRes.rows.length,
+      unknown_outbox: unknownReplies.length,
     },
     triage_counts: triageCounts,
     task_desk_groups: taskDeskGroups,
@@ -1436,7 +1628,7 @@ export async function loadScopedDeskState(
     staff_directory: staffDirectory,
     controlled_tags: CONTROLLED_TAGS,
     templates,
-    unknown_replies: unknownRes.rows,
+    unknown_replies: unknownReplies,
   };
 }
 

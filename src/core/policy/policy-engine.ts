@@ -249,6 +249,43 @@ export function detectPersonalProblemTopic(rawText: string): PersonalProblemTopi
   return null;
 }
 
+const FIRST_DAY_CHECKLIST_CONTEXT_RE =
+  /\b(?:first\s+(?:working\s+)?day|1st\s+(?:working\s+)?day|first\s+shift|day\s+one|day\s+1|bring\s+on\s+(?:my|the)\s+first|bring\s+on\s+(?:my|the)\s+1st)\b/iu;
+
+const PPE_WORK_GEAR_ITEM_RE =
+  /\b(?:safety\s+shoes?|work\s+shoes?|safety\s+boots?|work\s+boots?|steel[\s-]?toe(?:d)?(?:\s+(?:shoes?|boots?))?|hard\s+hat|helmet|work\s+gloves?|safety\s+gloves?|gloves|high[\s-]?vis(?:ibility)?(?:\s+(?:vest|jacket))?|hi[\s-]?vis(?:\s+(?:vest|jacket))?|safety\s+vest|reflective\s+vest|ppe|protective\s+(?:gear|equipment|clothing)|work\s+gear|workwear|safety\s+glasses|goggles|ear\s+protection)\b/iu;
+
+/**
+ * Deterministic PPE / Work-Gear request guard (Spec 006 Slice 6A, FR-004).
+ * Routes requests to obtain/order/replace safety shoes, helmets, gloves, high-vis vests,
+ * or work gear as topic="ppe" (SUP-06 operations) — NEVER eligible for FAQ-FIRST-DAY or
+ * FAQ-HOUSING-CHECKIN — while preserving genuine first-day checklist questions.
+ */
+export function isPpeWorkGearRequest(rawText: string): boolean {
+  const norm = normalizePolicyText(rawText);
+  if (!norm) return false;
+  if (FIRST_DAY_CHECKLIST_CONTEXT_RE.test(norm)) return false;
+  return PPE_WORK_GEAR_ITEM_RE.test(norm);
+}
+
+const PAYSLIP_DOCUMENT_WORD_RE = /\b(?:payslip|pay\s+slip|statement|pdf|download|loonstrook)\b/iu;
+const AMBIGUOUS_SALARY_PAY_RE =
+  /^(?:where(?:\s+is|\s*s)\s+(?:my\s+)?(?:salary|pay|money|wage|wages|paycheck)|still\s+(?:no|waiting\s+for)\s+(?:my\s+)?(?:salary|pay|money|wage)|no\s+(?:salary|pay)\s+yet|(?:my\s+)?(?:salary|pay|money)\s*$)/iu;
+
+/**
+ * Deterministic ambiguous salary/pay disambiguation guard (Spec 006 Slice 6A, P1 / FR-018).
+ * Catches short ambiguous phrasing ("Where is my salary?", "where is my pay?", "still no salary?")
+ * that could mean either payday schedule OR a missing personal payment, so the assistant clarifies
+ * via INTAKE-CLARIFY-PAY-V1 (or escalates to human) instead of guessing FAQ-PAY-DAY.
+ * Preserves unambiguous payday timing ("When is payday?") and payslip questions.
+ */
+export function isAmbiguousSalaryPayQuestion(rawText: string): boolean {
+  const norm = stripPoliteWords(normalizePolicyText(rawText));
+  if (!norm) return false;
+  if (PAYSLIP_DOCUMENT_WORD_RE.test(norm)) return false;
+  return AMBIGUOUS_SALARY_PAY_RE.test(norm);
+}
+
 const NON_LATIN_SCRIPT_PATTERN = /[\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Greek}]/u;
 const NON_ENGLISH_DIACRITIC_PATTERN = /[ąćęłńóśźżăâîșțşţāčēģīķļņšūž]/iu;
 const NON_ENGLISH_WORD_PATTERN =

@@ -144,6 +144,7 @@ function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassificat
     language: "en",
     risk_flags: [],
     reason_code: "ambiguous_intent_needs_intake",
+    confidence: 0.92,
     ...overrides,
   };
 }
@@ -744,4 +745,81 @@ test("ENG-04 Blocker 1: expired/resolved active session carries priorClose into 
     },
     "start_post_case MUST carry priorClose so stale active session closes before new session inserts",
   );
+});
+
+test("Spec 006 Slice 6A (T008): PPE deterministic SUP-06, P1 ambiguous salary clarify/fallback, and veto trace specs", () => {
+  // 1. PPE request routes deterministically to SUP-06 operations (0 FAQ, 0 model call needed)
+  const ppeDet = evaluateDeterministicStage(
+    makeGateInput({ rawText: "I need safety shoes and a helmet for work", classifierMode: "on" }),
+  );
+  assert.equal(ppeDet.stage, "decided");
+  assert.equal(ppeDet.plan.kind, "open_case");
+  if (ppeDet.plan.kind === "open_case") {
+    assert.equal(ppeDet.plan.supId, "SUP-06");
+    assert.equal(ppeDet.plan.queue, "operations");
+  }
+
+  // 2. P1 ambiguous salary ("Where is my salary?") -> pre-case INTAKE-CLARIFY-PAY-V1 when intakeEnabled=true (OD-2 case_id=null)
+  const salClarify = evaluateDeterministicStage(
+    makeGateInput({ rawText: "Where is my salary?", intakeEnabled: true, classifierMode: "on" }),
+  );
+  assert.equal(salClarify.stage, "decided");
+  assert.equal(salClarify.plan.kind, "ask_clarify");
+  if (salClarify.plan.kind === "ask_clarify") {
+    assert.equal(salClarify.plan.card.card_id, "INTAKE-CLARIFY-PAY-V1");
+  }
+
+  // 3. P1 ambiguous salary with intakeEnabled=false -> SUP-02 payroll human case (never FAQ-PAY-DAY)
+  const salNoIntake = evaluateDeterministicStage(
+    makeGateInput({ rawText: "Where is my salary?", intakeEnabled: false, classifierMode: "on" }),
+  );
+  assert.equal(salNoIntake.stage, "decided");
+  assert.equal(salNoIntake.plan.kind, "open_case");
+  if (salNoIntake.plan.kind === "open_case") {
+    assert.equal(salNoIntake.plan.supId, "SUP-02");
+    assert.equal(salNoIntake.plan.queue, "payroll");
+  }
+
+  // 4. Vetoed low-confidence model result records applied=false, fallback=true, veto:low_confidence trace and opens SUP-11 human case
+  const detNeed = evaluateDeterministicStage(
+    makeGateInput({ rawText: "something unclear about onboarding", classifierMode: "on", intakeEnabled: true }),
+  );
+  assert.equal(detNeed.stage, "need_model");
+  const postVeto = evaluatePostModelStage({
+    det: detNeed,
+    mode: "on",
+    modelId: { provider: "ollama", name: "qwen3:8b" },
+    guarded: {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: "ollama:qwen3:8b",
+      classification: makeCls({
+        type: "faq_question",
+        topic: "onboarding",
+        card_id: null,
+        needs_intake: false,
+        intake_question_id: null,
+        reason_code: "low_confidence",
+        confidence: 0.61,
+      }),
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional intake review",
+      veto_reason: "low_confidence",
+      send_text: NEW_CASE_NOTICE_TEXT,
+    },
+    errorCode: null,
+    latencyMs: 310,
+    freshGlobalAutomationEnabled: true,
+    freshConversationAutomationState: "auto",
+    intakeEnabled: true,
+    activeSession: null,
+    now: NOW,
+  });
+  assert.equal(postVeto.kind, "open_case");
+  assert.equal(postVeto.trace?.applied, false);
+  assert.equal(postVeto.trace?.fallback, true);
+  assert.equal(postVeto.trace?.finalOutcome, "veto:low_confidence");
+  assert.equal(postVeto.trace?.classification?.reason_code, "low_confidence");
 });

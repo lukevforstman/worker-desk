@@ -15,6 +15,7 @@ import {
   FIXED_SICK_CASE_SUMMARY,
   isCanonicalSickProcedureQuestion,
   isLikelyNonEnglishMessage,
+  isPpeWorkGearRequest,
   isSickLeaveConcern,
   matchesPolicyPhrases,
   normalizePolicyText,
@@ -65,6 +66,7 @@ const intake: CaseCandidate = { sup_id: "SUP-11", queue: "intake", severity: "ro
 const payroll: CaseCandidate = { sup_id: "SUP-01", queue: "payroll", severity: "routine", summary: "Fictional payslip help" };
 const payDispute: CaseCandidate = { ...payroll, sup_id: "SUP-02", summary: "Fictional payroll issue" };
 const housing: CaseCandidate = { sup_id: "SUP-05", queue: "operations", severity: "routine", summary: "Fictional housing review" };
+const ppeWorkGear: CaseCandidate = { sup_id: "SUP-06", queue: "operations", severity: "routine", summary: "Fictional PPE / work gear request" };
 const pickup: CaseCandidate = { sup_id: "SUP-04", queue: "operations", severity: "time_sensitive", summary: "Fictional missed pickup" };
 const sickPrivate: CaseCandidate = {
   sup_id: "SUP-08",
@@ -214,6 +216,9 @@ export function routeInbound({ event, transcript, context, cards, now, nextId }:
   }
   if (problemTopic === "complaint") {
     return makeCase(intake);
+  }
+  if (!isLikelyNonEnglishMessage(transcript) && isPpeWorkGearRequest(transcript)) {
+    return makeCase(ppeWorkGear);
   }
 
   // 4. Whole-message FAQ alias match after stripping polite greetings/closings.

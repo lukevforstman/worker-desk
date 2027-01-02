@@ -99,6 +99,8 @@ export interface Stage1ClassifierOption {
   mode: ClassifierMode;
   provider?: ModelProvider | null;
   telemetry?: ClassifierTelemetry;
+  /** Veto-only minimum confidence for model FAQ serving (default 0.85, FR-003). */
+  minConfidence?: number;
   onClassifierEvent?: (event: ClassifierLogEvent) => void;
   /** Optional test hook invoked immediately after classifier evaluation and before DB persistence. */
   afterClassify?: () => void | Promise<void>;
@@ -1175,6 +1177,7 @@ export function createStage1InboundSink(
           locale_hint: typeof event.locale_hint === "string" ? event.locale_hint : null,
           approved_english_cards: activeCards,
           now: currentNow,
+          ...(typeof cls!.minConfidence === "number" ? { min_confidence: cls!.minConfidence } : {}),
         },
         provider,
       );

@@ -33,6 +33,7 @@ const good = {
   language: "en",
   risk_flags: [],
   reason_code: "matched_approved_card",
+  confidence: 0.94,
 };
 
 async function withServer(
@@ -99,6 +100,7 @@ test("Ollama provider: sends a deterministic, closed-list schema-constrained, th
         "language",
         "risk_flags",
         "reason_code",
+        "confidence",
       ]);
       assert.deepEqual(fmt.properties.card_id.enum, ["FAQ-PAYSLIP-LOCATION", null]);
       const user = JSON.parse((seen.messages as Array<{ role: string; content: string }>)[1]!.content);
@@ -114,7 +116,10 @@ test("Ollama provider: malformed, extra, missing, unlisted card_id, or free-text
   const bad: unknown[] = [
     "not json at all",
     { ...good, extra_field: "x" },
-    { ...good, confidence: 0.99 },
+    { ...good, confidence: 1.5 },
+    { ...good, confidence: -0.1 },
+    { ...good, confidence: "0.9" },
+    { ...good, confidence: null },
     { ...good, worker_reply_localized: "Check your email." },
     { ...good, card_id: "FAQ-NOT-IN-CLOSED-LIST" },
     { ...good, type: "invalid_type", card_id: null },
@@ -241,4 +246,100 @@ test("Ollama provider: never follows a redirect — 301/302/303/307/308 make a c
   );
   assert.equal(bHits, 0, "The redirect target received a request");
   assert.equal(bBody.includes("wage slip"), false, "Worker text was forwarded");
+});
+
+test("Spec 006 Slice 6A (T009): dynamic protocolVersion 1 (8-field) vs 2 (9-field) switches schema and validation cleanly", async () => {
+  const seenRequired: string[][] = [];
+  let activeProto: 1 | 2 = 1;
+  const goodV1 = {
+    type: "faq_question",
+    topic: "pay",
+    card_id: "FAQ-PAYSLIP-LOCATION",
+    needs_intake: false,
+    intake_question_id: null,
+    language: "en",
+    risk_flags: [],
+    reason_code: "matched_approved_card",
+  };
+  await withServer(
+    (_req, res, body) => {
+      const parsed = JSON.parse(body) as { format: { required: string[] } };
+      seenRequired.push(parsed.format.required);
+      reply(res, activeProto === 1 ? goodV1 : good);
+    },
+    async (url) => {
+      const provider = createOllamaProvider({
+        baseUrl: url,
+        model: "qwen3:8b",
+        getProtocolVersion: () => activeProto,
+      });
+
+      const outV1 = await provider.classify(input);
+      assert.ok(outV1 !== null, "v1 protocol must accept valid 8-field Ollama response");
+      assert.equal(outV1.card_id, "FAQ-PAYSLIP-LOCATION");
+      assert.equal(outV1.confidence, 0, "v1 parsed classification defaults confidence fail-closed to 0");
+      assert.equal(seenRequired[0]!.includes("confidence"), false, "v1 schema must NOT request confidence");
+
+      activeProto = 2;
+      const outV2 = await provider.classify(input);
+      assert.deepEqual(outV2, good);
+      assert.equal(seenRequired[1]!.includes("confidence"), true, "v2 schema MUST request confidence");
+    },
+  );
+});
+
+test("Spec 006 Slice 6A (B1): v1 schema and SYSTEM_PROMPT_V1 strictly exclude v2-only ppe/low_confidence/topic_card_mismatch/correction_detected", async () => {
+  const { buildClassifierJsonSchema, SYSTEM_PROMPT_V1 } = await import("./ollama-provider.ts");
+  const v1Schema = buildClassifierJsonSchema(["FAQ-PAYSLIP-LOCATION"], 1);
+  const v2Schema = buildClassifierJsonSchema(["FAQ-PAYSLIP-LOCATION"], 2);
+
+  assert.equal(v1Schema.required.includes("confidence"), false);
+  assert.equal(v1Schema.properties.topic.enum.includes("ppe"), false, "v1 schema must exclude ppe topic");
+  assert.equal(v1Schema.properties.topic.enum.includes("other"), true, "v1 schema must retain other topic");
+  for (const v2OnlyReason of ["low_confidence", "topic_card_mismatch", "correction_detected"]) {
+    assert.equal(
+      v1Schema.properties.reason_code.enum.includes(v2OnlyReason),
+      false,
+      `v1 schema must exclude v2-only reason_code '${v2OnlyReason}'`,
+    );
+    assert.equal(
+      v2Schema.properties.reason_code.enum.includes(v2OnlyReason),
+      true,
+      `v2 schema must include '${v2OnlyReason}'`,
+    );
+    assert.equal(SYSTEM_PROMPT_V1.includes(v2OnlyReason), false, `SYSTEM_PROMPT_V1 must not mention '${v2OnlyReason}'`);
+  }
+  assert.equal(SYSTEM_PROMPT_V1.includes("topic='ppe'"), false, "SYSTEM_PROMPT_V1 must not instruct topic='ppe'");
+  assert.equal(SYSTEM_PROMPT_V1.includes("topic='other'"), true, "SYSTEM_PROMPT_V1 must map PPE to topic='other'");
+
+  // v1 provider rejects v2-only topic='ppe' or reason_code='low_confidence' cleanly (bad_shape -> null)
+  for (const badV1 of [
+    {
+      type: "personal_case",
+      topic: "ppe",
+      card_id: null,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "no_matching_card",
+    },
+    {
+      type: "unknown",
+      topic: "other",
+      card_id: null,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "low_confidence",
+    },
+  ]) {
+    await withServer((_req, res) => reply(res, badV1), async (url) => {
+      const logs: OllamaLogEntry[] = [];
+      const out = await createOllamaProvider({ baseUrl: url, model: "qwen3:8b", protocolVersion: 1, log: (e) => logs.push(e) }).classify(input);
+      assert.equal(out, null);
+      assert.equal(logs[0]!.outcome, "bad_shape");
+    });
+  }
 });

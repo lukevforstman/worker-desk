@@ -39,12 +39,14 @@ import {
   ENGLISH_ONLY_NOTICE_TEXT,
   evaluatePreRoutingPolicy,
   FIXED_SICK_CASE_SUMMARY,
+  isAmbiguousSalaryPayQuestion,
   isCanonicalSickProcedureQuestion,
   isSickLeaveConcern,
   NEW_CASE_NOTICE_TEXT,
   SAFETY_112_NOTICE_TEXT,
   selectCaseWorkerNotice,
   SICK_CASE_NOTICE_TEXT,
+  SYNTHETIC_PAYROLL_ACK_TEXT,
 } from "../policy/policy-engine.ts";
 import { routeInbound, type RoutingCard } from "./route.ts";
 
@@ -792,6 +794,53 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
     };
   }
 
+  // Step 4b (P1 / FR-018): Ambiguous salary/pay questions ("Where is my salary?") clarify via INTAKE-CLARIFY-PAY-V1
+  // (when intake enabled and Turn 1) or escalate to scoped human case — NEVER guessed directly to FAQ-PAY-DAY.
+  if (!clarifySession && isAmbiguousSalaryPayQuestion(rawText)) {
+    if (intakeEnabled && globalAutomationEnabled && effectiveAuto === "auto") {
+      const payClarifyCard = getClarifyingCardById("INTAKE-CLARIFY-PAY-V1");
+      const firstQuestion = payClarifyCard?.questions[0];
+      if (payClarifyCard && firstQuestion) {
+        const initialRedacted = redactIntakeAnswer(rawText).answerRedacted.slice(0, 300);
+        const priorCloseSpec = toPriorCloseSpec(priorClose);
+        return {
+          stage: "decided",
+          plan: {
+            kind: "ask_clarify",
+            source: "rules",
+            card: payClarifyCard,
+            replyText: firstQuestion.prompt,
+            sessionOp: {
+              kind: "start_clarify",
+              card: payClarifyCard,
+              initialTextRedacted: initialRedacted,
+              expiresAt: new Date(now.getTime() + INTAKE_TIMEOUT_MS),
+              ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
+            },
+            transcriptRedactionOverride: null,
+          },
+        };
+      }
+    }
+    return {
+      stage: "decided",
+      plan: {
+        kind: "open_case",
+        source: "rules",
+        decisionKind: "create_case",
+        supId: "SUP-02",
+        queue: "payroll",
+        severity: "routine",
+        visibility: "restricted",
+        summary: "Fictional payroll issue review",
+        nextUpdateDue: null,
+        notice: makeNotice("SUP-02", SYNTHETIC_PAYROLL_ACK_TEXT),
+        sessionOp: closeActiveAs("completed", { linkCase: true, isRestricted: true }),
+        transcriptRedactionOverride: null,
+      },
+    };
+  }
+
   // Step 5: Clarifying session Turn 2 skip/stop, combinedText fixed-rule re-check, and benign double-text.
   if (clarifySession) {
     if (isSkipPhrase(rawText)) {
@@ -1168,10 +1217,11 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
           }
         : det.priorCloseOp;
 
+      const isVetoedFaq = Boolean(guarded.veto_reason);
       return {
         kind: "open_case",
-        source: "model",
-        model: modelId,
+        source: isVetoedFaq ? "rules" : "model",
+        ...(isVetoedFaq ? {} : { model: modelId }),
         decisionKind: "create_case",
         supId: guarded.sup_id,
         queue: guarded.queue,
@@ -1189,11 +1239,11 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
           stage,
           modelId,
           classification: guarded.classification,
-          applied: true,
+          applied: !isVetoedFaq,
           appliedFaq: false,
-          fallback: false,
+          fallback: isVetoedFaq,
           cardId: null,
-          finalOutcome: rawOutcomeLabel,
+          finalOutcome: isVetoedFaq ? `veto:${guarded.veto_reason}` : rawOutcomeLabel,
           errorCode: null,
           latencyMs,
         },

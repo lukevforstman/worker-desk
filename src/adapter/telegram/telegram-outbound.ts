@@ -100,6 +100,14 @@ export class TelegramOutboundRateLimiter {
   }
 }
 
+export type TelegramUnknownDiagnosticCategory = "timeout" | "network_error" | "malformed_2xx";
+
+export interface TelegramUnknownDiagnosticEvent {
+  category: TelegramUnknownDiagnosticCategory;
+  kind: OutboundSendRequest["kind"];
+  duration_ms: number;
+}
+
 export interface TelegramOutboundConfig {
   botToken: string;
   /** Overrideable for tests (default "https://api.telegram.org"). */
@@ -125,6 +133,8 @@ export interface TelegramOutboundConfig {
   /** Optional Telegram-only inline keyboard builder (never sent on opt-out confirmations or WhatsApp). */
   inlineKeyboardForReply?: (req: OutboundSendRequest) => TelegramInlineKeyboardMarkup | undefined;
   rateLimiter?: TelegramOutboundRateLimiter;
+  /** Optional redacted sink for uncertain 'unknown' failures (strictly outside frozen reply.schema.json, FR-007). */
+  onUnknownDiagnostic?: (entry: TelegramUnknownDiagnosticEvent) => void;
   fetchImpl?: typeof fetch;
 }
 
@@ -160,13 +170,29 @@ function buildValidatedSender(
   const fetchFn = config.fetchImpl ?? fetch;
   const rateLimiter = config.rateLimiter ?? new TelegramOutboundRateLimiter();
   const conversationLock = config.conversationLock;
+  const emitUnknownDiagnostic = (category: TelegramUnknownDiagnosticCategory, kind: OutboundSendRequest["kind"], startedAtMs: number) => {
+    const entry: TelegramUnknownDiagnosticEvent = {
+      category,
+      kind,
+      duration_ms: Math.max(0, Date.now() - startedAtMs),
+    };
+    if (config.onUnknownDiagnostic) {
+      config.onUnknownDiagnostic(entry);
+    } else {
+      console.warn(
+        `[telegram-outbound] outcome=unknown category=${entry.category} kind=${entry.kind} duration_ms=${entry.duration_ms}`,
+      );
+    }
+  };
   const endpointUrl = `${apiBaseUrl}/bot${config.botToken}/sendMessage`;
 
   async function executeSendFetch(
     chatId: string,
     bodyText: string,
+    replyKind: OutboundSendRequest["kind"],
     replyMarkup?: TelegramInlineKeyboardMarkup,
   ): Promise<OutboundSendResult> {
+    const startedAtMs = Date.now();
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -210,6 +236,7 @@ function buildValidatedSender(
       }
     } catch {
       // Redacted error: never leak botToken or raw chat_id. Core marks reply 'unknown' (zero auto-resend).
+      emitUnknownDiagnostic(timedOut || controller.signal.aborted ? "timeout" : "network_error", replyKind, startedAtMs);
       throw new Error("telegram_outbound_uncertain_error");
     } finally {
       if (timer !== undefined) {
@@ -241,11 +268,13 @@ function buildValidatedSender(
 
     // Malformed 2xx body or missing real result.message_id: never fabricate ID; throw redacted error -> 'unknown'.
     if (!jsonValid || !isPlainRecord(parsed) || parsed.ok !== true || !isPlainRecord(parsed.result)) {
+      emitUnknownDiagnostic("malformed_2xx", replyKind, startedAtMs);
       throw new Error("telegram_outbound_uncertain_error");
     }
 
     const messageId = parsed.result.message_id;
     if (!isPositiveSafeInt(messageId)) {
+      emitUnknownDiagnostic("malformed_2xx", replyKind, startedAtMs);
       throw new Error("telegram_outbound_uncertain_error");
     }
 
@@ -291,7 +320,7 @@ function buildValidatedSender(
 
     // STOP confirmation sender stays exempt from opt-out blocking and conversationLock wait.
     if (options.bypassOptOutCheckForStopConfirmation) {
-      return executeSendFetch(chatId, bodyText);
+      return executeSendFetch(chatId, bodyText, req.kind);
     }
 
     // Atomic per-conversation check-and-send: re-read FRESH opt-out state AFTER acquireSlot returns,
@@ -302,7 +331,7 @@ function buildValidatedSender(
       if (config.isOptedOut && (await config.isOptedOut(lookup))) {
         return { ok: false, error_code: 403 };
       }
-      return executeSendFetch(chatId, bodyText, replyMarkup);
+      return executeSendFetch(chatId, bodyText, req.kind, replyMarkup);
     };
 
     if (conversationLock) {

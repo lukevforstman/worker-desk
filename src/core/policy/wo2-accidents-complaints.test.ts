@@ -175,6 +175,7 @@ test("WO-2 1: Accident and danger phrases (EN + NL/PL/RO/LV UNVERIFIED native re
         language: "en",
         risk_flags: [],
         reason_code: "matched_approved_card",
+        confidence: 0.95,
       };
     },
   };

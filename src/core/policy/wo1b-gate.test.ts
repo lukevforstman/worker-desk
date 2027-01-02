@@ -49,6 +49,7 @@ test("WO-1b Telegram attachment: photo/document/voice/video create SUP-11 human 
         language: "en",
         risk_flags: [],
         reason_code: "matched_approved_card",
+        confidence: 0.95,
       };
     },
   };

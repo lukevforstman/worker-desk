@@ -1137,3 +1137,311 @@ test("Audit blockers A01 & A18: staging staff auth fails closed without env secr
     await new Promise<void>((r) => srvStaging.close(() => r()));
   }
 });
+
+test("Spec 006 Slice 6A (T010): bot-only & case-linked bot unknown replies, I7 RBAC, UUID guard, ^wamid. check, /api/faqs registry, /api/conversations automation_enabled", async () => {
+  assert.ok(db, "Database must be initialized");
+  const server: Server = createDeskServer({
+    db,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    now: () => new Date("2027-01-01T21:00:00.000Z"),
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const elvijs = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "elvijs", password: "elvijs" } })).cookie!;
+
+    // Seed bot-only unknown reply (pce.case_id IS NULL) AND case-linked payroll bot unknown reply
+    const botOnlyConvId = "conv_tg_botonly_unk_6a";
+    const botOnlyEvId = "aaaaaaaa-1111-4111-8111-000000000001";
+    const botOnlyActId = "aaaaaaaa-1111-4111-8111-000000000002";
+    const botOnlyEffId = "aaaaaaaa-1111-4111-8111-000000000003";
+
+    await db.insertInto("persistence_conversations").values({
+      conversation_id: botOnlyConvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_botonly_unk_6a",
+      automation_state: "auto",
+      automation_version: 0,
+      last_inbound_at: "2027-01-01T20:55:00.000Z",
+    }).onConflict((oc) => oc.column("conversation_id").doNothing()).execute();
+
+    await db.insertInto("persistence_events").values({
+      event_id: botOnlyEvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_botonly_unk_6a",
+      conversation_id: botOnlyConvId,
+      dedupe_key: `local:${inbox.inbox_id}:botonly-unk-6a`,
+      envelope: JSON.stringify({ event_id: botOnlyEvId, received_at: "2027-01-01T20:55:00.000Z" }),
+    }).execute();
+
+    await db.insertInto("persistence_decisions").values({
+      action_id: botOnlyActId,
+      event_id: botOnlyEvId,
+      envelope: JSON.stringify({
+        action_id: botOnlyActId,
+        event_id: botOnlyEvId,
+        conversation_id: botOnlyConvId,
+        source: "rules",
+        kind: "answer_faq",
+        text: "Approved bot FAQ reply text that timed out at Telegram.",
+      }),
+    }).execute();
+
+    await db.insertInto("persistence_effects").values({
+      event_id: botOnlyEvId,
+      action_id: botOnlyActId,
+      kind: "reply",
+      effect_id: botOnlyEffId,
+      idempotency_key: `bot_reply:${botOnlyEffId}`,
+      envelope: JSON.stringify({
+        reply_id: botOnlyEffId,
+        conversation_id: botOnlyConvId,
+        source_event_id: botOnlyEvId,
+        action_id: botOnlyActId,
+        idempotency_key: `bot_reply:${botOnlyEffId}`,
+        kind: "faq",
+        state: "unknown",
+        provider_message_id: null,
+        history: [{ state: "pending", at: "2027-01-01T20:55:00.000Z" }, { state: "unknown", at: "2027-01-01T20:55:15.000Z" }],
+        created_at: "2027-01-01T20:55:00.000Z",
+      }),
+    }).execute();
+
+    // Case-linked payroll bot unknown reply (visible to joost, forbidden to elvijs)
+    const payConvId = "conv_tg_pay_unk_6a";
+    const payCaseId = "case-pay-unk-6a";
+    const payEvId = "bbbbbbbb-1111-4111-8111-000000000001";
+    const payActId = "bbbbbbbb-1111-4111-8111-000000000002";
+    const payEffId = "bbbbbbbb-1111-4111-8111-000000000003";
+
+    await db.insertInto("persistence_conversations").values({
+      conversation_id: payConvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      automation_state: "auto",
+      automation_version: 0,
+      last_inbound_at: "2027-01-01T20:56:00.000Z",
+    }).onConflict((oc) => oc.column("conversation_id").doNothing()).execute();
+
+    await db.insertInto("persistence_cases").values({
+      case_id: payCaseId,
+      conversation_id: payConvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      sup_id: "SUP-02",
+      queue: "payroll",
+      visibility: "queue",
+      severity: "routine",
+      state: "open",
+      assignee: null,
+      version: 1,
+      reopen_count: 0,
+      created_at: "2027-01-01T20:56:00.000Z",
+      updated_at: "2027-01-01T20:56:00.000Z",
+      next_update_due: null,
+      envelope: JSON.stringify({ case_id: payCaseId, history: [] }),
+    }).execute();
+
+    await db.insertInto("persistence_events").values({
+      event_id: payEvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      conversation_id: payConvId,
+      dedupe_key: `local:${inbox.inbox_id}:pay-unk-6a`,
+      envelope: JSON.stringify({ event_id: payEvId, received_at: "2027-01-01T20:56:00.000Z" }),
+    }).execute();
+
+    await db.insertInto("persistence_decisions").values({
+      action_id: payActId,
+      event_id: payEvId,
+      envelope: JSON.stringify({
+        action_id: payActId,
+        event_id: payEvId,
+        conversation_id: payConvId,
+        source: "rules",
+        kind: "create_case",
+        text: "Payroll case notice that went unknown.",
+      }),
+    }).execute();
+
+    await db.insertInto("persistence_case_events").values({
+      case_id: payCaseId,
+      event_id: payEvId,
+      action_id: payActId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      conversation_id: payConvId,
+      created_at: "2027-01-01T20:56:00.000Z",
+    }).execute();
+
+    await db.insertInto("persistence_effects").values({
+      event_id: payEvId,
+      action_id: payActId,
+      kind: "reply",
+      effect_id: payEffId,
+      idempotency_key: `bot_reply:${payEffId}`,
+      envelope: JSON.stringify({
+        reply_id: payEffId,
+        conversation_id: payConvId,
+        source_event_id: payEvId,
+        action_id: payActId,
+        idempotency_key: `bot_reply:${payEffId}`,
+        kind: "acknowledgment",
+        state: "unknown",
+        provider_message_id: null,
+        history: [{ state: "pending", at: "2027-01-01T20:56:00.000Z" }, { state: "unknown", at: "2027-01-01T20:56:15.000Z" }],
+        created_at: "2027-01-01T20:56:00.000Z",
+      }),
+    }).execute();
+
+    // 1. Joost (intake + payroll) sees BOTH bot-only AND payroll bot unknown replies + bot_only_unknown_count=1
+    const joostState = await apiReq(baseUrl, "/api/cases", { cookie: joost });
+    assert.equal(joostState.status, 200);
+    const jUnknown = joostState.json.unknown_replies as Array<{ reply_id: string; body: string; source: string; case_id: string | null }>;
+    const botOnlyEntry = jUnknown.find((u) => u.reply_id === botOnlyEffId);
+    const payEntry = jUnknown.find((u) => u.reply_id === payEffId);
+    assert.ok(botOnlyEntry, "Joost must see bot-only unknown reply");
+    assert.equal(botOnlyEntry.source, "bot_effect");
+    assert.equal(botOnlyEntry.case_id, null);
+    assert.equal(botOnlyEntry.body, "Approved bot FAQ reply text that timed out at Telegram.");
+    assert.ok(payEntry, "Joost must see case-linked payroll bot unknown reply");
+    const jDispatch = (joostState.json.runtime_status as { dispatch: { unknown_count: number; bot_only_unknown_count: number } }).dispatch;
+    assert.ok(jDispatch.unknown_count >= 2);
+    assert.equal(jDispatch.bot_only_unknown_count, 1);
+
+    // 2. Elvijs (intake + operations, NO payroll) sees bot-only unknown, does NOT see payroll bot unknown, and gets 403 on payroll reconcile
+    const elvijsState = await apiReq(baseUrl, "/api/cases", { cookie: elvijs });
+    const eUnknown = elvijsState.json.unknown_replies as Array<{ reply_id: string }>;
+    assert.ok(eUnknown.some((u) => u.reply_id === botOnlyEffId), "Elvijs (intake) sees bot-only unknown reply");
+    assert.equal(eUnknown.some((u) => u.reply_id === payEffId), false, "Elvijs must NOT see payroll case-linked unknown reply");
+    const elvijsForb = await apiReq(baseUrl, `/api/replies/${payEffId}/reconcile`, {
+      method: "POST",
+      cookie: elvijs,
+      body: { resolution: "failed" },
+    });
+    assert.equal(elvijsForb.status, 403, "Elvijs must get 403 reconciling payroll-linked bot unknown reply");
+
+    // 3. Non-UUID reply_id returns 404 (never PG 22P02 500)
+    const nonUuidRes = await apiReq(baseUrl, "/api/replies/not-a-valid-uuid/reconcile", {
+      method: "POST",
+      cookie: joost,
+      body: { resolution: "failed" },
+    });
+    assert.equal(nonUuidRes.status, 404, "Non-UUID reply_id must return 404, never 500");
+
+    // 4. ^wamid\. enforcement on resolution="accepted"
+    const badPmid = await apiReq(baseUrl, `/api/replies/${botOnlyEffId}/reconcile`, {
+      method: "POST",
+      cookie: joost,
+      body: { resolution: "accepted", provider_message_id: "tg:999" },
+    });
+    assert.equal(badPmid.status, 400, "Non-wamid provider_message_id must return 400 invalid_input");
+    assert.equal(badPmid.json.error, "invalid_input");
+
+    // 5. Valid ^wamid\. reconciles bot-only unknown reply and clears bot_only_unknown_count to 0
+    const goodRecon = await apiReq(baseUrl, `/api/replies/${botOnlyEffId}/reconcile`, {
+      method: "POST",
+      cookie: joost,
+      body: { resolution: "accepted", provider_message_id: "wamid.tg_out_60001" },
+    });
+    assert.equal(goodRecon.status, 200);
+    const afterRecon = await apiReq(baseUrl, "/api/cases", { cookie: joost });
+    const afterDispatch = (afterRecon.json.runtime_status as { dispatch: { bot_only_unknown_count: number } }).dispatch;
+    assert.equal(afterDispatch.bot_only_unknown_count, 0, "Reconciling bot-only unknown must clear bot_only_unknown_count to 0");
+
+    // Clean up payroll bot unknown reply too
+    assert.equal(
+      (await apiReq(baseUrl, `/api/replies/${payEffId}/reconcile`, { method: "POST", cookie: joost, body: { resolution: "failed" } })).status,
+      200,
+    );
+
+    // B2 real PG regression: staff unknown reply (kind='human', staff_reply_trigger NOT in persistence_case_events)
+    // MUST count toward unknown_count but MUST NEVER inflate bot_only_unknown_count in Desk runtime OR Admin health!
+    const { collectAdminHealthSnapshot } = await import("./admin-health.ts");
+    const staffUnkEvId = "cccccccc-1111-4111-8111-000000000001";
+    const staffUnkActId = "cccccccc-1111-4111-8111-000000000002";
+    const staffUnkEffId = "cccccccc-1111-4111-8111-000000000003";
+    await db.insertInto("persistence_events").values({
+      event_id: staffUnkEvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      conversation_id: payConvId,
+      dedupe_key: `local:${inbox.inbox_id}:staff-reply-unk-b2`,
+      envelope: JSON.stringify({ event_id: staffUnkEvId, kind: "staff_reply_trigger", case_id: payCaseId, received_at: "2027-01-01T20:57:00.000Z" }),
+    }).execute();
+    await db.insertInto("persistence_decisions").values({
+      action_id: staffUnkActId,
+      event_id: staffUnkEvId,
+      envelope: JSON.stringify({
+        action_id: staffUnkActId,
+        event_id: staffUnkEvId,
+        conversation_id: payConvId,
+        source: "staff",
+        kind: "staff_reply",
+        text: "Staff human reply whose delivery went unknown.",
+      }),
+    }).execute();
+    await db.insertInto("persistence_effects").values({
+      event_id: staffUnkEvId,
+      action_id: staffUnkActId,
+      kind: "reply",
+      effect_id: staffUnkEffId,
+      idempotency_key: `staff_reply:${staffUnkEffId}`,
+      envelope: JSON.stringify({
+        reply_id: staffUnkEffId,
+        conversation_id: payConvId,
+        source_event_id: staffUnkEvId,
+        case_id: payCaseId,
+        action_id: staffUnkActId,
+        idempotency_key: `staff_reply:${staffUnkEffId}`,
+        kind: "human",
+        faq: null,
+        actor: "staff-joost",
+        state: "unknown",
+        provider_message_id: null,
+        history: [{ state: "pending", source: "staff", at: "2027-01-01T20:57:00.000Z" }, { state: "unknown", source: "dispatch", at: "2027-01-01T20:57:15.000Z" }],
+        created_at: "2027-01-01T20:57:00.000Z",
+      }),
+    }).execute();
+
+    const b2DeskState = await apiReq(baseUrl, "/api/cases", { cookie: joost });
+    const b2DeskDispatch = (b2DeskState.json.runtime_status as { dispatch: { unknown_count: number; bot_only_unknown_count: number } }).dispatch;
+    assert.ok(b2DeskDispatch.unknown_count >= 1, "Staff human unknown reply must be counted in unknown_count");
+    assert.equal(b2DeskDispatch.bot_only_unknown_count, 0, "Staff human unknown reply (kind='human') must NEVER inflate Desk bot_only_unknown_count");
+
+    const b2AdminSnap = await collectAdminHealthSnapshot({
+      db,
+      environment: "local",
+      appRoot: process.cwd(),
+      env: { WORKER_DESK_ENV: "local" },
+    });
+    assert.ok((b2AdminSnap.dispatch.unknown_count ?? 0) >= 1, "Staff human unknown reply must be counted in Admin unknown_count");
+    assert.equal(b2AdminSnap.dispatch.bot_only_unknown_count, 0, "Staff human unknown reply (kind='human') must NEVER inflate Admin bot_only_unknown_count");
+
+    // 6. GET /api/conversations exposes automation_enabled boolean
+    const convsRes = await apiReq(baseUrl, "/api/conversations", { cookie: joost });
+    assert.equal(convsRes.status, 200);
+    assert.equal(typeof convsRes.json.automation_enabled, "boolean", "/api/conversations must include automation_enabled");
+
+    // 7. GET /api/faqs exposes topic_registry_registered + allowed_topics per card
+    const faqsRes = await apiReq(baseUrl, "/api/faqs", { cookie: joost });
+    assert.equal(faqsRes.status, 200);
+    const faqCards = faqsRes.json.cards as Array<{ intent: string; topic_registry_registered: boolean; allowed_topics: string[] }>;
+    for (const fc of faqCards) {
+      assert.equal(typeof fc.topic_registry_registered, "boolean");
+      assert.ok(Array.isArray(fc.allowed_topics));
+    }
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

@@ -236,7 +236,7 @@ export interface PersistenceDatabase {
     case_id: string | null;
     conversation_id: string;
     environment: Environment;
-    topic: "pay" | "housing" | "transport" | "schedule" | "general";
+    topic: "pay" | "housing" | "transport" | "schedule" | "ppe" | "contract" | "general";
     card_id: string;
     mode?: "post_case_triage" | "clarify_for_faq";
     resolved_faq_card_id?: string | null;
@@ -277,6 +277,8 @@ export interface PersistenceDatabase {
     language: string | null;
     risk_flags: string[];
     reason_code: string | null;
+    confidence?: string | number | null;
+    correction_detected?: boolean;
     applied: boolean;
     final_outcome: string;
     error_code: string | null;
@@ -410,5 +412,16 @@ export async function migrateClarifyingIntakePrecase(
     direction === "up"
       ? "0013_clarifying_intake_precase.up.sql"
       : "0013_clarifying_intake_precase.down.sql";
+  await runMigrationFile(db, file);
+}
+
+export async function migrateClassifierPrecisionAndPpeIntake(
+  db: Kysely<PersistenceDatabase>,
+  direction: "up" | "down",
+): Promise<void> {
+  const file =
+    direction === "up"
+      ? "0014_classifier_precision_and_ppe_intake.up.sql"
+      : "0014_classifier_precision_and_ppe_intake.down.sql";
   await runMigrationFile(db, file);
 }

@@ -18,6 +18,28 @@ import {
 
 export type ClassifierMode = "off" | "shadow" | "on";
 
+export const DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE = 0.85;
+export const MIN_CLASSIFIER_FAQ_CONFIDENCE = 0.5;
+export const MAX_CLASSIFIER_FAQ_CONFIDENCE = 1.0;
+
+/**
+ * Parses fail-closed CLASSIFIER_FAQ_MIN_CONFIDENCE bounded strictly in [0.50, 1.00].
+ * Missing, NaN, non-numeric, or out-of-range values fail closed to 0.85 (S06-DEC-01 / FR-003).
+ */
+export function parseClassifierFaqMinConfidence(raw: string | undefined): number {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE;
+  const parsed = Number(trimmed);
+  if (
+    !Number.isFinite(parsed) ||
+    parsed < MIN_CLASSIFIER_FAQ_CONFIDENCE ||
+    parsed > MAX_CLASSIFIER_FAQ_CONFIDENCE
+  ) {
+    return DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE;
+  }
+  return Math.round(parsed * 1000) / 1000;
+}
+
 export type ClassifierErrorCode =
   | "timeout"
   | "redirect"
@@ -187,6 +209,7 @@ export interface ResolvedClassifierRuntime {
   provider: ModelProvider | null;
   telemetry: ClassifierTelemetry;
   bridgeHub: LlmBridgeHub | null;
+  minConfidence: number;
 }
 
 /**
@@ -202,6 +225,7 @@ export function resolveClassifierRuntimeFromEnv(
   opts: { fetchImpl?: typeof fetch; log?: (entry: OllamaLogEntry) => void; now?: () => Date } = {},
 ): ResolvedClassifierRuntime {
   const mode = parseClassifierMode(env.CLASSIFIER_MODE);
+  const minConfidence = parseClassifierFaqMinConfidence(env.CLASSIFIER_FAQ_MIN_CONFIDENCE);
   const rawProvider = (env.MODEL_PROVIDER ?? "").trim().toLowerCase();
   const model = sanitizeModelName(env.OLLAMA_MODEL) ?? "qwen3:8b";
   const parsedTimeout = Number.parseInt(env.OLLAMA_TIMEOUT_MS ?? "", 10);
@@ -226,7 +250,7 @@ export function resolveClassifierRuntimeFromEnv(
       model: providerKind !== "none" ? model : null,
       timeoutMs: providerKind === "local_bridge" ? bridgeJobTimeoutMs : timeoutMs,
     });
-    return { mode: "off", provider: null, telemetry, bridgeHub: null };
+    return { mode: "off", provider: null, telemetry, bridgeHub: null, minConfidence };
   }
 
   if (!rawProvider) {
@@ -237,7 +261,7 @@ export function resolveClassifierRuntimeFromEnv(
       timeoutMs,
       initialError: "provider_not_configured",
     });
-    return { mode, provider: null, telemetry, bridgeHub: null };
+    return { mode, provider: null, telemetry, bridgeHub: null, minConfidence };
   }
 
   if (rawProvider === "local_bridge") {
@@ -249,7 +273,7 @@ export function resolveClassifierRuntimeFromEnv(
         timeoutMs: bridgeJobTimeoutMs,
         initialError: "provider_not_configured",
       });
-      return { mode, provider: null, telemetry, bridgeHub: null };
+      return { mode, provider: null, telemetry, bridgeHub: null, minConfidence };
     }
     const bridgeHub = new LlmBridgeHub({
       configured: true,
@@ -270,7 +294,7 @@ export function resolveClassifierRuntimeFromEnv(
       timeoutMs: bridgeJobTimeoutMs,
       onOutcome: (entry) => telemetry.recordBridgeOutcome(entry),
     });
-    return { mode, provider, telemetry, bridgeHub };
+    return { mode, provider, telemetry, bridgeHub, minConfidence };
   }
 
   if (rawProvider !== "ollama") {
@@ -282,7 +306,7 @@ export function resolveClassifierRuntimeFromEnv(
       timeoutMs,
       initialError: "unsupported_provider",
     });
-    return { mode, provider: null, telemetry, bridgeHub: null };
+    return { mode, provider: null, telemetry, bridgeHub: null, minConfidence };
   }
 
   // Strictly validate loopback URL before creating provider.
@@ -303,7 +327,7 @@ export function resolveClassifierRuntimeFromEnv(
       opts.log?.(entry);
     },
   });
-  return { mode, provider, telemetry, bridgeHub: null };
+  return { mode, provider, telemetry, bridgeHub: null, minConfidence };
 }
 
 /** Read-only health derivation when no live ClassifierTelemetry instance was injected. */
@@ -311,6 +335,7 @@ export function resolveClassifierHealthFromEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): ClassifierHealthState {
   const mode = parseClassifierMode(env.CLASSIFIER_MODE);
+  const minConfidence = parseClassifierFaqMinConfidence(env.CLASSIFIER_FAQ_MIN_CONFIDENCE);
   const rawProvider = (env.MODEL_PROVIDER ?? "").trim().toLowerCase();
   const model = sanitizeModelName(env.OLLAMA_MODEL) ?? "qwen3:8b";
   const parsedTimeout = Number.parseInt(env.OLLAMA_TIMEOUT_MS ?? "", 10);

@@ -58,6 +58,7 @@ const VALID_CLASSIFICATION = {
   language: "en" as const,
   risk_flags: [],
   reason_code: "matched_approved_card" as const,
+  confidence: 0.95,
 };
 
 test("Bridge auth: fails closed when LLM_BRIDGE_TOKEN unset/short, rejects invalid Bearer, accepts exact token", () => {
@@ -324,11 +325,11 @@ test("Local PC daemon: enforces HTTPS for remote VPS, polls outbound, bounded re
 
     if (url.endsWith("/api/llm-bridge/heartbeat")) {
       const snap = hub.recordHeartbeat(body);
-      return new Response(JSON.stringify({ ok: true, online: snap.online }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, online: snap.online, protocol_version: snap.protocol_version }), { status: 200 });
     }
     if (url.endsWith("/api/llm-bridge/jobs/claim")) {
       const job = hub.claimNextJob(body);
-      return new Response(JSON.stringify({ job }), { status: 200 });
+      return new Response(JSON.stringify({ job, protocol_version: 2 }), { status: 200 });
     }
     if (url.endsWith("/api/llm-bridge/jobs/result")) {
       resultAttempts += 1;
@@ -412,6 +413,7 @@ test("LLM Status Panel: renders PC Online and PC Offline states accurately in me
       heartbeat_age_ms: 120_000,
       heartbeat_ttl_ms: 30_000,
       pending_jobs: 0,
+      protocol_version: 2,
     },
   });
   assert.equal(offlineSnap.health, "error");
@@ -429,6 +431,7 @@ test("LLM Status Panel: renders PC Online and PC Offline states accurately in me
       heartbeat_age_ms: 2_000,
       heartbeat_ttl_ms: 30_000,
       pending_jobs: 0,
+      protocol_version: 2,
     },
   });
   assert.equal(onlineSnap.health, "ok");
@@ -756,4 +759,148 @@ test("Local PC daemon CLI keep-alive: stays resident across multiple poll ticks,
     if (!child.killed) child.kill("SIGKILL");
     await new Promise<void>((r) => mockServer.close(() => r()));
   }
+});
+
+test("Spec 006 Slice 6A (T009): PC bridge v1/v2 compatibility (old v1 daemon -> v2 VPS fail-closed zero bad_shape; new v2 daemon -> old v1 VPS strips confidence)", async () => {
+  // 1. Old v1 daemon (8-field classification, no confidence, no protocol_version) -> new v2 VPS hub
+  const hubLogs: LlmBridgeLogEvent[] = [];
+  const hub = new LlmBridgeHub({
+    configured: true,
+    configuredModel: "qwen3:8b",
+    heartbeatTtlMs: 30_000,
+    jobTimeoutMs: 5_000,
+    log: (ev) => hubLogs.push(ev),
+  });
+  const hbSnap = hub.recordHeartbeat({ worker_id: "legacy-pc", model: "qwen3:8b", ollama_ok: true });
+  assert.equal(hbSnap.protocol_version, 2);
+
+  const waitPromise = hub.enqueueAndWait({
+    raw_worker_text: "when do i get paid?",
+    approved_english_cards: SAMPLE_CARDS,
+  });
+  const claimed = hub.claimNextJob({ worker_id: "legacy-pc", model: "qwen3:8b", ollama_ok: true });
+  assert.ok(claimed);
+
+  const legacy8Field = {
+    type: "faq_question",
+    topic: "pay",
+    card_id: "FAQ-PAY-DAY",
+    needs_intake: false,
+    intake_question_id: null,
+    language: "en",
+    risk_flags: [],
+    reason_code: "matched_approved_card",
+  };
+  const submitRes = hub.submitResult({
+    job_id: claimed.job_id,
+    claim_id: claimed.claim_id,
+    ok: true,
+    classification: legacy8Field,
+    latency_ms: 420,
+    model: "qwen3:8b",
+  });
+  assert.equal(submitRes.status, "accepted");
+  assert.equal(submitRes.outcome, "ok");
+
+  const final = await waitPromise;
+  assert.ok(final.classification !== null, "v1 payload must NOT fail as bad_shape");
+  assert.equal(final.classification.confidence, 0, "v1 payload must force confidence=0.0 fail-closed");
+  assert.ok(
+    hubLogs.some((l) => l.outcome === "bridge_protocol_v1_upgrade_required"),
+    "Must emit redacted bridge_protocol_v1_upgrade_required log",
+  );
+  hub.close();
+
+  // 2. New v2 daemon talking to old v1 VPS (heartbeat & claim omit protocol_version) strips confidence from /jobs/result
+  let postedClassification: Record<string, unknown> | null = null;
+  const v1MockFetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.endsWith("/api/tags")) {
+      return new Response(JSON.stringify({ models: [{ name: "qwen3:8b" }] }), { status: 200 });
+    }
+    if (url.endsWith("/api/llm-bridge/heartbeat")) {
+      // Old v1 VPS omits protocol_version
+      return new Response(JSON.stringify({ ok: true, online: true }), { status: 200 });
+    }
+    if (url.endsWith("/api/llm-bridge/jobs/claim")) {
+      return new Response(
+        JSON.stringify({
+          job: {
+            job_id: "job-v1-compat-1",
+            claim_id: "claim-v1-compat-1",
+            input: { raw_worker_text: "when do i get paid?", approved_english_cards: SAMPLE_CARDS },
+            deadline_at: new Date(Date.now() + 10_000).toISOString(),
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/api/llm-bridge/jobs/result")) {
+      postedClassification = body.classification as Record<string, unknown>;
+      return new Response(JSON.stringify({ ok: true, status: "accepted", outcome: "ok" }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const daemon = createLocalQwenDaemon({
+    bridgeBaseUrl: "https://staging.example.invalid",
+    bridgeToken: VALID_TOKEN,
+    workerId: "luke-pc",
+    ollamaBaseUrl: "http://127.0.0.1:11434",
+    ollamaModel: "qwen3:8b",
+    ollamaTimeoutMs: 4000,
+    pollIntervalMs: 1000,
+    heartbeatIntervalMs: 10_000,
+    fetchImpl: v1MockFetch,
+    ollamaProvider: {
+      name: "ollama:qwen3:8b",
+      async classify() {
+        return VALID_CLASSIFICATION;
+      },
+    },
+  });
+  await daemon.sendHeartbeat();
+  const tick = await daemon.pollOnce();
+  assert.equal(tick.processed, true);
+  assert.ok(postedClassification !== null);
+  assert.equal("confidence" in postedClassification!, false, "v2 daemon must strip confidence when talking to old v1 VPS");
+
+  // B1: Also verify v2 daemon downgrades v2-only topic='ppe' -> 'other' and reason_code='low_confidence' -> 'no_matching_card' for old v1 VPS
+  postedClassification = null;
+  const ppeDaemon = createLocalQwenDaemon({
+    bridgeBaseUrl: "https://staging.example.invalid",
+    bridgeToken: VALID_TOKEN,
+    workerId: "luke-pc",
+    ollamaBaseUrl: "http://127.0.0.1:11434",
+    ollamaModel: "qwen3:8b",
+    ollamaTimeoutMs: 4000,
+    pollIntervalMs: 1000,
+    heartbeatIntervalMs: 10_000,
+    fetchImpl: v1MockFetch,
+    ollamaProvider: {
+      name: "ollama:qwen3:8b",
+      async classify() {
+        return {
+          type: "personal_case",
+          topic: "ppe",
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: [],
+          reason_code: "low_confidence",
+          confidence: 0.35,
+        };
+      },
+    },
+  });
+  await ppeDaemon.sendHeartbeat();
+  const ppeTick = await ppeDaemon.pollOnce();
+  assert.equal(ppeTick.processed, true);
+  const ppeWire = postedClassification as Record<string, unknown> | null;
+  assert.ok(ppeWire !== null);
+  assert.equal("confidence" in ppeWire, false);
+  assert.equal(ppeWire.topic, "other", "v1 wire payload must downgrade topic='ppe' to 'other'");
+  assert.equal(ppeWire.reason_code, "no_matching_card", "v1 wire payload must downgrade v2-only reason_code");
 });
