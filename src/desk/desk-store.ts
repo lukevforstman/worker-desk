@@ -952,8 +952,18 @@ export async function reconcileUnknownReply(
   }
 
   return db.transaction().execute(async (trx) => {
-    // 1. Check staff-authored replies ONLY when reply_id is a valid UUID (avoids PG 22P02 500 on ::uuid cast).
-    if (UUID_PATTERN.test(replyId)) {
+    // 1. Check staff-authored replies ONLY when reply_id is a valid UUID and desk_staff_replies table exists
+    // (avoids PG 22P02 500 on ::uuid cast and works cleanly on minimal DBs without desk_staff_replies).
+    const hasStaffRepliesTable = UUID_PATTERN.test(replyId)
+      ? Boolean(
+          (
+            await sql<{ exists: boolean }>`
+              SELECT to_regclass('public.desk_staff_replies') IS NOT NULL AS exists
+            `.execute(trx)
+          ).rows[0]?.exists,
+        )
+      : false;
+    if (hasStaffRepliesTable) {
       const res = await sql<{
         reply_id: string;
         outbox_event_id: string | null;
@@ -1413,6 +1423,8 @@ export async function loadScopedDeskState(
 
   // Spec 006 FR-007: Include bot-authored persistence_effects in state='unknown' (both case-linked via
   // persistence_case_events -> persistence_cases.queue and bot-only pce.case_id IS NULL gated on intake).
+  // Filter out human staff replies by envelope kind ('human') and staffReplyIds so minimal DBs without
+  // desk_staff_replies stay 100% compatible.
   const botUnknownRes = await sql<{
     effect_id: string;
     event_id: string;
@@ -1439,9 +1451,7 @@ export async function loadScopedDeskState(
       AND ev.inbox_id = ${inboxId}
       AND pe.kind = 'reply'
       AND pe.envelope->>'state' = 'unknown'
-      AND NOT EXISTS (
-        SELECT 1 FROM desk_staff_replies dsr WHERE dsr.reply_id::text = pe.effect_id
-      )
+      AND COALESCE(pe.envelope->>'kind', '') <> 'human'
     ORDER BY pe.effect_id, pce.case_id NULLS LAST
   `.execute(db);
 
@@ -1461,8 +1471,10 @@ export async function loadScopedDeskState(
     updated_at: typeof r.updated_at === "string" ? r.updated_at : new Date(r.updated_at).toISOString(),
   }));
 
+  const staffReplyIdSet = new Set(staffUnknownItems.map((r) => r.reply_id));
   const botUnknownItems: DeskUnknownReplyItem[] = botUnknownRes.rows
     .filter((r) => {
+      if (staffReplyIdSet.has(r.effect_id)) return false;
       if (r.case_id !== null) {
         return r.case_queue !== null && staff.allowedQueues.includes(r.case_queue);
       }

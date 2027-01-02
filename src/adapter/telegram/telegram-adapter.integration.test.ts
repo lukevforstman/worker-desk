@@ -3004,7 +3004,7 @@ test("Spec 006 Slice 6A (T010): telegram-outbound emits redacted unknown diagnos
         init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
       }),
   });
-  await assert.rejects(() => timeoutSender(makeReq()), /timed out/i);
+  await assert.rejects(() => timeoutSender(makeReq()), /telegram_outbound_uncertain_error/);
 
   // 2. Network error -> category="network_error"
   const netSender = createTelegramOutboundSender({
@@ -3017,7 +3017,7 @@ test("Spec 006 Slice 6A (T010): telegram-outbound emits redacted unknown diagnos
       throw new TypeError("fetch failed: ECONNRESET");
     },
   });
-  await assert.rejects(() => netSender(makeReq()), /network error/i);
+  await assert.rejects(() => netSender(makeReq()), /telegram_outbound_uncertain_error/);
 
   // 3. Malformed 2xx -> category="malformed_2xx"
   const bad2xxSender = createTelegramOutboundSender({
@@ -3028,7 +3028,7 @@ test("Spec 006 Slice 6A (T010): telegram-outbound emits redacted unknown diagnos
     onUnknownDiagnostic: (ev) => seen.push(ev),
     fetchImpl: async () => new Response("not-valid-json", { status: 200 }),
   });
-  await assert.rejects(() => bad2xxSender(makeReq()), /malformed/i);
+  await assert.rejects(() => bad2xxSender(makeReq()), /telegram_outbound_uncertain_error/);
 
   assert.deepEqual(
     seen.map((e) => e.category),
