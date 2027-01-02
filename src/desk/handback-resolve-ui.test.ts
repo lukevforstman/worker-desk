@@ -19,6 +19,9 @@ function loadDeskUi(opts: {
   caseDetail: Record<string, unknown>;
   handbackResponse?: { status: number; body: Record<string, unknown> };
   triagePatchResponse?: { status: number; body: Record<string, unknown> };
+  conversationsPayload?: () => Record<string, unknown>;
+  conversationDetailPayload?: () => Record<string, unknown>;
+  onHandback?: () => void;
 }) {
   const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
   const gdprJs = readFileSync(new URL("../../desk/faq-gdpr-rules.cjs", import.meta.url), "utf8");
@@ -78,6 +81,7 @@ function loadDeskUi(opts: {
     { dataset: { lang: "nl" }, setAttribute() {}, onclick: null as (() => void) | null },
   ];
 
+  const docListeners = new Map<string, Array<(e: unknown) => void>>();
   const documentObj = {
     documentElement: { lang: opts.lang, dataset: {} as Record<string, string> },
     activeElement: null,
@@ -94,7 +98,11 @@ function loadDeskUi(opts: {
       if (sel === "[data-lang]") return langButtons;
       return [];
     },
-    addEventListener() {},
+    addEventListener(ev: string, fn: (e: unknown) => void) {
+      const list = docListeners.get(ev) ?? [];
+      list.push(fn);
+      docListeners.set(ev, list);
+    },
   };
 
   const jsonResp = (data: unknown, status = 200) => {
@@ -141,8 +149,15 @@ function loadDeskUi(opts: {
       });
     }
     if (url.endsWith("/handback") && method === "POST") {
+      opts.onHandback?.();
       const r = opts.handbackResponse ?? { status: 200, body: { ok: true } };
       return jsonResp(r.body, r.status);
+    }
+    if (url === "/api/conversations" && opts.conversationsPayload) {
+      return jsonResp(opts.conversationsPayload());
+    }
+    if (url.startsWith("/api/conversations/") && method === "GET" && opts.conversationDetailPayload) {
+      return jsonResp(opts.conversationDetailPayload());
     }
     if (url.endsWith("/triage") && method === "PATCH") {
       const r = opts.triagePatchResponse ?? { status: 200, body: { ok: true } };
@@ -171,7 +186,7 @@ function loadDeskUi(opts: {
     },
     fetch: apiHandler,
     location: { hash: "", pathname: "/", search: "" },
-    history: { replaceState() {} },
+    history: { replaceState() {}, pushState() {} },
     addEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
   };
@@ -182,7 +197,7 @@ function loadDeskUi(opts: {
   vm.runInContext(gdprJs, ctx);
   vm.runInContext(deskJs, ctx);
 
-  return { elements, calls, langButtons };
+  return { elements, calls, langButtons, docListeners };
 }
 
 function makeFixture(overrides: {
@@ -458,5 +473,132 @@ test("unsaved category shows placeholder option + missing Category warning in Cl
     const triagePatch = ui.calls.find((c) => c.url === `/api/cases/${fix.caseId}/triage` && c.method === "PATCH");
     assert.ok(triagePatch, `[${lang}] Choosing intake must fire PATCH /triage`);
     assert.deepEqual(triagePatch.body, { category: "intake" });
+  }
+});
+
+test("Slice 6C handback blocker: Back to bot is reachable directly in /conversations when open_case_count === 0 (transitions Staff answering -> Bot answering), and restricted-queue hidden open cases show clear non-leaking notice (EN & NL)", async () => {
+  for (const lang of ["en", "nl"] as const) {
+    // 1. Conversation stuck in Staff answering with 0 open cases -> /conversations renders Back to bot and hands back to Bot answering
+    const fix = makeFixture({ caseState: "resolved", openCaseCount: 0, categorySaved: true });
+    let automationState: "human" | "auto" = "human";
+    let automationVersion = 5;
+    const convSummary = () => ({
+      conversation_id: "conv-handback-1",
+      channel: "Telegram",
+      worker_ref: "worker:synth_hb_1",
+      worker_display_name: "Synth Worker",
+      worker_language: "en",
+      automation_state: automationState,
+      automation_version: automationVersion,
+      last_inbound_at: "2027-01-02T14:25:00.000Z",
+      case_count: 1,
+      open_case_count: 0,
+      visible_open_case_count: 0,
+      hidden_open_case_count: 0,
+      bot_only: false,
+      has_failed_reply: false,
+      failed_reply_count: 0,
+      has_solved_feedback: false,
+      solved_at: null,
+      restricted: false,
+      latest_case_id: fix.caseId,
+      latest_case_state: "resolved",
+      latest_case_queue: "operations",
+      latest_reply_kind: null,
+      latest_reply_state: null,
+      latest_faq_card_id: null,
+      latest_decision_source: "rules",
+      preview: "I need safety shoes",
+    });
+
+    const ui = loadDeskUi({
+      lang,
+      caseItem: fix.caseItem,
+      caseDetail: fix.caseDetail,
+      conversationsPayload: () => ({
+        automation_enabled: true,
+        counts: { total: 1, bot_only: 0, with_cases: 1, failed_replies: 0, solved: 0, auto: automationState === "auto" ? 1 : 0, human: automationState === "human" ? 1 : 0 },
+        conversations: [convSummary()],
+      }),
+      conversationDetailPayload: () => ({
+        conversation: convSummary(),
+        worker_profile: { display_name: "Synth Worker", language: "en" },
+        cases: [{ case_id: fix.caseId, state: "resolved", queue: "operations", sup_id: "SUP-06" }],
+        timeline: [],
+        decision_trace: [],
+        can_escalate: true,
+      }),
+      onHandback: () => {
+        automationState = "auto";
+        automationVersion += 1;
+      },
+    });
+    await flushMicrotasks();
+    if (lang === "nl") {
+      ui.langButtons[1]!.onclick?.();
+      await flushMicrotasks();
+    }
+
+    const fireDocClick = (attrs: Record<string, string>) => {
+      const btn = {
+        dataset: { ...attrs },
+        closest: (sel: string) => {
+          if (sel === "[data-mode]" && attrs.mode) return btn;
+          if (sel === "[data-conv-id]" && attrs.convId && !attrs.act) return btn;
+          if (sel === "[data-act]" && attrs.act) return btn;
+          return null;
+        },
+      };
+      for (const fn of ui.docListeners.get("click") ?? []) fn({ target: btn, preventDefault() {} });
+    };
+
+    // Open Conversations tab and select the conversation
+    fireDocClick({ mode: "conversations" });
+    await flushMicrotasks();
+    fireDocClick({ convId: "conv-handback-1" });
+    await flushMicrotasks();
+
+    const beforeHtml = String(ui.elements.get("#dkCase")!.innerHTML);
+    assert.match(beforeHtml, /data-conv-status="human"/, `[${lang}] Initially shows Staff answering`);
+    assert.match(beforeHtml, /data-act="conv-handback"/, `[${lang}] /conversations MUST expose Back to bot when automation_state=human and open_case_count=0`);
+
+    // Click Back to bot right inside /conversations -> POST /handback -> status switches to Bot answering!
+    fireDocClick({ act: "conv-handback", convId: "conv-handback-1" });
+    await flushMicrotasks();
+
+    const hbCall = ui.calls.find((c) => c.url === "/api/conversations/conv-handback-1/handback" && c.method === "POST");
+    assert.ok(hbCall, `[${lang}] Clicking conv-handback must fire POST /api/conversations/:id/handback`);
+    assert.deepEqual(hbCall.body, { expected_automation_version: 5 });
+    const afterHtml = String(ui.elements.get("#dkCase")!.innerHTML);
+    assert.match(afterHtml, /data-conv-status="auto"/, `[${lang}] After conv-handback, status MUST update to Bot answering`);
+    assert.doesNotMatch(afterHtml, /data-act="conv-handback"/, `[${lang}] Back to bot button hides once back in auto`);
+
+    // 2. Hidden restricted-queue open case (open_case_count=2, visible=1, hidden=1): Close modal explains restricted queue (zero medical/queue leak)
+    const fixRestricted = makeFixture({ caseState: "claimed", openCaseCount: 2, categorySaved: true });
+    (fixRestricted.caseDetail.conversation as Record<string, unknown>).visible_open_case_count = 1;
+    (fixRestricted.caseDetail.conversation as Record<string, unknown>).hidden_open_case_count = 1;
+    const uiRestr = loadDeskUi({ lang, caseItem: fixRestricted.caseItem, caseDetail: fixRestricted.caseDetail });
+    await flushMicrotasks();
+    if (lang === "nl") {
+      uiRestr.langButtons[1]!.onclick?.();
+      await flushMicrotasks();
+    }
+    (uiRestr.elements.get("#dkList")!.onclick as (e: unknown) => void)({
+      target: { closest: (sel: string) => (sel === "[data-id]" ? { dataset: { id: fixRestricted.caseId } } : null) },
+    });
+    await flushMicrotasks();
+    (uiRestr.elements.get("#dkCase")!.onclick as (e: unknown) => void)({
+      target: { closest: (sel: string) => (sel === "[data-act]" ? { dataset: { act: "toggleResolve" } } : null) },
+    });
+    await flushMicrotasks();
+
+    const modalHtml = String(uiRestr.elements.get("#dkCloseModal")!.innerHTML);
+    assert.doesNotMatch(modalHtml, /id="dkCloseHandback"/, `[${lang}] Must NOT offer handback checkbox while restricted open case exists`);
+    assert.match(
+      modalHtml,
+      lang === "en" ? /restricted queue/i : /afgeschermde wachtrij/i,
+      `[${lang}] Must explain restricted queue blocks handback (without leaking medical details)`,
+    );
+    assert.equal(/sick|ziek|welfare|welzijn|SUP-08/i.test(modalHtml), false, `[${lang}] Must NEVER leak sick/welfare/SUP-08 details`);
   }
 });

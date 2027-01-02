@@ -1736,3 +1736,244 @@ test("Spec 006 Slice 6C (T034 PG): GET /api/faqs/gaps enforces COALESCE(t.case_i
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Slice 6C live blocker PG regression: hidden restricted open case truth across all endpoints, last-case close -> explicit handback -> Bot answering -> PPE starts INTAKE-PPE-V1", async () => {
+  assert.ok(db);
+  const database = db;
+  await resetDb();
+  const {
+    migrateCaseIntakeSessions,
+    migrateClarifyingIntakePrecase,
+    migrateLlmUnderstandingTraces,
+    migrateClassifierPrecisionAndPpeIntake,
+  } = await import("../core/persistence/database.ts");
+  const { createStage1InboundSink } = await import("../integration/stage1-pipeline.ts");
+  const { APPROVED_INTAKE_CARDS } = await import("../core/intake/intake-cards.ts");
+  await migrateCaseIntakeSessions(database, "up");
+  await migrateClarifyingIntakePrecase(database, "up");
+  await migrateLlmUnderstandingTraces(database, "up");
+  await migrateClassifierPrecisionAndPpeIntake(database, "up");
+
+  let nowRef = new Date("2027-01-02T14:30:00.000Z");
+  const server = createDeskServer({
+    db: database,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    now: () => nowRef,
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const dorine = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "dorine", password: "dorine" } })).cookie!;
+
+    const convId = "conv_tg_live_blocker_6c";
+    const workerRef = "worker:tg_live_blocker_6c";
+    const sickCaseId = "11111111-1111-4111-8111-000000000001";
+    const opsCaseId = "22222222-2222-4222-8222-000000000002";
+
+    await database
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: convId,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        worker_ref: workerRef,
+        automation_state: "human",
+        automation_version: 5,
+      })
+      .execute();
+
+    for (const [caseId, supId, queue, visibility] of [
+      [sickCaseId, "SUP-08", "restricted_welfare", "restricted"],
+      [opsCaseId, "SUP-06", "operations", "queue"],
+    ] as const) {
+      const assignee = queue === "restricted_welfare" ? "staff-dorine" : "staff-joost";
+      await database
+        .insertInto("persistence_cases")
+        .values({
+          case_id: caseId,
+          conversation_id: convId,
+          environment: "local",
+          inbox_id: inbox.inbox_id,
+          worker_ref: workerRef,
+          sup_id: supId,
+          queue,
+          visibility,
+          severity: "routine",
+          state: "claimed",
+          assignee,
+          version: 1,
+          next_update_due: null,
+          reopen_count: 0,
+          envelope: JSON.stringify({
+            case_id: caseId,
+            conversation_id: convId,
+            environment: "local",
+            inbox_id: inbox.inbox_id,
+            worker_ref: workerRef,
+            sup_id: supId,
+            queue,
+            visibility,
+            severity: "routine",
+            state: "claimed",
+            assignee,
+            version: 1,
+            next_update_due: null,
+            reopen_count: 0,
+            outcome: null,
+            source_event_ids: [],
+            history: [{ from: "open", to: "claimed", actor: assignee, at: "2027-01-02T14:25:00.000Z" }],
+            created_at: "2027-01-02T14:18:00.000Z",
+            updated_at: "2027-01-02T14:25:00.000Z",
+          }),
+          created_at: "2027-01-02T14:18:00.000Z",
+          updated_at: "2027-01-02T14:25:00.000Z",
+        })
+        .execute();
+    }
+
+    assert.equal(
+      (await apiReq(baseUrl, `/api/cases/${opsCaseId}/triage`, { method: "PATCH", cookie: joost, body: { category: "intake" } })).status,
+      200,
+    );
+    assert.equal(
+      (await apiReq(baseUrl, `/api/cases/${sickCaseId}/triage`, { method: "PATCH", cookie: dorine, body: { category: "intake" } })).status,
+      200,
+    );
+
+    // 1. Joost (no restricted_welfare) MUST get consistent open_case_count=2, visible=1, hidden=1 across ALL 3 endpoints!
+    const jCaseDetail = await apiReq(baseUrl, `/api/cases/${opsCaseId}`, { cookie: joost });
+    assert.equal(jCaseDetail.status, 200);
+    const jCaseConv = jCaseDetail.json.conversation as Record<string, unknown>;
+    assert.equal(jCaseConv.open_case_count, 2);
+    assert.equal(jCaseConv.visible_open_case_count, 1);
+    assert.equal(jCaseConv.hidden_open_case_count, 1);
+
+    const jConvList = await apiReq(baseUrl, "/api/conversations", { cookie: joost });
+    const jListItem = (jConvList.json.conversations as Array<Record<string, unknown>>).find((c) => c.conversation_id === convId);
+    assert.ok(jListItem);
+    assert.equal(jListItem.open_case_count, 2, "GET /api/conversations list open_case_count must match detail/handback truth");
+    assert.equal(jListItem.visible_open_case_count, 1);
+    assert.equal(jListItem.hidden_open_case_count, 1);
+
+    const jConvDetail = await apiReq(baseUrl, `/api/conversations/${convId}`, { cookie: joost });
+    const jDetailConv = jConvDetail.json.conversation as Record<string, unknown>;
+    assert.equal(jDetailConv.open_case_count, 2);
+    assert.equal(jDetailConv.visible_open_case_count, 1);
+    assert.equal(jDetailConv.hidden_open_case_count, 1);
+
+    // 2. Joost closes SUP-06 -> open_case_count=1, visible=0, hidden=1; handback MUST remain blocked (409, I4/I7!)
+    const resOps = await apiReq(baseUrl, `/api/cases/${opsCaseId}/resolve`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_version: 1, outcome_code: "action_completed" },
+    });
+    assert.equal(resOps.status, 200);
+    const hbBlocked = await apiReq(baseUrl, `/api/conversations/${convId}/handback`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_automation_version: 5 },
+    });
+    assert.equal(hbBlocked.status, 409);
+
+    // 3. Dorine closes last open case (SUP-08) -> open_case_count=0 everywhere, automation_state still 'human'
+    const resSick = await apiReq(baseUrl, `/api/cases/${sickCaseId}/resolve`, {
+      method: "POST",
+      cookie: dorine,
+      body: { expected_version: 1, outcome_code: "action_completed" },
+    });
+    assert.equal(resSick.status, 200);
+
+    const afterAllClosed = await apiReq(baseUrl, `/api/conversations/${convId}`, { cookie: joost });
+    const convReady = afterAllClosed.json.conversation as Record<string, unknown>;
+    assert.equal(convReady.open_case_count, 0);
+    assert.equal(convReady.visible_open_case_count, 0);
+    assert.equal(convReady.hidden_open_case_count, 0);
+    assert.equal(convReady.automation_state, "human");
+
+    // 4. Explicit handback now succeeds -> automation_state='auto' (Bot answering!)
+    const hbOk = await apiReq(baseUrl, `/api/conversations/${convId}/handback`, {
+      method: "POST",
+      cookie: joost,
+      body: { expected_automation_version: 5 },
+    });
+    assert.equal(hbOk.status, 200);
+
+    const afterHandback = await apiReq(baseUrl, `/api/conversations/${convId}`, { cookie: joost });
+    const convAuto = afterHandback.json.conversation as Record<string, unknown>;
+    assert.equal(convAuto.automation_state, "auto");
+    assert.equal(convAuto.open_case_count, 0);
+
+    // 5. Next PPE message now opens SUP-06 AND starts INTAKE-PPE-V1 Q1 reply cleanly!
+    nowRef = new Date("2027-01-02T14:35:00.000Z");
+    const sink = createStage1InboundSink({
+      db: database,
+      cards: [],
+      intakeEnabled: true,
+      classifier: {
+        mode: "on",
+        provider: {
+          name: "ollama:qwen3:8b",
+          async classify() {
+            return {
+              type: "unknown",
+              topic: "other",
+              card_id: null,
+              needs_intake: false,
+              intake_question_id: null,
+              language: "en",
+              risk_flags: [],
+              reason_code: "no_matching_card",
+              confidence: 0.4,
+            };
+          },
+        },
+      },
+      resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+      now: () => nowRef,
+    });
+    const evId = "33333333-3333-4333-8333-000000000003";
+    const receipt = await sink({
+      event: {
+        event_id: evId,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        provider: "meta_cloud_api",
+        provider_account_id: inbox.provider_account_id,
+        provider_message_id: "wamid.PPE_AFTER_HB_1",
+        dedupe_key: `local:${inbox.phone_number_id}:wamid.PPE_AFTER_HB_1`,
+        signature_verified: true,
+        worker_ref: workerRef,
+        conversation_id: convId,
+        message_type: "text",
+        attachment_present: false,
+        text_ref: "text_ref:ppe_after_hb_1",
+        locale_hint: "en",
+        provider_timestamp: nowRef.toISOString(),
+        received_at: nowRef.toISOString(),
+      },
+      transcript: { text_ref: "text_ref:ppe_after_hb_1", body: "I need safety shoes and a helmet for my shift" },
+    });
+    assert.equal(receipt?.effect.kind, "case");
+    const ppeSession = await database
+      .selectFrom("case_intake_sessions")
+      .selectAll()
+      .where("conversation_id", "=", convId)
+      .where("status", "=", "active")
+      .executeTakeFirst();
+    assert.ok(ppeSession, "After handback to Bot answering, PPE message MUST start active INTAKE-PPE-V1 session");
+    assert.equal(ppeSession.card_id, "INTAKE-PPE-V1");
+    assert.equal(ppeSession.topic, "ppe");
+    const ppeReplyDecision = await database
+      .selectFrom("persistence_decisions")
+      .select(["envelope"])
+      .where("event_id", "=", evId)
+      .executeTakeFirstOrThrow();
+    const ppeCard = APPROVED_INTAKE_CARDS.find((c) => c.card_id === "INTAKE-PPE-V1")!;
+    assert.equal((ppeReplyDecision.envelope as { text?: string }).text, ppeCard.questions[0]!.prompt);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
