@@ -1259,17 +1259,6 @@ test("Spec 006 Slice 6A (T010): bot-only & case-linked bot unknown replies, I7 R
       envelope: JSON.stringify({ event_id: payEvId, received_at: "2027-01-01T20:56:00.000Z" }),
     }).execute();
 
-    await db.insertInto("persistence_case_events").values({
-      case_id: payCaseId,
-      event_id: payEvId,
-      action_id: payActId,
-      environment: "local",
-      inbox_id: inbox.inbox_id,
-      worker_ref: "worker:tg_pay_unk_6a",
-      conversation_id: payConvId,
-      created_at: "2027-01-01T20:56:00.000Z",
-    }).execute();
-
     await db.insertInto("persistence_decisions").values({
       action_id: payActId,
       event_id: payEvId,
@@ -1281,6 +1270,17 @@ test("Spec 006 Slice 6A (T010): bot-only & case-linked bot unknown replies, I7 R
         kind: "create_case",
         text: "Payroll case notice that went unknown.",
       }),
+    }).execute();
+
+    await db.insertInto("persistence_case_events").values({
+      case_id: payCaseId,
+      event_id: payEvId,
+      action_id: payActId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      conversation_id: payConvId,
+      created_at: "2027-01-01T20:56:00.000Z",
     }).execute();
 
     await db.insertInto("persistence_effects").values({
