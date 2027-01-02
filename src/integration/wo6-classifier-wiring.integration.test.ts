@@ -227,6 +227,7 @@ function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassificat
     language: "en",
     risk_flags: [],
     reason_code: "matched_approved_card",
+    confidence: 0.95,
     ...overrides,
   };
 }

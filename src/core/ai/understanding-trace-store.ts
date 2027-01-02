@@ -33,6 +33,8 @@ export interface LlmUnderstandingTraceRecord {
   language: ClassifierLanguage | null;
   risk_flags: ClassifierRiskFlag[];
   reason_code: ClassifierReasonCode | null;
+  confidence: number | null;
+  correction_detected: boolean;
   applied: boolean;
   final_outcome: string;
   error_code: ClassifierErrorCode | null;
@@ -51,6 +53,9 @@ export interface BuildLlmUnderstandingTraceInput {
   provider: string;
   model: string;
   classification: ModelClassification | null;
+  reasonCodeOverride?: ClassifierReasonCode | null;
+  confidenceOverride?: number | null;
+  correctionDetected?: boolean;
   applied: boolean;
   finalOutcome: string;
   errorCode: ClassifierErrorCode | null;
@@ -87,7 +92,14 @@ export function buildLlmUnderstandingTraceRecord(
     intake_question_id: cls ? cls.intake_question_id : null,
     language: cls ? cls.language : null,
     risk_flags: cls ? [...cls.risk_flags] : [],
-    reason_code: cls ? cls.reason_code : null,
+    reason_code: input.reasonCodeOverride !== undefined ? input.reasonCodeOverride : cls ? cls.reason_code : null,
+    confidence:
+      input.confidenceOverride !== undefined
+        ? input.confidenceOverride
+        : cls && typeof cls.confidence === "number" && Number.isFinite(cls.confidence)
+          ? Math.max(0, Math.min(1, Math.round(cls.confidence * 1000) / 1000))
+          : null,
+    correction_detected: Boolean(input.correctionDetected ?? false),
     applied: input.mode === "shadow" ? false : Boolean(input.applied),
     final_outcome: sanitizeCode(input.finalOutcome, "unknown").slice(0, 64),
     error_code: input.errorCode ?? null,
@@ -101,10 +113,24 @@ function isUndefinedTableError(err: unknown): boolean {
   return code === "42P01";
 }
 
+export async function hasPrecisionTraceColumns(
+  dbOrTx: Kysely<PersistenceDatabase> | Transaction<PersistenceDatabase>,
+): Promise<boolean> {
+  const res = await sql<{ cnt: string }>`
+    SELECT COUNT(*)::text AS cnt
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'llm_understanding_traces'
+      AND column_name IN ('confidence', 'correction_detected')
+  `.execute(dbOrTx);
+  return Number(res.rows[0]?.cnt ?? "0") === 2;
+}
+
 /**
  * Inserts a redacted understanding trace inside an active persistence transaction.
  * Uses a SAVEPOINT-free best-effort check via regclass so older partial test DBs without migration 0011
  * never abort the outer event transaction, while fully migrated DBs commit atomically with the event (I2).
+ * Also probes hasPrecisionTraceColumns() so pre-0014 / rolled-back DBs never fail with 42703.
  */
 export async function insertLlmUnderstandingTraceInTx(
   trx: Transaction<PersistenceDatabase>,
@@ -117,6 +143,17 @@ export async function insertLlmUnderstandingTraceInTx(
     .where("tablename" as never, "=", "llm_understanding_traces" as never)
     .executeTakeFirst();
   if (!check) return false;
+
+  const hasPrecisionCols = await hasPrecisionTraceColumns(trx);
+  const safeTopic =
+    !hasPrecisionCols && trace.topic === "ppe" ? "other" : trace.topic;
+  const safeReasonCode =
+    !hasPrecisionCols &&
+    (trace.reason_code === "low_confidence" ||
+      trace.reason_code === "topic_card_mismatch" ||
+      trace.reason_code === "correction_detected")
+      ? "no_matching_card"
+      : trace.reason_code;
 
   await trx
     .insertInto("llm_understanding_traces")
@@ -131,13 +168,19 @@ export async function insertLlmUnderstandingTraceInTx(
       provider: trace.provider,
       model: trace.model,
       msg_type: trace.msg_type,
-      topic: trace.topic,
+      topic: safeTopic,
       card_id: trace.card_id,
       needs_intake: trace.needs_intake,
       intake_question_id: trace.intake_question_id,
       language: trace.language,
       risk_flags: trace.risk_flags,
-      reason_code: trace.reason_code,
+      reason_code: safeReasonCode,
+      ...(hasPrecisionCols
+        ? {
+            confidence: trace.confidence,
+            correction_detected: trace.correction_detected,
+          }
+        : {}),
       applied: trace.applied,
       final_outcome: trace.final_outcome,
       error_code: trace.error_code,
@@ -178,6 +221,11 @@ export async function listLlmUnderstandingTracesForConversation(
       language: (r.language as ClassifierLanguage | null) ?? null,
       risk_flags: Array.isArray(r.risk_flags) ? (r.risk_flags as ClassifierRiskFlag[]) : [],
       reason_code: (r.reason_code as ClassifierReasonCode | null) ?? null,
+      confidence:
+        r.confidence !== null && r.confidence !== undefined && Number.isFinite(Number(r.confidence))
+          ? Number(r.confidence)
+          : null,
+      correction_detected: Boolean(r.correction_detected ?? false),
       applied: Boolean(r.applied),
       final_outcome: r.final_outcome,
       error_code: (r.error_code as ClassifierErrorCode | null) ?? null,

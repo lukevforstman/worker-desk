@@ -148,11 +148,12 @@ function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassificat
     language: "en",
     risk_flags: [],
     reason_code: "matched_approved_card",
+    confidence: 0.95,
     ...overrides,
   };
 }
 
-test("WO-5 / Spec 003 (T3A-01) schema validation: strict 8-field JSON understanding contract rejects missing, wrong, inconsistent, and extra keys", () => {
+test("WO-5 / Spec 006 (Slice 6A) schema validation: strict 9-field JSON understanding contract rejects missing, wrong, inconsistent, and extra keys", () => {
   const allowed = new Set(["FAQ-PAY-DAY", "FAQ-PAYSLIP-LOCATION"]);
 
   assert.deepEqual(CLASSIFIER_MESSAGE_TYPES, [
@@ -172,11 +173,18 @@ test("WO-5 / Spec 003 (T3A-01) schema validation: strict 8-field JSON understand
       CLASSIFIER_TOPICS.includes("transport") &&
       CLASSIFIER_TOPICS.includes("contract") &&
       CLASSIFIER_TOPICS.includes("schedule") &&
+      CLASSIFIER_TOPICS.includes("ppe") &&
       CLASSIFIER_TOPICS.includes("other"),
   );
   assert.ok(CLASSIFIER_LANGUAGES.includes("en") && CLASSIFIER_LANGUAGES.includes("nl") && CLASSIFIER_LANGUAGES.includes("unknown"));
   assert.ok(CLASSIFIER_RISK_FLAGS.includes("safety_112") && CLASSIFIER_RISK_FLAGS.includes("pay_dispute") && CLASSIFIER_RISK_FLAGS.includes("prompt_injection"));
-  assert.ok(CLASSIFIER_REASON_CODES.includes("matched_approved_card") && CLASSIFIER_REASON_CODES.includes("ambiguous_intent_needs_intake"));
+  assert.ok(
+    CLASSIFIER_REASON_CODES.includes("matched_approved_card") &&
+      CLASSIFIER_REASON_CODES.includes("ambiguous_intent_needs_intake") &&
+      CLASSIFIER_REASON_CODES.includes("low_confidence") &&
+      CLASSIFIER_REASON_CODES.includes("topic_card_mismatch") &&
+      CLASSIFIER_REASON_CODES.includes("correction_detected"),
+  );
   assert.ok(CLASSIFIER_INTAKE_QUESTION_IDS.includes("INTAKE-CLARIFY-TRANSPORT-V1"));
 
   const schema = buildClassifierJsonSchema(["FAQ-PAY-DAY", "FAQ-PAYSLIP-LOCATION"]);
@@ -190,11 +198,12 @@ test("WO-5 / Spec 003 (T3A-01) schema validation: strict 8-field JSON understand
     "language",
     "risk_flags",
     "reason_code",
+    "confidence",
   ]);
   assert.deepEqual(schema.properties.type.enum, [...CLASSIFIER_MESSAGE_TYPES]);
   assert.deepEqual(schema.properties.card_id.enum, ["FAQ-PAY-DAY", "FAQ-PAYSLIP-LOCATION", null]);
   assert.deepEqual(schema.properties.intake_question_id.enum, [...CLASSIFIER_INTAKE_QUESTION_IDS, null]);
-  assert.equal("confidence" in schema.properties, false, "Schema must not include confidence");
+  assert.equal("confidence" in schema.properties, true, "v2 schema must include veto-only confidence");
   assert.equal("worker_reply_localized" in schema.properties, false, "Schema must not include free-text reply");
   assert.equal("answer" in schema.properties, false, "Schema must not include free-text answer");
 
@@ -220,15 +229,19 @@ test("WO-5 / Spec 003 (T3A-01) schema validation: strict 8-field JSON understand
   });
   assert.deepEqual(parseClassification(validIntake, allowed), validIntake);
 
-  // Invalid shapes: extra keys, confidence, free text, wrong type/topic, inconsistent card_id/needs_intake/risk_flags
+  // Invalid shapes: extra keys, out-of-range/missing confidence, free text, wrong type/topic, inconsistent fields
   const invalidPayloads: unknown[] = [
     null,
     "faq_question",
     [],
-    { type: "faq_question", card_id: "FAQ-PAY-DAY", topic: "pay" }, // old 3-key shape missing 5 fields
+    { type: "faq_question", card_id: "FAQ-PAY-DAY", topic: "pay" }, // old 3-key shape missing fields
     { ...validFaq, type: "question" }, // legacy type name no longer allowed
     { ...validFaq, topic: "unknown_topic_xyz" },
-    { ...validFaq, confidence: 0.99 },
+    { ...validFaq, confidence: 1.01 },
+    { ...validFaq, confidence: -0.01 },
+    { ...validFaq, confidence: Number.NaN },
+    { ...validFaq, confidence: "0.95" },
+    { ...validFaq, confidence: null },
     { ...validFaq, answer: "Pay is 20 EUR" },
     { ...validFaq, worker_reply_localized: "Hello" },
     { ...validFaq, card_id: 123 },

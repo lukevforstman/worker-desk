@@ -1,7 +1,8 @@
-// Stage 2 Swappable ModelProvider & Strict Message Understanding Guardrails (WO-5 + Spec 003 Slice 3A, ADR-002).
-// Understanding-only: the model NEVER writes worker text and NEVER carries a trusted confidence score.
-// Output is strict 8-field JSON only:
-//   { type, topic, card_id, needs_intake, intake_question_id, language, risk_flags, reason_code }
+// Stage 2 Swappable ModelProvider & Strict Message Understanding Guardrails (WO-5 + Spec 003 Slice 3A + Spec 006 Slice 6A, ADR-002).
+// Understanding-only: the model NEVER writes worker text.
+// Output is strict 9-field JSON only (S06-DEC-01):
+//   { type, topic, card_id, needs_intake, intake_question_id, language, risk_flags, reason_code, confidence }
+// confidence is strictly VETO-ONLY below 0.85 (never bypasses deterministic rules or Topic-Card Lock).
 // Invalid, inconsistent, unknown, slow, or timed-out output -> fail closed to human case.
 // Fixed rules from src/core/policy/policy-engine.ts ALWAYS run before any model call.
 import {
@@ -9,14 +10,17 @@ import {
   isSickScopedCard,
   resolveApprovedFaqByCardId,
 } from "../faq/faq-resolver.ts";
+import { checkTopicCardLock } from "../faq/topic-card-registry.ts";
 import {
   ATTACHMENT_NOTICE_TEXT,
   detectPersonalProblemTopic,
   ENGLISH_ONLY_NOTICE_TEXT,
   evaluatePreRoutingPolicy,
   FIXED_SICK_CASE_SUMMARY,
+  isAmbiguousSalaryPayQuestion,
   isCanonicalSickProcedureQuestion,
   isLikelyNonEnglishMessage,
+  isPpeWorkGearRequest,
   isSickLeaveConcern,
   NEW_CASE_NOTICE_TEXT,
   SAFETY_112_NOTICE_TEXT,
@@ -25,6 +29,7 @@ import {
 } from "../policy/policy-engine.ts";
 import type { CaseQueue } from "../persistence/database.ts";
 import type { RoutingCard } from "../routing/route.ts";
+import { DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE } from "./classifier-runtime.ts";
 
 export const CLASSIFIER_MESSAGE_TYPES = [
   "faq_question",
@@ -52,6 +57,7 @@ export const CLASSIFIER_TOPICS = [
   "human_handoff",
   "contract",
   "schedule",
+  "ppe",
   "other",
 ] as const;
 
@@ -96,6 +102,9 @@ export const CLASSIFIER_REASON_CODES = [
   "greeting_only",
   "prompt_injection_blocked",
   "out_of_scope_topic",
+  "low_confidence",
+  "topic_card_mismatch",
+  "correction_detected",
 ] as const;
 
 export type ClassifierReasonCode = (typeof CLASSIFIER_REASON_CODES)[number];
@@ -119,6 +128,8 @@ export interface ModelClassification {
   language: ClassifierLanguage;
   risk_flags: ClassifierRiskFlag[];
   reason_code: ClassifierReasonCode;
+  /** Veto-only confidence in [0.0, 1.0] (S06-DEC-01). Never boosts trust or bypasses rules. */
+  confidence: number;
 }
 
 export interface ClassifierInputCard {
@@ -149,6 +160,8 @@ export interface GuardedEvaluationInput {
   environment?: string;
   /** Reference clock for FAQ date-validity enforcement (defaults to new Date(), NEVER skipped). */
   now?: Date;
+  /** Veto-only minimum confidence threshold for auto-serving FAQ cards (default 0.85, FR-003). */
+  min_confidence?: number;
 }
 
 export type GuardedDecision =
@@ -210,10 +223,12 @@ export type GuardedDecision =
       model_invoked: true;
       provider: string;
       classification: ModelClassification;
-      sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-08" | "SUP-10" | "SUP-11" | "SUP-12";
+      sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-06" | "SUP-08" | "SUP-10" | "SUP-11" | "SUP-12";
       queue: CaseQueue;
       severity: "routine" | "urgent";
       summary: string;
+      /** Set when a model-proposed FAQ card was vetoed fail-closed by Slice 6A gates. */
+      veto_reason?: "low_confidence" | "topic_card_mismatch" | "ppe_guard" | "ambiguous_salary_guard";
       /** Server-fixed D1 notice text — NEVER model-generated text. */
       send_text: string;
     }
@@ -237,7 +252,7 @@ const VALID_LANGUAGES = new Set<string>(CLASSIFIER_LANGUAGES);
 const VALID_RISK_FLAGS = new Set<string>(CLASSIFIER_RISK_FLAGS);
 const VALID_REASON_CODES = new Set<string>(CLASSIFIER_REASON_CODES);
 const VALID_INTAKE_IDS = new Set<string>(CLASSIFIER_INTAKE_QUESTION_IDS);
-const REQUIRED_KEYS = new Set<string>([
+const REQUIRED_KEYS_V1 = new Set<string>([
   "type",
   "topic",
   "card_id",
@@ -247,10 +262,20 @@ const REQUIRED_KEYS = new Set<string>([
   "risk_flags",
   "reason_code",
 ]);
+const REQUIRED_KEYS_V2 = new Set<string>([...REQUIRED_KEYS_V1, "confidence"]);
+
+export interface ParseClassificationOptions {
+  /**
+   * Transitional v1 bridge compatibility ONLY (FR-005): accepts an exact 8-field v1 object
+   * missing `confidence` and forces `confidence = 0.0` (fail-closed veto, never auto-serves FAQ).
+   */
+  allowLegacyV1?: boolean;
+}
 
 /**
- * Strict schema & cross-field invariant validation of the 8-field understanding JSON object.
- * - Rejects non-objects, arrays, missing keys, and ANY extra keys (e.g. confidence, answer, worker_reply_localized).
+ * Strict schema & cross-field invariant validation of the 9-field understanding JSON object (S06-DEC-01).
+ * - Rejects non-objects, arrays, missing keys, and ANY extra keys (e.g. answer, worker_reply_localized).
+ * - Validates numeric `confidence` strictly finite in [0.0, 1.0].
  * - Validates every closed enum (type, topic, language, risk_flags, reason_code, intake_question_id).
  * - Enforces:
  *   1. needs_intake === true requires non-null intake_question_id AND card_id === null.
@@ -261,11 +286,17 @@ const REQUIRED_KEYS = new Set<string>([
 export function parseClassification(
   raw: unknown,
   allowedCardIds?: ReadonlySet<string>,
+  opts: ParseClassificationOptions = {},
 ): ModelClassification | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const keys = Object.keys(obj);
-  if (keys.length !== REQUIRED_KEYS.size || keys.some((k) => !REQUIRED_KEYS.has(k))) {
+  const isV2Shape = keys.length === REQUIRED_KEYS_V2.size && keys.every((k) => REQUIRED_KEYS_V2.has(k));
+  const isV1Shape =
+    opts.allowLegacyV1 === true &&
+    keys.length === REQUIRED_KEYS_V1.size &&
+    keys.every((k) => REQUIRED_KEYS_V1.has(k));
+  if (!isV2Shape && !isV1Shape) {
     return null;
   }
 
@@ -278,7 +309,19 @@ export function parseClassification(
     language,
     risk_flags,
     reason_code,
+    confidence,
   } = obj;
+
+  let parsedConfidence = 0;
+  if (isV2Shape) {
+    if (typeof confidence !== "number" || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+      return null;
+    }
+    parsedConfidence = Math.round(confidence * 1000) / 1000;
+  } else {
+    // Legacy v1 daemon payload (missing confidence) -> fail closed to 0.0 (vetoes auto-FAQ).
+    parsedConfidence = 0;
+  }
 
   if (typeof type !== "string" || !VALID_TYPES.has(type)) return null;
   if (typeof topic !== "string" || !VALID_TOPICS.has(topic)) return null;
@@ -327,6 +370,7 @@ export function parseClassification(
     language: language as ClassifierLanguage,
     risk_flags: validatedFlags,
     reason_code: reason_code as ClassifierReasonCode,
+    confidence: parsedConfidence,
   };
 }
 
@@ -351,7 +395,7 @@ export function selectEligibleClassifierCards(
 }
 
 function mapComplaintTopic(topic: ClassifierTopic): {
-  sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-08" | "SUP-11" | "SUP-12";
+  sup_id: "SUP-02" | "SUP-04" | "SUP-05" | "SUP-06" | "SUP-08" | "SUP-11" | "SUP-12";
   queue: CaseQueue;
   severity: "routine" | "urgent";
   summary: string;
@@ -363,6 +407,8 @@ function mapComplaintTopic(topic: ClassifierTopic): {
       return { sup_id: "SUP-05", queue: "operations", severity: "routine", summary: "Fictional housing issue review" };
     case "transport":
       return { sup_id: "SUP-04", queue: "operations", severity: "routine", summary: "Fictional transport issue review" };
+    case "ppe":
+      return { sup_id: "SUP-06", queue: "operations", severity: "routine", summary: "Fictional PPE / work gear request" };
     case "sick":
       return { sup_id: "SUP-08", queue: "restricted_welfare", severity: "routine", summary: FIXED_SICK_CASE_SUMMARY };
     case "safety":
@@ -611,8 +657,12 @@ export async function evaluateWithModelGuardrails(
     classification.needs_intake ||
     classification.card_id === null
   ) {
+    const isPpe = classification.topic === "ppe" || isPpeWorkGearRequest(input.raw_worker_text);
+    const supId = isPpe ? "SUP-06" : "SUP-11";
+    const queue: CaseQueue = isPpe ? "operations" : "intake";
+    const summary = isPpe ? "Fictional PPE / work gear request" : "Fictional intake review";
     const notice = selectCaseWorkerNotice({
-      supId: "SUP-11",
+      supId,
       localeHint: input.locale_hint,
       rawText: input.raw_worker_text,
     });
@@ -620,17 +670,91 @@ export async function evaluateWithModelGuardrails(
       outcome: "classified_case",
       model_invoked: true,
       provider: provider.name,
-      classification,
-      sup_id: "SUP-11",
-      queue: "intake",
+      classification: isPpe ? { ...classification, topic: "ppe", card_id: null } : classification,
+      sup_id: supId,
+      queue,
       severity: "routine",
-      summary: "Fictional intake review",
+      summary,
       send_text: notice.text,
     };
   }
 
   // classification.type === "faq_question" && classification.card_id !== null && language === "en" && risk_flags === []
   const citedId = classification.card_id;
+  const minConfidence =
+    typeof input.min_confidence === "number" &&
+    Number.isFinite(input.min_confidence) &&
+    input.min_confidence >= 0.5 &&
+    input.min_confidence <= 1.0
+      ? input.min_confidence
+      : DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE;
+
+  // Slice 6A Gate A (FR-004): Explicit PPE / work-gear request guard blocks FAQ-FIRST-DAY / FAQ-HOUSING-CHECKIN
+  // even if the model proposed a card with confidence >= 0.85.
+  if (isPpeWorkGearRequest(input.raw_worker_text) || classification.topic === "ppe") {
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification: {
+        ...classification,
+        topic: "ppe",
+        card_id: null,
+        reason_code: "topic_card_mismatch",
+      },
+      sup_id: "SUP-06",
+      queue: "operations",
+      severity: "routine",
+      summary: "Fictional PPE / work gear request",
+      veto_reason: "ppe_guard",
+      send_text: NEW_CASE_NOTICE_TEXT,
+    };
+  }
+
+  // Slice 6A Gate B (P1 / FR-018): Ambiguous salary/pay questions ("Where is my salary?") NEVER guess FAQ-PAY-DAY.
+  if (isAmbiguousSalaryPayQuestion(input.raw_worker_text) && citedId === "FAQ-PAY-DAY") {
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification: {
+        ...classification,
+        type: "unknown",
+        topic: "pay",
+        card_id: null,
+        needs_intake: true,
+        intake_question_id: "INTAKE-CLARIFY-PAY-V1",
+        reason_code: "ambiguous_intent_needs_intake",
+      },
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional intake review",
+      veto_reason: "ambiguous_salary_guard",
+      send_text: NEW_CASE_NOTICE_TEXT,
+    };
+  }
+
+  // Slice 6A Gate C (S06-DEC-01 / FR-003): Strictly veto-only confidence gate (< 0.85 fails closed).
+  if (classification.confidence < minConfidence) {
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification: {
+        ...classification,
+        card_id: null,
+        reason_code: "low_confidence",
+      },
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional intake review",
+      veto_reason: "low_confidence",
+      send_text: NEW_CASE_NOTICE_TEXT,
+    };
+  }
+
   if (citedId === "FAQ-WELCOME") {
     return {
       outcome: "fallback_intake",
@@ -670,6 +794,27 @@ export async function evaluateWithModelGuardrails(
       }
     }
     return { outcome: "fallback_intake", sup_id: supId, model_invoked: true, reason: "unknown_faq_card", send_text: notice };
+  }
+
+  // Slice 6A Gate D (FR-004): Intent/Registry Topic-to-Card Consistency Lock (blocks unregistered intents & topic mismatches).
+  const lock = checkTopicCardLock({ intent: resolved.card.intent, topic: classification.topic });
+  if (!lock.allowed) {
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification: {
+        ...classification,
+        card_id: null,
+        reason_code: "topic_card_mismatch",
+      },
+      sup_id: "SUP-11",
+      queue: "intake",
+      severity: "routine",
+      summary: "Fictional intake review",
+      veto_reason: "topic_card_mismatch",
+      send_text: NEW_CASE_NOTICE_TEXT,
+    };
   }
 
   return {

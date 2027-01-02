@@ -17,6 +17,7 @@ import {
   type ClassifierErrorCode,
 } from "./classifier-runtime.ts";
 
+export const BRIDGE_PROTOCOL_VERSION = 2 as const;
 export const MIN_BRIDGE_TOKEN_LENGTH = 16;
 export const DEFAULT_BRIDGE_HEARTBEAT_TTL_MS = 30_000;
 export const DEFAULT_BRIDGE_JOB_TIMEOUT_MS = 8_000;
@@ -36,6 +37,7 @@ export interface LlmBridgeStatusSnapshot {
   heartbeat_age_ms: number | null;
   heartbeat_ttl_ms: number;
   pending_jobs: number;
+  protocol_version: 1 | 2;
 }
 
 export interface LlmBridgeLogEvent {
@@ -66,6 +68,7 @@ export interface BridgeResultInput {
   job_id: string;
   claim_id: string;
   ok: boolean;
+  protocol_version?: unknown;
   classification?: unknown;
   error_code?: string | null;
   latency_ms?: number | null;
@@ -176,6 +179,7 @@ export class LlmBridgeHub {
   private workerId: string | null = null;
   private reportedModel: string | null = null;
   private ollamaOk = false;
+  private workerProtocolVersion: 1 | 2 = 2;
 
   private readonly jobs = new Map<string, ActiveBridgeJob>();
   private readonly completed = new Map<string, CompletedReceipt>();
@@ -239,7 +243,7 @@ export class LlmBridgeHub {
     return age >= 0 && age <= this.heartbeatTtlMs;
   }
 
-  recordHeartbeat(input: { worker_id?: unknown; model?: unknown; ollama_ok?: unknown }): LlmBridgeStatusSnapshot {
+  recordHeartbeat(input: { worker_id?: unknown; model?: unknown; ollama_ok?: unknown; protocol_version?: unknown }): LlmBridgeStatusSnapshot {
     const nowDate = this.now();
     const nowMs = nowDate.getTime();
     this.pruneExpired(nowMs);
@@ -250,6 +254,7 @@ export class LlmBridgeHub {
     const mdl = sanitizeModelName(typeof input.model === "string" ? input.model : null);
     if (mdl) this.reportedModel = mdl;
     this.ollamaOk = input.ollama_ok === true;
+    this.workerProtocolVersion = input.protocol_version === 2 ? 2 : 1;
 
     const snap = this.snapshot(nowDate);
     this.log({
@@ -284,6 +289,7 @@ export class LlmBridgeHub {
       heartbeat_age_ms: ageMs,
       heartbeat_ttl_ms: this.heartbeatTtlMs,
       pending_jobs: this.jobs.size,
+      protocol_version: BRIDGE_PROTOCOL_VERSION,
     };
   }
 
@@ -365,7 +371,7 @@ export class LlmBridgeHub {
     });
   }
 
-  claimNextJob(meta: { worker_id?: unknown; model?: unknown; ollama_ok?: unknown } = {}): ClaimedBridgeJob | null {
+  claimNextJob(meta: { worker_id?: unknown; model?: unknown; ollama_ok?: unknown; protocol_version?: unknown } = {}): ClaimedBridgeJob | null {
     const nowDate = this.now();
     const nowMs = nowDate.getTime();
     this.pruneExpired(nowMs);
@@ -381,6 +387,9 @@ export class LlmBridgeHub {
     if (wid) this.workerId = wid;
     const mdl = sanitizeModelName(typeof meta.model === "string" ? meta.model : null);
     if (mdl) this.reportedModel = mdl;
+    if (meta.protocol_version === 1 || meta.protocol_version === 2) {
+      this.workerProtocolVersion = meta.protocol_version;
+    }
 
     if (!this.ollamaOk) return null;
 
@@ -460,31 +469,51 @@ export class LlmBridgeHub {
       return { status: "accepted", idempotent: false, outcome: errCode };
     }
 
-    // Strict server-side 8-field JSON + closed card-list validation (fail closed on any bad shape).
-    const parsed = parseClassification(input.classification, job.allowedCardIds);
-    if (!parsed) {
+    // Strict server-side 9-field JSON + closed card-list validation (FR-005).
+    // Transitional v1 daemon compatibility: if an older v1 daemon submits an exact 8-field payload
+    // (missing confidence) without protocol_version === 2, accept fail-closed with confidence = 0.0
+    // (never auto-serves FAQ, never 100% bad_shape lockout) and log redacted upgrade warning.
+    const parsedV2 = parseClassification(input.classification, job.allowedCardIds);
+    if (parsedV2) {
       this.log({
         event: "result",
         job_id: jobId,
-        outcome: "bad_shape",
+        outcome: "ok",
         latency_ms: reportedLatency,
         model: this.reportedModel ?? this.configuredModel,
         online: this.isOnline(nowDate),
       });
-      this.finishJob(jobId, job, null, "bad_shape", reportedLatency);
-      return { status: "accepted", idempotent: false, outcome: "bad_shape" };
+      this.finishJob(jobId, job, parsedV2, null, reportedLatency);
+      return { status: "accepted", idempotent: false, outcome: "ok" };
+    }
+
+    const parsedLegacyV1 =
+      input.protocol_version !== 2
+        ? parseClassification(input.classification, job.allowedCardIds, { allowLegacyV1: true })
+        : null;
+    if (parsedLegacyV1) {
+      this.log({
+        event: "result",
+        job_id: jobId,
+        outcome: "bridge_protocol_v1_upgrade_required",
+        latency_ms: reportedLatency,
+        model: this.reportedModel ?? this.configuredModel,
+        online: this.isOnline(nowDate),
+      });
+      this.finishJob(jobId, job, parsedLegacyV1, null, reportedLatency);
+      return { status: "accepted", idempotent: false, outcome: "ok" };
     }
 
     this.log({
       event: "result",
       job_id: jobId,
-      outcome: "ok",
+      outcome: "bad_shape",
       latency_ms: reportedLatency,
       model: this.reportedModel ?? this.configuredModel,
       online: this.isOnline(nowDate),
     });
-    this.finishJob(jobId, job, parsed, null, reportedLatency);
-    return { status: "accepted", idempotent: false, outcome: "ok" };
+    this.finishJob(jobId, job, null, "bad_shape", reportedLatency);
+    return { status: "accepted", idempotent: false, outcome: "bad_shape" };
   }
 
   /** Cancels any pending timers (useful on graceful shutdown / test teardown). */

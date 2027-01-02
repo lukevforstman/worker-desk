@@ -71,6 +71,8 @@ export interface DeskRuntimeStatus {
     pending_count: number | null;
     dead_letter_telegram: number | null;
     dead_letter_whatsapp: number | null;
+    unknown_count: number | null;
+    bot_only_unknown_count: number | null;
   };
 }
 
@@ -129,6 +131,7 @@ export interface AdminHealthSnapshot {
     dead_letter_failed_count: number | null;
     dead_letter_by_channel: DeadLetterChannelSplit | null;
     unknown_count: number | null;
+    bot_only_unknown_count: number | null;
     ticks_total: number;
     skipped_overlaps_total: number;
     last_tick_at: string | null;
@@ -223,6 +226,14 @@ const MIGRATION_TABLE_CHECKS: readonly MigrationCheckSpec[] = [
       { table: "case_intake_sessions", column: "mode" },
       { table: "case_intake_sessions", column: "resolved_faq_card_id" },
       { table: "case_intake_sessions", column: "initial_text_redacted" },
+    ],
+  },
+  {
+    id: "0014_classifier_precision_and_ppe_intake",
+    tables: ["public.llm_understanding_traces", "public.case_intake_sessions"],
+    columns: [
+      { table: "llm_understanding_traces", column: "confidence" },
+      { table: "llm_understanding_traces", column: "correction_detected" },
     ],
   },
 ];
@@ -716,15 +727,17 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
   let failedOutboxCount: number | null = null;
   let failedByChannel: DeadLetterChannelSplit | null = null;
   let unknownOutboxCount: number | null = null;
+  let botOnlyUnknownCount: number | null = null;
   let pendingQueueDepth: number | null = null;
   let oldestPendingLagSeconds: number | null = null;
   let lastFailedAt: string | null = null;
   if (pgStatus === "ok") {
     try {
-      const hasTables = await sql<{ eff_exists: boolean; ev_exists: boolean }>`
+      const hasTables = await sql<{ eff_exists: boolean; ev_exists: boolean; pce_exists: boolean }>`
         SELECT
           to_regclass('public.persistence_effects') IS NOT NULL AS eff_exists,
-          to_regclass('public.persistence_events') IS NOT NULL AS ev_exists
+          to_regclass('public.persistence_events') IS NOT NULL AS ev_exists,
+          to_regclass('public.persistence_case_events') IS NOT NULL AS pce_exists
       `.execute(cfg.db);
       if (hasTables.rows[0]?.eff_exists && hasTables.rows[0]?.ev_exists) {
         const effRes = await sql<{
@@ -770,10 +783,29 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
             }
           }
         }
+        let botOnlyUnk = 0;
+        if (unknown > 0) {
+          if (hasTables.rows[0]?.pce_exists) {
+            const boRes = await sql<{ cnt: string }>`
+              SELECT COUNT(*)::text AS cnt
+              FROM persistence_effects e
+              JOIN persistence_events ev ON ev.event_id = e.event_id
+              LEFT JOIN persistence_case_events pce ON pce.event_id = e.event_id
+              WHERE ev.environment = ${cfg.environment}
+                AND e.kind = 'reply'
+                AND e.envelope->>'state' = 'unknown'
+                AND pce.case_id IS NULL
+            `.execute(cfg.db);
+            botOnlyUnk = Number(boRes.rows[0]?.cnt ?? "0");
+          } else {
+            botOnlyUnk = unknown;
+          }
+        }
         outboxErrorsStatus = "ok";
         failedOutboxCount = failed;
         failedByChannel = { telegram: failedTg, whatsapp: failedWa };
         unknownOutboxCount = unknown;
+        botOnlyUnknownCount = botOnlyUnk;
         pendingQueueDepth = pending;
         if (pending > 0 && oldestPendingIso) {
           const parsedOldest = Date.parse(oldestPendingIso);
@@ -789,6 +821,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       failedOutboxCount = null;
       failedByChannel = null;
       unknownOutboxCount = null;
+      botOnlyUnknownCount = null;
       pendingQueueDepth = null;
       oldestPendingLagSeconds = null;
       lastFailedAt = null;
@@ -1020,6 +1053,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
       dead_letter_failed_count: failedOutboxCount,
       dead_letter_by_channel: failedByChannel,
       unknown_count: unknownOutboxCount,
+      bot_only_unknown_count: botOnlyUnknownCount,
       ticks_total: timerSnap?.ticks_total ?? 0,
       skipped_overlaps_total: timerSnap?.skipped_overlaps_total ?? 0,
       last_tick_at: timerSnap?.last_tick_at ?? null,
@@ -1090,6 +1124,8 @@ export async function collectDeskRuntimeStatus(cfg: {
   let pendingCount: number | null = null;
   let deadLetterTelegram: number | null = null;
   let deadLetterWhatsapp: number | null = null;
+  let deskUnknownCount: number | null = null;
+  let deskBotOnlyUnknownCount: number | null = null;
   const timerSnap = cfg.dispatchTimerTelemetry?.snapshot();
   try {
     const effRes = await sql<{ state: string; channel: "telegram" | "whatsapp"; cnt: string }>`
@@ -1117,9 +1153,32 @@ export async function collectDeskRuntimeStatus(cfg: {
         else waFail += n;
       }
     }
+    let botOnlyUnk = 0;
+    if (unk > 0) {
+      const pceProbe = await sql<{ exists: boolean }>`
+        SELECT to_regclass('public.persistence_case_events') IS NOT NULL AS exists
+      `.execute(cfg.db);
+      if (pceProbe.rows[0]?.exists) {
+        const boRes = await sql<{ cnt: string }>`
+          SELECT COUNT(*)::text AS cnt
+          FROM persistence_effects e
+          JOIN persistence_events ev ON ev.event_id = e.event_id
+          LEFT JOIN persistence_case_events pce ON pce.event_id = e.event_id
+          WHERE ev.environment = ${cfg.environment}
+            AND e.kind = 'reply'
+            AND e.envelope->>'state' = 'unknown'
+            AND pce.case_id IS NULL
+        `.execute(cfg.db);
+        botOnlyUnk = Number(boRes.rows[0]?.cnt ?? "0");
+      } else {
+        botOnlyUnk = unk;
+      }
+    }
     pendingCount = pend;
     deadLetterTelegram = tgFail;
     deadLetterWhatsapp = waFail;
+    deskUnknownCount = unk;
+    deskBotOnlyUnknownCount = botOnlyUnk;
     dispatchStatus = timerSnap?.last_error || tgFail > 0 || unk > 0 ? "warn" : "ok";
   } catch {
     dispatchStatus = "unavailable";
@@ -1148,6 +1207,8 @@ export async function collectDeskRuntimeStatus(cfg: {
       pending_count: pendingCount,
       dead_letter_telegram: deadLetterTelegram,
       dead_letter_whatsapp: deadLetterWhatsapp,
+      unknown_count: deskUnknownCount,
+      bot_only_unknown_count: deskBotOnlyUnknownCount,
     },
   };
 }

@@ -28,7 +28,7 @@ const sharedGdpr = require("../../../desk/faq-gdpr-rules.cjs") as {
   }) => { field: string; kind: string; reason: string } | null;
 };
 
-export type IntakeTopic = "pay" | "housing" | "transport" | "schedule" | "general";
+export type IntakeTopic = "pay" | "housing" | "transport" | "schedule" | "ppe" | "contract" | "general";
 
 export const INTAKE_HARD_MAX_QUESTIONS = 3;
 export const CLARIFY_INTAKE_MAX_QUESTIONS = 1;

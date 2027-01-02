@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import {
   assertLoopbackUrl,
   createOllamaProvider,
+  type BridgeProtocolVersion,
   type OllamaLogEntry,
 } from "./ollama-provider.ts";
 import type { ModelProvider } from "./model-provider.ts";
@@ -309,12 +310,16 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
   const log = config.log ?? (() => {});
 
   let lastOllamaOutcome: OllamaLogEntry["outcome"] | null = null;
+  // Negotiated dynamically from VPS heartbeat / claim responses (FR-005):
+  // defaults to v1 (8-field) for old VPS compatibility and upgrades to v2 (9-field) once VPS advertises protocol_version >= 2.
+  let negotiatedProtocolVersion: BridgeProtocolVersion = 1;
   const provider: ModelProvider =
     config.ollamaProvider ??
     createOllamaProvider({
       baseUrl: config.ollamaBaseUrl,
       model: config.ollamaModel,
       timeoutMs: config.ollamaTimeoutMs,
+      getProtocolVersion: () => negotiatedProtocolVersion,
       fetchImpl: ollamaFetch,
       log: (entry) => {
         lastOllamaOutcome = entry.outcome;
@@ -356,8 +361,17 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
         worker_id: config.workerId,
         model: config.ollamaModel,
         ollama_ok: ollamaOk,
+        protocol_version: 2,
       });
       const ok = res.ok;
+      if (ok) {
+        try {
+          const body = (await res.json()) as { protocol_version?: unknown };
+          negotiatedProtocolVersion = typeof body?.protocol_version === "number" && body.protocol_version >= 2 ? 2 : 1;
+        } catch {
+          // Non-JSON or empty response from old VPS -> keep v1 safely.
+        }
+      }
       log({
         event: "heartbeat",
         outcome: ok ? (ollamaOk ? "online" : "ollama_not_ready") : `http_${res.status}`,
@@ -402,12 +416,16 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
         worker_id: config.workerId,
         model: config.ollamaModel,
         ollama_ok: lastOllamaOk,
+        protocol_version: negotiatedProtocolVersion,
       });
       if (!res.ok) {
         log({ event: "claim", outcome: `http_${res.status}`, model: config.ollamaModel });
         return { processed: false, jobId: null, outcome: `http_${res.status}` };
       }
-      const data = (await res.json()) as { job?: ClaimedBridgeJob | null };
+      const data = (await res.json()) as { job?: ClaimedBridgeJob | null; protocol_version?: unknown };
+      if (typeof data?.protocol_version === "number" && data.protocol_version >= 2) {
+        negotiatedProtocolVersion = 2;
+      }
       claimed = data.job ?? null;
     } catch {
       log({ event: "claim", outcome: "network_error", model: config.ollamaModel });
@@ -435,11 +453,20 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
         ? loggedOutcome
         : "bad_shape";
 
+    const wireClassification =
+      classification && negotiatedProtocolVersion === 1
+        ? (() => {
+            const { confidence: _omit, ...v1Payload } = classification;
+            return v1Payload;
+          })()
+        : classification;
+
     const delivered = await submitResultWithBoundedRetry({
       job_id: claimed.job_id,
       claim_id: claimed.claim_id,
+      protocol_version: negotiatedProtocolVersion,
       ok: classification !== null,
-      classification,
+      classification: wireClassification,
       error_code: errorCode,
       latency_ms: latencyMs,
       model: config.ollamaModel,

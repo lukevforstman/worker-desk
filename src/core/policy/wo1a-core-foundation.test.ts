@@ -152,6 +152,7 @@ test("WO-1a single policy engine: SUP-10 human handoff, SUP-12 safety, and Engli
       language: "en",
       risk_flags: [],
       reason_code: "matched_approved_card",
+      confidence: 0.95,
     }),
   );
   assert.deepEqual(mgHandoff, { outcome: "bypass_human_handoff", sup_id: "SUP-10", model_invoked: false });
@@ -193,6 +194,7 @@ test("WO-1a single FAQ resolver: expired cards blocked, conflicts blocked, sick-
       language: "en",
       risk_flags: [],
       reason_code: "matched_approved_card",
+      confidence: 0.95,
     }),
   );
   assert.equal(mgExpired.outcome, "fallback_intake");

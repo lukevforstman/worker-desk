@@ -42,6 +42,7 @@ function makeCls(overrides: Partial<ModelClassification> = {}): ModelClassificat
     language: "en",
     risk_flags: [],
     reason_code: "matched_approved_card",
+    confidence: 0.95,
     ...overrides,
   };
 }
@@ -228,4 +229,125 @@ test("Stage 2 classifier types: accident, sick, complaint, human_request, person
   assert.equal(other.outcome, "classified_case");
   assert.equal(other.outcome === "classified_case" && other.sup_id, "SUP-11");
   assert.equal(other.outcome === "classified_case" && other.send_text, NEW_CASE_NOTICE_TEXT);
+});
+
+test("Spec 006 Slice 6A (T008): veto-only confidence < 0.85, Topic-Card Lock, PPE SUP-06 guard, and P1 ambiguous salary guard", async () => {
+  const { parseClassifierFaqMinConfidence, DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE } = await import("./classifier-runtime.ts");
+  assert.equal(DEFAULT_CLASSIFIER_FAQ_MIN_CONFIDENCE, 0.85);
+  assert.equal(parseClassifierFaqMinConfidence(undefined), 0.85);
+  assert.equal(parseClassifierFaqMinConfidence("0.9"), 0.9);
+  assert.equal(parseClassifierFaqMinConfidence("0.2"), 0.85, "Below 0.50 must fail closed to 0.85");
+  assert.equal(parseClassifierFaqMinConfidence("1.5"), 0.85, "Above 1.00 must fail closed to 0.85");
+  assert.equal(parseClassifierFaqMinConfidence("not-a-number"), 0.85);
+
+  const firstDayCard: RoutingCard = {
+    card_id: "FAQ-FIRST-DAY",
+    version: 1,
+    locale: "en",
+    environment: "local",
+    intent: "first_day_checklist",
+    status: "approved",
+    text: "Bring your ID and confirm your start time before your first shift.",
+    aliases: ["first day checklist"],
+    approved_by: "SYNTH-OWNER-OPS",
+    effective_from: "2026-12-01",
+    review_by: "2027-06-01",
+    synthetic: true,
+  };
+  const payDayCard: RoutingCard = {
+    card_id: "FAQ-PAY-DAY",
+    version: 1,
+    locale: "en",
+    environment: "local",
+    intent: "pay_day",
+    status: "approved",
+    text: "Pay is processed weekly or four-weekly according to your contract.",
+    aliases: ["when is payday"],
+    approved_by: "SYNTH-OWNER-PAYROLL",
+    effective_from: "2026-12-01",
+    review_by: "2027-06-01",
+    synthetic: true,
+  };
+  const unregisteredCard: RoutingCard = {
+    card_id: "FAQ-UNREGISTERED-DEMO",
+    version: 1,
+    locale: "en",
+    environment: "local",
+    intent: "brand_new_unregistered_intent",
+    status: "approved",
+    text: "Unregistered card text must fail closed via topic registry lock.",
+    aliases: [],
+    approved_by: "SYNTH-OWNER-OPS",
+    effective_from: "2026-12-01",
+    review_by: "2027-06-01",
+    synthetic: true,
+  };
+  const extendedCards = [...cards, firstDayCard, payDayCard, unregisteredCard];
+
+  // 1. Confidence 0.84 (< 0.85) is vetoed fail-closed with low_confidence; 0.85 passes
+  const lowConf = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "where can i view my wage slip online" },
+    fixedProvider(makeCls({ card_id: payslipCard.card_id, topic: "pay", confidence: 0.84 })),
+  );
+  assert.equal(lowConf.outcome, "classified_case");
+  assert.equal(lowConf.outcome === "classified_case" && lowConf.veto_reason, "low_confidence");
+  assert.equal(lowConf.outcome === "classified_case" && lowConf.classification.reason_code, "low_confidence");
+  assert.equal(lowConf.outcome === "classified_case" && lowConf.classification.card_id, null);
+
+  const atThreshold = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "where can i view my wage slip online" },
+    fixedProvider(makeCls({ card_id: payslipCard.card_id, topic: "pay", confidence: 0.85 })),
+  );
+  assert.equal(atThreshold.outcome, "accepted_faq");
+
+  // 2. Topic-Card Lock blocks topic="safety" -> FAQ-FIRST-DAY AND blocks unregistered future card intents
+  const topicMismatch = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "where are the fire exits at the warehouse" },
+    fixedProvider(makeCls({ card_id: "FAQ-FIRST-DAY", topic: "safety", confidence: 0.96 })),
+  );
+  assert.equal(topicMismatch.outcome, "classified_case");
+  assert.equal(topicMismatch.outcome === "classified_case" && topicMismatch.veto_reason, "topic_card_mismatch");
+  assert.equal(topicMismatch.outcome === "classified_case" && topicMismatch.classification.reason_code, "topic_card_mismatch");
+
+  const unregisteredVeto = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "tell me about the new canteen schedule" },
+    fixedProvider(makeCls({ card_id: "FAQ-UNREGISTERED-DEMO", topic: "other", confidence: 0.99 })),
+  );
+  assert.equal(unregisteredVeto.outcome, "classified_case");
+  assert.equal(unregisteredVeto.outcome === "classified_case" && unregisteredVeto.veto_reason, "topic_card_mismatch");
+
+  // 3. PPE guard blocks safety shoes / helmet from ever hitting FAQ-FIRST-DAY and routes SUP-06 operations
+  const ppeVeto = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "I need safety shoes for my warehouse shift" },
+    fixedProvider(makeCls({ card_id: "FAQ-FIRST-DAY", topic: "onboarding", confidence: 0.98 })),
+  );
+  assert.equal(ppeVeto.outcome, "classified_case");
+  assert.equal(ppeVeto.outcome === "classified_case" && ppeVeto.sup_id, "SUP-06");
+  assert.equal(ppeVeto.outcome === "classified_case" && ppeVeto.queue, "operations");
+  assert.equal(ppeVeto.outcome === "classified_case" && ppeVeto.veto_reason, "ppe_guard");
+
+  // Contrast: first-day checklist question without PPE gear request still serves FAQ-FIRST-DAY
+  const firstDayOk = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "what should I bring on my first day?" },
+    fixedProvider(makeCls({ card_id: "FAQ-FIRST-DAY", topic: "onboarding", confidence: 0.93 })),
+  );
+  assert.equal(firstDayOk.outcome, "accepted_faq");
+  assert.equal(firstDayOk.outcome === "accepted_faq" && firstDayOk.card_id, "FAQ-FIRST-DAY");
+
+  // 4. P1 ambiguous salary guard blocks FAQ-PAY-DAY on "Where is my salary?" while allowing "When is payday?"
+  const ambigSalary = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "Where is my salary?" },
+    fixedProvider(makeCls({ card_id: "FAQ-PAY-DAY", topic: "pay", confidence: 0.94 })),
+  );
+  assert.equal(ambigSalary.outcome, "classified_case");
+  assert.equal(ambigSalary.outcome === "classified_case" && ambigSalary.veto_reason, "ambiguous_salary_guard");
+  assert.equal(ambigSalary.outcome === "classified_case" && ambigSalary.classification.needs_intake, true);
+  assert.equal(ambigSalary.outcome === "classified_case" && ambigSalary.classification.intake_question_id, "INTAKE-CLARIFY-PAY-V1");
+
+  const clearPayday = await evaluateWithModelGuardrails(
+    { ...base, approved_english_cards: extendedCards, raw_worker_text: "When will payments start coming?" },
+    fixedProvider(makeCls({ card_id: "FAQ-PAY-DAY", topic: "pay", confidence: 0.92 })),
+  );
+  assert.equal(clearPayday.outcome, "accepted_faq");
+  assert.equal(clearPayday.outcome === "accepted_faq" && clearPayday.card_id, "FAQ-PAY-DAY");
 });

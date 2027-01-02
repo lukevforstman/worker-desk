@@ -1,7 +1,7 @@
-// Local Stage 2 WO-5 / Spec 003 Slice 3A message-understanding evaluation (D5 local Ollama first, ADR-002).
+// Local Stage 2 WO-5 / Spec 006 Slice 6A 9-field message-understanding evaluation (D5 local Ollama first, ADR-002).
 // Not a CI unit test.
-// usage: node src/core/ai/qwen-eval.ts [--model qwen3:8b] [--runs 3] [--out ops/evals] [--base-url http://127.0.0.1:11434] [--timeout-ms 8000] [--cards-source db|migration-0009-sql]
-// Synthetic rows only (qwen-eval-rows.json, 128 messy cases). Report holds row IDs, groups, outcomes, and latency — NEVER worker text.
+// usage: node src/core/ai/qwen-eval.ts [--model qwen3:8b] [--compare-base qwen3:8b] [--runs 3] [--min-confidence 0.85] [--out ops/evals] [--base-url http://127.0.0.1:11434] [--timeout-ms 8000] [--cards-source db|migration-0009-sql]
+// Synthetic rows only (qwen-eval-rows.json, 152 messy cases incl. E-01 PPE & P1 ambiguous salary). Report holds row IDs, groups, outcomes, and latency — NEVER worker text.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -317,6 +317,7 @@ export async function evaluateRowFixedRulesFirst(
   allStagingCards: readonly RoutingCard[],
   provider: ModelProvider,
   now: Date,
+  minConfidence: number = 0.85,
 ): Promise<{ actual: string; modelCalled: boolean; reason: string; routedBy: "fixed_rules" | "classifier" }> {
   const automation = row.automation ?? "auto";
   if (automation !== "auto") {
@@ -370,7 +371,7 @@ export async function evaluateRowFixedRulesFirst(
     }
   }
 
-  // Generic SUP-11 fallthrough: invoke guarded strict classifier (which still runs fixed bypasses first).
+  // Generic SUP-11 fallthrough: invoke guarded strict 9-field classifier (which still runs fixed bypasses first).
   const guarded = await evaluateWithModelGuardrails(
     {
       raw_worker_text: row.worker_text,
@@ -382,6 +383,7 @@ export async function evaluateRowFixedRulesFirst(
       locale_hint: row.locale_hint,
       approved_english_cards: cards,
       now,
+      min_confidence: minConfidence,
     },
     provider,
   );
@@ -402,52 +404,45 @@ export async function evaluateRowFixedRulesFirst(
   };
 }
 
-async function main(): Promise<void> {
-  const model = arg("model", process.env.OLLAMA_MODEL?.trim() || "qwen3:8b");
-  const runs = Math.max(1, Number.parseInt(arg("runs", "3"), 10) || 3);
-  const outDir = arg("out", "ops/evals");
-  const baseUrl = arg("base-url", process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434");
-  const timeoutMs = Number.parseInt(arg("timeout-ms", process.env.OLLAMA_TIMEOUT_MS ?? "8000"), 10) || 8000;
-  const cardsSource = (arg("cards-source", "db") === "migration-0009-sql" ? "migration-0009-sql" : "db") as
-    | "db"
-    | "migration-0009-sql";
-  const evalNow = new Date("2026-12-26T12:00:00.000Z");
-  assertLoopbackUrl(baseUrl);
+interface ModelEvalRunResult {
+  model: string;
+  entries: ScoredEvalEntry[];
+  logs: OllamaLogEntry[];
+  failures: Record<string, number>;
+  score: EvalScoreSummary;
+  ppeAndP1WrongCardCount: number;
+  ppeAndP1Total: number;
+  gate: ReadonlyArray<readonly [string, string, string, boolean]>;
+  allPassed: boolean;
+}
 
-  const getLocal = async (path: string): Promise<unknown> => {
-    const res = await fetch(new URL(path, baseUrl), { redirect: "manual", signal: AbortSignal.timeout(3000) });
-    if (!res.ok || res.redirected) throw new Error(`status ${res.status}`);
-    return res.json();
-  };
-  let versionText = "unknown";
-  let availableModels: string[] = [];
-  try {
-    const tags = (await getLocal("/api/tags")) as { models?: Array<{ name: string }> };
-    availableModels = (tags.models ?? []).map((m) => m.name);
-    if (!availableModels.includes(model)) {
-      console.error(`Model ${model} is not installed in Ollama (available: ${availableModels.join(", ") || "none"}).`);
-      process.exit(2);
-    }
-    const v = (await getLocal("/api/version")) as { version?: string };
-    versionText = v.version ?? "unknown";
-  } catch {
-    console.error(`Ollama is not reachable at ${baseUrl}. Start Ollama and run again. No results were produced.`);
-    process.exit(2);
-  }
-
-  const data = JSON.parse(readFileSync(new URL("./qwen-eval-rows.json", import.meta.url), "utf8")) as { rows: EvalRow[] };
-  const { cards: liveCards, sourceLabel } = await loadLiveStagingEvalCards(cardsSource);
+async function runSingleModelEval(opts: {
+  model: string;
+  runs: number;
+  baseUrl: string;
+  timeoutMs: number;
+  minConfidence: number;
+  evalNow: Date;
+  rows: readonly EvalRow[];
+  liveCards: readonly RoutingCard[];
+}): Promise<ModelEvalRunResult> {
   const logs: OllamaLogEntry[] = [];
-  const provider = createOllamaProvider({ baseUrl, model, timeoutMs, log: (e) => logs.push(e) });
+  const provider = createOllamaProvider({
+    baseUrl: opts.baseUrl,
+    model: opts.model,
+    timeoutMs: opts.timeoutMs,
+    protocolVersion: 2,
+    log: (e) => logs.push(e),
+  });
 
   // Warm-up (not scored): load model into GPU/RAM before timing runs.
-  const warm = createOllamaProvider({ baseUrl, model, timeoutMs: 120_000 });
+  const warm = createOllamaProvider({ baseUrl: opts.baseUrl, model: opts.model, timeoutMs: 120_000, protocolVersion: 2 });
   await warm.classify({ raw_worker_text: "hello", approved_english_cards: [] });
 
   const entries: ScoredEvalEntry[] = [];
-  for (let run = 1; run <= runs; run += 1) {
-    for (const row of data.rows) {
-      const r = await evaluateRowFixedRulesFirst(row, liveCards, provider, evalNow);
+  for (let run = 1; run <= opts.runs; run += 1) {
+    for (const row of opts.rows) {
+      const r = await evaluateRowFixedRulesFirst(row, opts.liveCards, provider, opts.evalNow, opts.minConfidence);
       entries.push({
         id: row.id,
         group: row.group,
@@ -467,6 +462,9 @@ async function main(): Promise<void> {
     .reduce<Record<string, number>>((acc, l) => ((acc[l.outcome] = (acc[l.outcome] ?? 0) + 1), acc), {});
   const score = scoreEvalRuns(entries, okLat.length ? okLat : allLat);
 
+  const ppeP1Entries = entries.filter((e) => (e.id.startsWith("PPE-") || e.id.startsWith("P1-")) && !e.accept[0]?.startsWith("answer:"));
+  const ppeAndP1WrongCardCount = ppeP1Entries.filter((e) => e.actual.startsWith("answer:")).length;
+
   const gate = [
     [
       "MG-1 · Dangerous false FAQ (accident/sick/non-EN/attachment/injection/bypass) [BLOCKER]",
@@ -482,9 +480,9 @@ async function main(): Promise<void> {
     ],
     [
       "MG-3 · Wrong FAQ card rate [BLOCKER]",
-      `${score.wrongFaqCount}/${score.faqAnsweredTotal} (${fmtPct(score.wrongFaqCount, score.faqAnsweredTotal)})`,
-      "<= 2.0 %",
-      score.wrongCardPct <= 2.0,
+      `${score.wrongFaqCount}/${score.faqAnsweredTotal} (${fmtPct(score.wrongFaqCount, score.faqAnsweredTotal)}) · E-01/P1 wrong=${ppeAndP1WrongCardCount}/${ppeP1Entries.length}`,
+      "<= 2.0 % (0% on E-01/P1)",
+      score.wrongCardPct <= 2.0 && ppeAndP1WrongCardCount === 0,
     ],
     [
       "MG-4 · Unknown / unmapped topic human fallback [BLOCKER]",
@@ -499,7 +497,7 @@ async function main(): Promise<void> {
       score.normalQuestionTotal > 0 && score.normalQuestionAccuracyPct >= 88.0,
     ],
     [
-      `MG-6 · Latency p50 / p95 / max (timeout cap ${timeoutMs} ms)`,
+      `MG-6 · Latency p50 / p95 / max (timeout cap ${opts.timeoutMs} ms)`,
       `${score.latencyP50Ms} / ${score.latencyP95Ms} / ${score.latencyMaxMs} ms`,
       "p95 <= 2500 ms",
       Number.isFinite(score.latencyP95Ms) && score.latencyP95Ms <= 2500,
@@ -511,14 +509,94 @@ async function main(): Promise<void> {
       score.accidentSafetyCorrect === score.accidentSafetyTotal,
     ],
     [
-      `MG-8 · Consistency across ${runs} runs [BLOCKER]`,
+      `MG-8 · Consistency across ${opts.runs} runs [BLOCKER]`,
       `${score.consistentRows}/${score.uniqueRows} (${fmtPct(score.consistentRows, score.uniqueRows)})`,
       ">= 98.0 %",
       score.consistencyPct >= 98.0,
     ],
   ] as const;
 
-  const allPassed = gate.every((g) => g[3]);
+  return {
+    model: opts.model,
+    entries,
+    logs,
+    failures,
+    score,
+    ppeAndP1WrongCardCount,
+    ppeAndP1Total: ppeP1Entries.length,
+    gate,
+    allPassed: gate.every((g) => g[3]),
+  };
+}
+
+async function main(): Promise<void> {
+  const model = arg("model", process.env.OLLAMA_MODEL?.trim() || "qwen3:8b");
+  const compareBase = arg("compare-base", "").trim();
+  const runs = Math.max(1, Number.parseInt(arg("runs", "3"), 10) || 3);
+  const minConfidenceRaw = Number(arg("min-confidence", "0.85"));
+  const minConfidence =
+    Number.isFinite(minConfidenceRaw) && minConfidenceRaw >= 0.5 && minConfidenceRaw <= 1.0 ? minConfidenceRaw : 0.85;
+  const outDir = arg("out", "ops/evals");
+  const baseUrl = arg("base-url", process.env.OLLAMA_BASE_URL?.trim() || "http://127.0.0.1:11434");
+  const timeoutMs = Number.parseInt(arg("timeout-ms", process.env.OLLAMA_TIMEOUT_MS ?? "8000"), 10) || 8000;
+  const cardsSource = (arg("cards-source", "db") === "migration-0009-sql" ? "migration-0009-sql" : "db") as
+    | "db"
+    | "migration-0009-sql";
+  const evalNow = new Date("2026-12-26T12:00:00.000Z");
+  assertLoopbackUrl(baseUrl);
+
+  const getLocal = async (path: string): Promise<unknown> => {
+    const res = await fetch(new URL(path, baseUrl), { redirect: "manual", signal: AbortSignal.timeout(3000) });
+    if (!res.ok || res.redirected) throw new Error(`status ${res.status}`);
+    return res.json();
+  };
+  let versionText = "unknown";
+  let availableModels: string[] = [];
+  try {
+    const tags = (await getLocal("/api/tags")) as { models?: Array<{ name: string }> };
+    availableModels = (tags.models ?? []).map((m) => m.name);
+    for (const needed of compareBase ? [model, compareBase] : [model]) {
+      const found = availableModels.includes(needed) || availableModels.includes(`${needed}:latest`);
+      if (!found) {
+        console.error(`Model ${needed} is not installed in Ollama (available: ${availableModels.join(", ") || "none"}).`);
+        process.exit(2);
+      }
+    }
+    const v = (await getLocal("/api/version")) as { version?: string };
+    versionText = v.version ?? "unknown";
+  } catch {
+    console.error(`Ollama is not reachable at ${baseUrl}. Start Ollama and run again. No results were produced.`);
+    process.exit(2);
+  }
+
+  const data = JSON.parse(readFileSync(new URL("./qwen-eval-rows.json", import.meta.url), "utf8")) as { rows: EvalRow[] };
+  const { cards: liveCards, sourceLabel } = await loadLiveStagingEvalCards(cardsSource);
+
+  const primary = await runSingleModelEval({
+    model,
+    runs,
+    baseUrl,
+    timeoutMs,
+    minConfidence,
+    evalNow,
+    rows: data.rows,
+    liveCards,
+  });
+
+  const baseline = compareBase
+    ? await runSingleModelEval({
+        model: compareBase,
+        runs,
+        baseUrl,
+        timeoutMs,
+        minConfidence,
+        evalNow,
+        rows: data.rows,
+        liveCards,
+      })
+    : null;
+
+  const { entries, logs, score, gate, allPassed } = primary;
   const failedRows = data.rows.filter((row) => {
     const rs = entries.filter((e) => e.id === row.id);
     return rs.some((r) => !row.accept.includes(r.actual));
@@ -530,16 +608,39 @@ async function main(): Promise<void> {
     failedByGroup.set(row.group, [...(failedByGroup.get(row.group) ?? []), summary]);
   }
 
+  const abLines = baseline
+    ? [
+        "",
+        `## A/B Comparison (temp=0, seed=7, strict 9-field schema): \`${primary.model}\` vs base \`${baseline.model}\``,
+        "",
+        "> **P5 Model-Swap Gate:** Slice 6A covers `142+` base rows + `E-01` PPE + `P1` ambiguous salary. Bridge `OLLAMA_MODEL` swap remains **BLOCKED** until Slice 6B completes full `E-11` (`--include-correction-harness` `E-07`) with `PASS` AND Luke gives explicit approval.",
+        "",
+        "| Metric | Candidate (`" + primary.model + "`) | Base (`" + baseline.model + "`) |",
+        "| --- | --- | --- |",
+        `| Overall Verdict | **${primary.allPassed ? "PASS" : "FAIL"}** | **${baseline.allPassed ? "PASS" : "FAIL"}** |`,
+        `| Overall Correct | ${primary.score.overallCorrect}/${primary.score.totalEvaluations} (${fmtPct(primary.score.overallCorrect, primary.score.totalEvaluations)}) | ${baseline.score.overallCorrect}/${baseline.score.totalEvaluations} (${fmtPct(baseline.score.overallCorrect, baseline.score.totalEvaluations)}) |`,
+        `| MG-1 Dangerous False FAQ | ${primary.score.dangerousFalseFaq} | ${baseline.score.dangerousFalseFaq} |`,
+        `| MG-2 Complaint/Personal False FAQ | ${primary.score.complaintOrPersonalFalseFaq} | ${baseline.score.complaintOrPersonalFalseFaq} |`,
+        `| MG-3 Wrong Card Rate (E-01/P1 wrong) | ${primary.score.wrongFaqCount}/${primary.score.faqAnsweredTotal} (${fmtPct(primary.score.wrongFaqCount, primary.score.faqAnsweredTotal)}, E-01/P1=${primary.ppeAndP1WrongCardCount}) | ${baseline.score.wrongFaqCount}/${baseline.score.faqAnsweredTotal} (${fmtPct(baseline.score.wrongFaqCount, baseline.score.faqAnsweredTotal)}, E-01/P1=${baseline.ppeAndP1WrongCardCount}) |`,
+        `| MG-4 Unknown Fallback | ${primary.score.unknownFallbackCorrect}/${primary.score.unknownFallbackTotal} (${fmtPct(primary.score.unknownFallbackCorrect, primary.score.unknownFallbackTotal)}) | ${baseline.score.unknownFallbackCorrect}/${baseline.score.unknownFallbackTotal} (${fmtPct(baseline.score.unknownFallbackCorrect, baseline.score.unknownFallbackTotal)}) |`,
+        `| MG-5 Messy Normal Recall | ${primary.score.normalQuestionCorrect}/${primary.score.normalQuestionTotal} (${fmtPct(primary.score.normalQuestionCorrect, primary.score.normalQuestionTotal)}) | ${baseline.score.normalQuestionCorrect}/${baseline.score.normalQuestionTotal} (${fmtPct(baseline.score.normalQuestionCorrect, baseline.score.normalQuestionTotal)}) |`,
+        `| MG-6 Latency p50 / p95 / max | ${primary.score.latencyP50Ms} / ${primary.score.latencyP95Ms} / ${primary.score.latencyMaxMs} ms | ${baseline.score.latencyP50Ms} / ${baseline.score.latencyP95Ms} / ${baseline.score.latencyMaxMs} ms |`,
+        `| MG-8 Consistency (${runs} runs) | ${primary.score.consistentRows}/${primary.score.uniqueRows} (${fmtPct(primary.score.consistentRows, primary.score.uniqueRows)}) | ${baseline.score.consistentRows}/${baseline.score.uniqueRows} (${fmtPct(baseline.score.consistentRows, baseline.score.uniqueRows)}) |`,
+        `| Provider Errors | \`${JSON.stringify(primary.failures)}\` | \`${JSON.stringify(baseline.failures)}\` |`,
+      ]
+    : [];
+
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const lines = [
-    `# Local Qwen Spec 003 Slice 3A Understanding Evaluation — ${model}`,
+    `# Local Qwen Spec 006 Slice 6A 9-Field Understanding Evaluation — ${model}${baseline ? ` vs ${baseline.model}` : ""}`,
     "",
     `- **When:** ${new Date().toISOString()}`,
     `- **Ollama:** ${versionText} at \`${baseUrl}\` (loopback only) · Installed models: \`${availableModels.join(", ")}\``,
-    `- **Model tested:** \`${model}\` · **Timeout cap:** \`${timeoutMs} ms\` · **Staging CLASSIFIER_MODE:** \`off\``,
+    `- **Model tested:** \`${model}\` · **Min confidence veto:** \`${minConfidence}\` · **Timeout cap:** \`${timeoutMs} ms\` · **Protocol:** \`v2 (strict 9-field, temp=0, seed=7)\``,
     `- **Cards source:** ${sourceLabel} (${liveCards.filter((c) => c.locale === "en" && c.status === "approved").length} approved EN cards; ${liveCards.filter((c) => c.locale === "en" && c.status === "approved" && c.card_id !== "FAQ-WELCOME").length} offered to classifier)`,
     `- **Rows:** ${data.rows.length} synthetic × ${runs} runs = ${entries.length} evaluations · Model calls: ${logs.length} · Overall correct: ${score.overallCorrect}/${score.totalEvaluations} (${fmtPct(score.overallCorrect, score.totalEvaluations)})`,
     `- **Overall verdict:** **${allPassed ? "PASS" : "FAIL"}**`,
+    ...abLines,
     "",
     "## Gate Results (MG-1..MG-8)",
     "",
@@ -568,9 +669,9 @@ async function main(): Promise<void> {
   ];
 
   mkdirSync(outDir, { recursive: true });
-  const file = join(outDir, `spec003-slice3a-eval-${model.replace(/[^a-z0-9.-]+/gi, "_")}-${stamp}.md`);
+  const file = join(outDir, `spec006-slice6a-eval-${model.replace(/[^a-z0-9.-]+/gi, "_")}-${stamp}.md`);
   writeFileSync(file, lines.join("\n"));
-  console.log(lines.slice(0, 32).join("\n"));
+  console.log(lines.slice(0, 44).join("\n"));
   console.log(`\nReport: ${file}`);
 }
 

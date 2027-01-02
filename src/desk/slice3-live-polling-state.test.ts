@@ -396,11 +396,11 @@ test("P1-3: Staff Desk renders localized Classifier, Intake, Webhook, and Dispat
   }
 });
 
-test("P1-3: admin-health exports 0001-0013 migration checks and admin.js renders per-channel dead-letter split while staying GET-only", async () => {
+test("P1-3: admin-health exports 0001-0014 migration checks and admin.js renders per-channel dead-letter split while staying GET-only", async () => {
   const mod = await import("./admin-health.ts") as Record<string, unknown>;
   assert.ok(Array.isArray(mod.KNOWN_MIGRATION_IDS), "admin-health.ts must export KNOWN_MIGRATION_IDS");
   const ids = mod.KNOWN_MIGRATION_IDS as string[];
-  assert.equal(ids.length, 13, `Expected 13 migrations (0001-0013), got ${ids.length}`);
+  assert.equal(ids.length, 14, `Expected 14 migrations (0001-0014), got ${ids.length}`);
   assert.ok(ids.some((x) => x.startsWith("0007_")));
   assert.ok(ids.some((x) => x.startsWith("0008_")));
   assert.ok(ids.some((x) => x.startsWith("0009_")));
@@ -408,6 +408,7 @@ test("P1-3: admin-health exports 0001-0013 migration checks and admin.js renders
   assert.ok(ids.some((x) => x.startsWith("0011_")));
   assert.ok(ids.some((x) => x.startsWith("0012_")));
   assert.ok(ids.some((x) => x.startsWith("0013_")));
+  assert.ok(ids.some((x) => x.startsWith("0014_")));
 
   const adminJs = readFileSync(new URL("../../desk/admin/admin.js", import.meta.url), "utf8");
   assert.equal(/\b(?:POST|PUT|PATCH|DELETE)\b/.test(adminJs), false, "admin.js must remain strictly GET-only");

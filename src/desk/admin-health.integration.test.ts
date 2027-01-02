@@ -23,6 +23,7 @@ import { sql } from "kysely";
 import {
   migrateCaseIntakeSessions,
   migrateClarifyingIntakePrecase,
+  migrateClassifierPrecisionAndPpeIntake,
   migrateCleanSyntheticFaqPrefix,
   migrateFaqCards,
   migrateFaqCardsStagingApprovedSeed,
@@ -398,7 +399,7 @@ test("Staff-blocked proof + env admin login + live health cards + read-only proo
     }
     assert.equal(gridEn.includes("89f8fbb"), true, "Expected deployed short SHA on deploy card");
     assert.equal(gridEn.includes("staging.example.invalid/webhooks/telegram"), true);
-    assert.equal(gridEn.includes("6 / 13"), true);
+    assert.equal(gridEn.includes("6 / 14"), true);
     assert.equal(gridEn.includes("local: 4 · staging: 0"), true);
     assert.equal(gridEn.includes(TEST_BOT_TOKEN_SENTINEL), false);
     assert.equal(gridEn.includes(TEST_ADMIN_PASS), false);
@@ -733,7 +734,7 @@ test("Codex Blocker 3 probe: seeded 1 failed + 1 unknown reply read as 1/1 from 
 test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegram vs WhatsApp/WAHA), and Staff Desk runtime_status on GET /api/cases", async () => {
   assert.ok(db);
 
-  // 1. Apply migrations 0007-0013 so all 13 migrations are present in PostgreSQL
+  // 1. Apply migrations 0007-0014 so all 14 migrations are present in PostgreSQL
   await migrateFaqCardsStagingSeed(db, "up");
   await migrateFaqCardsStagingApprovedSeed(db, "up");
   await migrateFaqCardsV2(db, "up");
@@ -741,6 +742,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
   await migrateLlmUnderstandingTraces(db, "up");
   await migrateCleanSyntheticFaqPrefix(db, "up");
   await migrateClarifyingIntakePrecase(db, "up");
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
 
   // 2. Seed 1 failed Telegram reply (conv_tg_*) and 1 failed WhatsApp/WAHA reply (conv_waha_*)
   const inboxId = "inbox-b3-probe";
@@ -833,8 +835,8 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
       last_error_message: null,
     }),
   });
-  assert.equal(snap.migrations.total, 13);
-  assert.equal(snap.migrations.applied_count, 13);
+  assert.equal(snap.migrations.total, 14);
+  assert.equal(snap.migrations.applied_count, 14);
   assert.equal(snap.migrations.pending_count, 0);
   assert.equal(snap.migrations.applied.includes("0007_faq_cards_staging_seed"), true);
   assert.equal(snap.migrations.applied.includes("0008_faq_cards_staging_approved_seed"), true);
@@ -843,6 +845,7 @@ test("Slice 3: migrations 0001-0010 probe, per-channel dead-letter split (Telegr
   assert.equal(snap.migrations.applied.includes("0011_llm_understanding_traces"), true);
   assert.equal(snap.migrations.applied.includes("0012_clean_synthetic_faq_prefix"), true);
   assert.equal(snap.migrations.applied.includes("0013_clarifying_intake_precase"), true);
+  assert.equal(snap.migrations.applied.includes("0014_classifier_precision_and_ppe_intake"), true);
   assert.deepEqual(snap.dispatch.dead_letter_by_channel, { telegram: 1, whatsapp: 2 });
   assert.deepEqual(snap.recent_errors.failed_by_channel, { telegram: 1, whatsapp: 2 });
   assert.equal(snap.recent_errors.failed_outbox_count, 3);
@@ -1678,6 +1681,7 @@ test("Local PC Qwen shadow bridge: HTTP Bearer auth/RBAC isolation, heartbeat st
             language: "en",
             risk_flags: [],
             reason_code: "matched_approved_card",
+            confidence: 0.94,
           };
         },
       },
@@ -1947,6 +1951,7 @@ test("Local PC Qwen bridge CLASSIFIER_MODE=on: messy FAQ applied=true, offline/t
             language: "en",
             risk_flags: [],
             reason_code: "matched_approved_card",
+            confidence: 0.94,
           };
         },
       },
@@ -2104,4 +2109,195 @@ test("Local PC Qwen bridge CLASSIFIER_MODE=on: messy FAQ applied=true, offline/t
     rt.bridgeHub.close();
     await new Promise<void>((r) => server.close(() => r()));
   }
+});
+
+test("Spec 006 Slice 6A (T003): Migration 0014 up -> down -> up reversibility, hasPrecisionTraceColumns guard, and 14/14 admin-health probe", async () => {
+  assert.ok(db);
+  const {
+    buildLlmUnderstandingTraceRecord,
+    hasPrecisionTraceColumns,
+    insertLlmUnderstandingTraceInTx,
+  } = await import("../core/ai/understanding-trace-store.ts");
+
+  await migrateFaqCardsStagingSeed(db, "up");
+  await migrateFaqCardsStagingApprovedSeed(db, "up");
+  await migrateFaqCardsV2(db, "up");
+  await migrateCaseIntakeSessions(db, "up");
+  await migrateLlmUnderstandingTraces(db, "up");
+  await migrateCleanSyntheticFaqPrefix(db, "up");
+  await migrateClarifyingIntakePrecase(db, "up");
+
+  // 1. Pre-0014 state (roll back 0014 first): admin-health reports 0014 pending, hasPrecisionTraceColumns=false, and trace insert degrades safely
+  await migrateClassifierPrecisionAndPpeIntake(db, "down");
+  const preSnap = await collectAdminHealthSnapshot({
+    db,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { WORKER_DESK_ENV: "staging" },
+  });
+  assert.equal(preSnap.migrations.pending.includes("0014_classifier_precision_and_ppe_intake"), true, "0014 must report pending before apply");
+  assert.equal(preSnap.migrations.applied_count, 13);
+  assert.equal(preSnap.migrations.total, 14);
+  assert.equal(await hasPrecisionTraceColumns(db), false);
+
+  const preConvId = "conv_tg_m14_pre";
+  const preEvId = randomUUID();
+  await db.insertInto("persistence_inboxes").values({
+    environment: "staging",
+    inbox_id: "inbox-m14",
+    provider_account_id: "900000000000001",
+    phone_number_id: "900000000000002",
+  }).onConflict((oc) => oc.columns(["environment", "inbox_id"]).doNothing()).execute();
+  await db.insertInto("persistence_conversations").values({
+    conversation_id: preConvId,
+    environment: "staging",
+    inbox_id: "inbox-m14",
+    worker_ref: "worker:m14_pre",
+    automation_state: "auto",
+    automation_version: 0,
+    last_inbound_at: "2027-01-01T21:00:00.000Z",
+  }).onConflict((oc) => oc.column("conversation_id").doNothing()).execute();
+  await db.insertInto("persistence_events").values({
+    event_id: preEvId,
+    environment: "staging",
+    inbox_id: "inbox-m14",
+    worker_ref: "worker:m14_pre",
+    conversation_id: preConvId,
+    dedupe_key: `staging:inbox-m14:m14-pre-${preEvId}`,
+    envelope: JSON.stringify({ event_id: preEvId }),
+  }).execute();
+
+  const preTrace = buildLlmUnderstandingTraceRecord({
+    traceId: randomUUID(),
+    eventId: preEvId,
+    conversationId: preConvId,
+    caseId: null,
+    environment: "staging",
+    mode: "on",
+    stage: "initial",
+    provider: "ollama",
+    model: "qwen3:8b",
+    classification: {
+      type: "unknown",
+      topic: "ppe",
+      card_id: null,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "low_confidence",
+      confidence: 0.62,
+    },
+    applied: false,
+    finalOutcome: "veto:low_confidence",
+    errorCode: null,
+    latencyMs: 250,
+    createdAt: "2027-01-01T21:00:01.000Z",
+  });
+  await db.transaction().execute(async (trx) => {
+    await insertLlmUnderstandingTraceInTx(trx, preTrace);
+  });
+
+  // 2. Apply 0014 UP -> 14/14 applied, hasPrecisionTraceColumns=true, insert ppe/low_confidence/confidence/correction_detected rows
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
+  assert.equal(await hasPrecisionTraceColumns(db), true);
+  const upSnap = await collectAdminHealthSnapshot({
+    db,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { WORKER_DESK_ENV: "staging" },
+  });
+  assert.equal(upSnap.migrations.applied_count, 14);
+  assert.equal(upSnap.migrations.total, 14);
+  assert.equal(upSnap.migrations.pending_count, 0);
+  assert.equal(upSnap.migrations.applied.includes("0014_classifier_precision_and_ppe_intake"), true);
+  assert.equal(typeof upSnap.dispatch.bot_only_unknown_count, "number");
+
+  const upEvId = randomUUID();
+  await db.insertInto("persistence_events").values({
+    event_id: upEvId,
+    environment: "staging",
+    inbox_id: "inbox-m14",
+    worker_ref: "worker:m14_pre",
+    conversation_id: preConvId,
+    dedupe_key: `staging:inbox-m14:m14-up-${upEvId}`,
+    envelope: JSON.stringify({ event_id: upEvId }),
+  }).execute();
+  const upTrace = buildLlmUnderstandingTraceRecord({
+    traceId: randomUUID(),
+    eventId: upEvId,
+    conversationId: preConvId,
+    caseId: null,
+    environment: "staging",
+    mode: "on",
+    stage: "initial",
+    provider: "ollama",
+    model: "qwen3:8b",
+    classification: {
+      type: "unknown",
+      topic: "ppe",
+      card_id: null,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "topic_card_mismatch",
+      confidence: 0.91,
+    },
+    correctionDetected: true,
+    applied: false,
+    finalOutcome: "veto:topic_card_mismatch",
+    errorCode: null,
+    latencyMs: 300,
+    createdAt: "2027-01-01T21:01:00.000Z",
+  });
+  await db.transaction().execute(async (trx) => {
+    await insertLlmUnderstandingTraceInTx(trx, upTrace);
+  });
+
+  // Also verify case_intake_sessions accepts topic='ppe' and 'contract'
+  const ppeSessId = randomUUID();
+  await db.insertInto("case_intake_sessions").values({
+    session_id: ppeSessId,
+    case_id: null,
+    conversation_id: preConvId,
+    environment: "staging",
+    topic: "ppe",
+    card_id: "INTAKE-PPE-V1",
+    mode: "clarify_for_faq",
+    resolved_faq_card_id: null,
+    initial_text_redacted: "",
+    status: "active",
+    current_step: 1,
+    max_steps: 1,
+    last_prompt_event_id: upEvId,
+    expires_at: "2027-01-01T21:16:00.000Z",
+    created_at: "2027-01-01T21:01:00.000Z",
+    updated_at: "2027-01-01T21:01:00.000Z",
+  }).execute();
+
+  // 3. Roll back 0014 DOWN -> normalizes ppe/topic_card_mismatch rows safely, 0014 pending, hasPrecisionTraceColumns=false
+  await migrateClassifierPrecisionAndPpeIntake(db, "down");
+  assert.equal(await hasPrecisionTraceColumns(db), false);
+  const downSnap = await collectAdminHealthSnapshot({
+    db,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { WORKER_DESK_ENV: "staging" },
+  });
+  assert.equal(downSnap.migrations.pending.includes("0014_classifier_precision_and_ppe_intake"), true);
+  assert.equal(downSnap.migrations.applied_count, 13);
+
+  // 4. Re-apply 0014 UP -> 14/14 applied again cleanly
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
+  assert.equal(await hasPrecisionTraceColumns(db), true);
+  const reUpSnap = await collectAdminHealthSnapshot({
+    db,
+    environment: "staging",
+    appRoot: REPO_ROOT,
+    env: { WORKER_DESK_ENV: "staging" },
+  });
+  assert.equal(reUpSnap.migrations.applied_count, 14);
+  assert.equal(reUpSnap.migrations.total, 14);
+  assert.equal(reUpSnap.migrations.pending_count, 0);
 });

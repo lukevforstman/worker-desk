@@ -13,6 +13,8 @@ import {
   type FaqExpiryState,
   type FaqIneligibilityReason,
 } from "../faq/faq-resolver.ts";
+import type { ClassifierTopic } from "../ai/model-provider.ts";
+import { getAllowedTopicsForIntent, isIntentRegisteredInTopicRegistry } from "../faq/topic-card-registry.ts";
 import {
   migrateFaqCards,
   type CaseQueue,
@@ -73,6 +75,8 @@ export interface FaqCardListItem extends FaqCardRecord {
   history_count: number;
   expiry_status: FaqExpiryState;
   days_until_review: number | null;
+  topic_registry_registered: boolean;
+  allowed_topics: readonly ClassifierTopic[];
 }
 
 export interface FaqConflictSummary {
@@ -297,6 +301,7 @@ export async function listFaqCards(
     const groupIds = c.status === "approved" ? conflictMap.get(`${c.intent}\n${c.locale}`) : undefined;
     const isConflict = Boolean(groupIds && groupIds.length > 1);
     const expiry = getFaqExpiryStatus(c, evaluationNow);
+    const allowedTopics = getAllowedTopicsForIntent(c.intent);
     return {
       ...c,
       conflict: isConflict,
@@ -304,6 +309,8 @@ export async function listFaqCards(
       history_count: histCounts.get(`${c.card_id}\n${c.locale}`) ?? 1,
       expiry_status: expiry.status,
       days_until_review: expiry.days_until_review,
+      topic_registry_registered: isIntentRegisteredInTopicRegistry(c.intent),
+      allowed_topics: allowedTopics ?? [],
     };
   });
 

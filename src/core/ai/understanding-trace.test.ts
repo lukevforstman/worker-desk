@@ -39,6 +39,7 @@ test("T3B-01: buildLlmUnderstandingTraceRecord stores strictly closed enums/IDs/
       language: "en",
       risk_flags: [],
       reason_code: "matched_approved_card",
+      confidence: 0.94,
     },
     applied: false,
     finalOutcome: "shadow:accepted_faq",

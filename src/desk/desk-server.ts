@@ -30,7 +30,7 @@ import {
   type TelegramWebhookProbeResult,
 } from "./admin-health.ts";
 import { resolveClassifierHealthFromEnv, type ClassifierTelemetry } from "../core/ai/classifier-runtime.ts";
-import { verifyBridgeBearerToken, type LlmBridgeHub } from "../core/ai/remote-bridge.ts";
+import { BRIDGE_PROTOCOL_VERSION, verifyBridgeBearerToken, type LlmBridgeHub } from "../core/ai/remote-bridge.ts";
 import { loadLlmStatusPanelSnapshot } from "../core/ai/understanding-trace-store.ts";
 import type { DispatchTimerTelemetry } from "../integration/dispatch-timer.ts";
 import {
@@ -334,12 +334,14 @@ export function createDeskServer(config: DeskServerConfig): Server {
             worker_id: body.worker_id,
             model: body.model,
             ollama_ok: body.ollama_ok,
+            protocol_version: body.protocol_version,
           });
           sendJson(res, 200, {
             ok: true,
             server_time: now().toISOString(),
             online: snap.online,
             heartbeat_ttl_ms: snap.heartbeat_ttl_ms,
+            protocol_version: snap.protocol_version,
           });
           return;
         }
@@ -348,8 +350,9 @@ export function createDeskServer(config: DeskServerConfig): Server {
             worker_id: body.worker_id,
             model: body.model,
             ollama_ok: body.ollama_ok,
+            protocol_version: body.protocol_version,
           });
-          sendJson(res, 200, { job });
+          sendJson(res, 200, { job, protocol_version: BRIDGE_PROTOCOL_VERSION });
           return;
         }
         if (path === "/api/llm-bridge/jobs/result") {
@@ -361,6 +364,7 @@ export function createDeskServer(config: DeskServerConfig): Server {
             error_code: typeof body.error_code === "string" ? body.error_code : null,
             latency_ms: typeof body.latency_ms === "number" ? body.latency_ms : null,
             model: typeof body.model === "string" ? body.model : null,
+            protocol_version: body.protocol_version,
           });
           if (result.status === "claim_mismatch") {
             sendJson(res, 409, { error: "claim_mismatch" });
@@ -485,8 +489,14 @@ export function createDeskServer(config: DeskServerConfig): Server {
         }
 
         if (req.method === "GET" && path === "/api/conversations") {
-          const result = await loadScopedConversations(db, staff, environment, inboxId);
-          sendJson(res, 200, result);
+          const [result, automationControl] = await Promise.all([
+            loadScopedConversations(db, staff, environment, inboxId),
+            getAutomationControl(db, environment),
+          ]);
+          sendJson(res, 200, {
+            ...result,
+            automation_enabled: automationControl.automation_enabled,
+          });
           return;
         }
 

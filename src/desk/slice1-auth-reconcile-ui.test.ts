@@ -418,6 +418,16 @@ test("P0-4: /admin HTML includes Worker Desk link & POST /admin/logout form; adm
   assert.match(adminHtml, /id="admLogoutBtn"/, "Admin header must include logout button");
   assert.equal(/\b(?:POST|PUT|PATCH|DELETE)\b/.test(adminJs), false, "admin.js must stay strictly GET-only");
 
+  // Also verify P3 status labels, bot-only unknown badge, and /faqs unregistered-intent warning (Spec 006 Slice 6A T011)
+  const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
+  assert.match(deskJs, /resolveConversationStatusLabel/, "desk.js must define resolveConversationStatusLabel helper");
+  assert.match(deskJs, /needs_staff:\s*"Needs staff"/, "EN must define Needs staff");
+  assert.match(deskJs, /needs_staff:\s*"Team nodig"/, "NL must define Team nodig");
+  assert.match(deskJs, /bot_paused:\s*"Bot paused"/, "EN must define Bot paused");
+  assert.match(deskJs, /bot_paused:\s*"Bot gepauzeerd"/, "NL must define Bot gepauzeerd");
+  assert.match(deskJs, /dkFaqRegistryWarn/, "/faqs editor must render unregistered-intent warning");
+  assert.match(deskJs, /data-recon-source=/, "reconcile list must distinguish bot_effect vs staff_reply");
+
   // Simulate 401 from GET /api/admin/health -> reloads /admin cleanly
   let reloaded = false;
   const elements = new Map<string, { textContent: string; innerHTML: string; hidden: boolean; dataset: Record<string, string>; setAttribute: () => void }>();

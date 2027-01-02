@@ -618,3 +618,182 @@ test("Slice 4 RBAC helper: I7/I8 enforces strict queue isolation on bot-only, pa
   // Mixed conversation (intake + restricted_welfare): elvijs sees only authorized portion (access true, unauthorized stripped)
   assert.equal(canAccess(["intake", "operations"], ["intake", "restricted_welfare"]), true);
 });
+
+test("Spec 006 Slice 6A (T011): P3 Desk status labels render Needs staff / Bot paused (never Bot answering) and /faqs warns on unregistered intent (EN & NL)", async () => {
+  const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
+  const gdprJs = readFileSync(new URL("../../desk/faq-gdpr-rules.cjs", import.meta.url), "utf8");
+
+  for (const lang of ["en", "nl"] as const) {
+    for (const automationEnabled of [true, false]) {
+      const elements = new Map<string, { innerHTML: string; textContent: string; value: string; hidden: boolean; dataset: Record<string, string>; classList: { toggle: () => void; add: () => void; remove: () => void; contains: () => boolean }; setAttribute: () => void; addEventListener: () => void; onclick?: (e?: unknown) => void }>();
+      const getEl = (sel: string) => {
+        if (!elements.has(sel)) {
+          elements.set(sel, {
+            innerHTML: "",
+            textContent: "",
+            value: "",
+            hidden: false,
+            dataset: {},
+            classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+            setAttribute() {},
+            addEventListener() {},
+          });
+        }
+        return elements.get(sel)!;
+      };
+      const docListeners = new Map<string, Array<(e?: unknown) => void>>();
+      const pending: Array<Promise<unknown>> = [];
+      const langBtns = [
+        { dataset: { lang: "en" }, setAttribute() {}, onclick: undefined as (() => void) | undefined },
+        { dataset: { lang: "nl" }, setAttribute() {}, onclick: undefined as (() => void) | undefined },
+      ];
+
+      vm.runInNewContext(
+        `${gdprJs}\n${deskJs}`,
+        {
+          window: { addEventListener() {}, location: { pathname: "/conversations", search: "" }, history: { pushState() {}, replaceState() {} }, matchMedia: () => ({ matches: false }) },
+          document: {
+            visibilityState: "visible",
+            title: "",
+            documentElement: { lang, dataset: {} },
+            body: { addEventListener() {} },
+            querySelector: (sel: string) => getEl(sel),
+            querySelectorAll: (sel: string) => (sel === "[data-lang]" ? langBtns : []),
+            addEventListener: (ev: string, fn: (e?: unknown) => void) => {
+              const arr = docListeners.get(ev) ?? [];
+              arr.push(fn);
+              docListeners.set(ev, arr);
+            },
+          },
+          localStorage: { getItem: (k: string) => (k === "wd_desk_lang" ? lang : null), setItem() {}, removeItem() {} },
+          setInterval: () => 1,
+          clearInterval: () => {},
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+          fetch: (url: string) => {
+            const p = Promise.resolve().then(async () => {
+              if (url === "/api/auth/me") {
+                return { ok: true, status: 200, async json() { return { staff: { username: "joost", actor: "staff-joost", displayName: "Joost", role: "staff", roleEn: "Lead", roleNl: "Leider", allowedQueues: ["intake", "operations", "payroll", "safety"], languages: ["en", "nl"], canManageKillSwitch: true } }; } };
+              }
+              if (url === "/api/cases") {
+                return {
+                  ok: true,
+                  status: 200,
+                  async json() {
+                    return {
+                      staff_on_duty: true,
+                      automation_control: { automation_enabled: automationEnabled, version: 1, updated_by: "staff-joost", updated_at: "2026-12-26T16:00:00.000Z" },
+                      counts: { open: 1, claimed: 0, waiting: 0, resolved: 0, overdue: 0, unknown_outbox: 0 },
+                      triage_counts: {},
+                      task_desk_groups: { overdue: [], due_today: [], waiting_on_worker: [], unassigned: [] },
+                      cases: [],
+                      tasks: [],
+                      staff_directory: [],
+                      controlled_tags: [],
+                      templates: [],
+                      unknown_replies: [],
+                    };
+                  },
+                };
+              }
+              if (url === "/api/conversations") {
+                return {
+                  ok: true,
+                  status: 200,
+                  async json() {
+                    return {
+                      automation_enabled: automationEnabled,
+                      counts: { total: 2, bot_only: 1, with_cases: 1, failed_replies: 0, auto: 2, human: 0 },
+                      conversations: [
+                        {
+                          conversation_id: "conv_tg_unclaimed_open",
+                          channel: "Telegram",
+                          worker_ref: "worker:tg_1",
+                          worker_display_name: "Worker One",
+                          worker_language: "en",
+                          automation_state: "auto",
+                          automation_version: 0,
+                          last_inbound_at: "2027-01-01T21:00:00.000Z",
+                          case_count: 1,
+                          open_case_count: 1,
+                          bot_only: false,
+                          has_failed_reply: false,
+                          failed_reply_count: 0,
+                          restricted: false,
+                          latest_case_id: "case-open-1",
+                          latest_case_state: "open",
+                          latest_case_queue: "operations",
+                          latest_reply_kind: "acknowledgment",
+                          latest_reply_state: "accepted",
+                          latest_faq_card_id: null,
+                          latest_decision_source: "rules",
+                          preview: "I need safety shoes",
+                        },
+                        {
+                          conversation_id: "conv_tg_botonly_ok",
+                          channel: "Telegram",
+                          worker_ref: "worker:tg_2",
+                          worker_display_name: "Worker Two",
+                          worker_language: "en",
+                          automation_state: "auto",
+                          automation_version: 0,
+                          last_inbound_at: "2027-01-01T20:00:00.000Z",
+                          case_count: 0,
+                          open_case_count: 0,
+                          bot_only: true,
+                          has_failed_reply: false,
+                          failed_reply_count: 0,
+                          restricted: false,
+                          latest_case_id: null,
+                          latest_case_state: null,
+                          latest_case_queue: null,
+                          latest_reply_kind: "faq",
+                          latest_reply_state: "accepted",
+                          latest_faq_card_id: "FAQ-PAY-DAY",
+                          latest_decision_source: "rules",
+                          preview: "When is payday?",
+                        },
+                      ],
+                    };
+                  },
+                };
+              }
+              return { ok: true, status: 200, async json() { return {}; } };
+            });
+            pending.push(p);
+            return p;
+          },
+          Date, Promise, Number, String, Boolean, Math, Error, RegExp, Object, Array, Set, Map, JSON,
+          encodeURIComponent, decodeURIComponent, console,
+        },
+        { filename: "desk/desk.js" },
+      );
+
+      for (let i = 0; i < 10; i++) {
+        await Promise.all(pending);
+        await new Promise((r) => setImmediate(r));
+      }
+      if (lang === "nl") {
+        langBtns[1]!.onclick?.();
+        for (let i = 0; i < 5; i++) {
+          await Promise.all(pending);
+          await new Promise((r) => setImmediate(r));
+        }
+      }
+
+      const listHtml = getEl("#dkList").innerHTML;
+      if (!automationEnabled) {
+        const expectedPaused = lang === "en" ? "Bot paused" : "Bot gepauzeerd";
+        const forbiddenAuto = lang === "en" ? "Bot answering" : "Bot antwoordt";
+        assert.equal(listHtml.includes(expectedPaused), true, `[${lang}] global pause must show ${expectedPaused}`);
+        assert.equal(listHtml.includes(forbiddenAuto), false, `[${lang}] global pause must NEVER show ${forbiddenAuto}`);
+      } else {
+        const expectedNeeds = lang === "en" ? "Needs staff" : "Team nodig";
+        const expectedBot = lang === "en" ? "Bot answering" : "Bot antwoordt";
+        assert.equal(listHtml.includes(expectedNeeds), true, `[${lang}] open unclaimed case must show ${expectedNeeds}`);
+        assert.equal(listHtml.includes('data-conv-status="needs_staff"'), true);
+        assert.equal(listHtml.includes(expectedBot), true, `[${lang}] bot-only chat with 0 open cases still shows ${expectedBot}`);
+      }
+    }
+  }
+});

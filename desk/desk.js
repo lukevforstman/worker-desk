@@ -38,6 +38,9 @@
         greeting_only: "Greeting only",
         prompt_injection_blocked: "Prompt injection blocked",
         out_of_scope_topic: "Out-of-scope topic",
+        low_confidence: "Low confidence (routed to staff)",
+        topic_card_mismatch: "Topic-card mismatch (routed to staff)",
+        correction_detected: "Worker correction (routed to staff)",
       },
       errOpenCaseExists: "An open case already exists for this conversation. Open it from the board.",
       colUnassigned: "New", colMine: "Mine", colClaimedByOthers: "Others have it", colWaiting: "Waiting", colResolved: "Done",
@@ -111,6 +114,7 @@
       faqExpiryBanner: "{soon} answer(s) need review within 30 days; {exp} expired and not sent.",
       faqExpiringNote: "Review due in {days} day(s) ({date}). Renew before expiry so the bot keeps sending it.",
       faqExpiredNote: "Expired on {date}. The bot no longer sends this answer until reviewed and renewed.",
+      faqTopicRegistryUnregistered: "Topic code “{intent}” is not registered in the classifier topic registry. The bot will not auto-serve this card via AI until a developer registers its topic.",
       langNames: { en: "English", nl: "Dutch", pl: "Polish", ro: "Romanian", lv: "Latvian", lt: "Lithuanian", bg: "Bulgarian", uk: "Ukrainian", de: "German", es: "Spanish", pt: "Portuguese", hu: "Hungarian", sk: "Slovak", cs: "Czech" },
       queues: { intake: "Intake", operations: "Operations", payroll: "Payroll", safety: "Safety", restricted_welfare: "Welfare (restricted)" },
       backToBoard: "Back to board",
@@ -178,7 +182,7 @@
         pending: "Sending", sending: "Sending", accepted: "Sent", sent: "Sent",
         delivered: "Delivered", read: "Read", failed: "Not sent", suppressed: "Cancelled", unknown: "Unconfirmed",
       },
-      autoModeLabels: { human: "Staff answering", auto: "Bot answering" },
+      autoModeLabels: { human: "Staff answering", auto: "Bot answering", needs_staff: "Needs staff", bot_paused: "Bot paused" },
       disclosureSent: "Intro sent", disclosurePending: "Intro not sent yet",
       optedOut: "Doesn't want messages", optedIn: "Allowed",
       reopenedPrefix: "Reopened",
@@ -234,8 +238,10 @@
       reconcileTitle: "Unconfirmed messages",
       reconcileSub: "Check whether each message arrived before sending again.",
       reconcilePmidLabel: "Provider message ID (required to mark as sent)",
-      reconcilePmidPh: "Paste Telegram/WhatsApp message ID…",
+      reconcilePmidPh: "Paste wamid.… message ID…",
       reconcilePmidRequired: "Enter the provider message ID from Telegram or WhatsApp before marking as sent.",
+      reconcileBotBadge: "Bot reply",
+      reconcileStaffBadge: "Staff reply",
       markSent: "Mark as sent", markFailed: "Mark as not sent (allow retry)",
       unconfirmedAlert: "Unconfirmed messages to check",
       adminOnDeskTitle: "Signed in as Admin",
@@ -401,6 +407,9 @@
         greeting_only: "Alleen begroeting",
         prompt_injection_blocked: "Prompt-injectie geblokkeerd",
         out_of_scope_topic: "Onderwerp buiten bereik",
+        low_confidence: "Lage zekerheid (naar team)",
+        topic_card_mismatch: "Onderwerp past niet bij kaart (naar team)",
+        correction_detected: "Correctie van medewerker (naar team)",
       },
       errOpenCaseExists: "Er is al een open zaak voor dit gesprek. Open deze op het bord.",
       colUnassigned: "Nieuw", colMine: "Van mij", colClaimedByOthers: "Bij collega", colWaiting: "Wacht", colResolved: "Klaar",
@@ -474,6 +483,7 @@
       faqExpiryBanner: "{soon} antwoord(en) verlopen binnen 30 dagen; {exp} verlopen en niet verstuurd.",
       faqExpiringNote: "Controle nodig binnen {days} dag(en) ({date}). Verleng op tijd zodat de bot dit blijft sturen.",
       faqExpiredNote: "Verlopen op {date}. De bot stuurt dit antwoord niet meer tot het opnieuw is gecontroleerd.",
+      faqTopicRegistryUnregistered: "Onderwerpcode “{intent}” staat niet in het AI-onderwerpregister. De bot stuurt deze kaart niet automatisch via AI totdat een ontwikkelaar het onderwerp registreert.",
       langNames: { en: "Engels", nl: "Nederlands", pl: "Pools", ro: "Roemeens", lv: "Lets", lt: "Litouws", bg: "Bulgaars", uk: "Oekraïens", de: "Duits", es: "Spaans", pt: "Portugees", hu: "Hongaars", sk: "Slowaaks", cs: "Tsjechisch" },
       queues: { intake: "Intake", operations: "Operatie", payroll: "Salarisadministratie", safety: "Veiligheid", restricted_welfare: "Welzijn (beperkt)" },
       backToBoard: "Terug naar bord",
@@ -541,7 +551,7 @@
         pending: "Versturen", sending: "Versturen", accepted: "Verstuurd", sent: "Verstuurd",
         delivered: "Afgeleverd", read: "Gelezen", failed: "Niet verstuurd", suppressed: "Geannuleerd", unknown: "Onbevestigd",
       },
-      autoModeLabels: { human: "Team antwoordt", auto: "Bot antwoordt" },
+      autoModeLabels: { human: "Team antwoordt", auto: "Bot antwoordt", needs_staff: "Team nodig", bot_paused: "Bot gepauzeerd" },
       disclosureSent: "Intro verstuurd", disclosurePending: "Intro nog niet verstuurd",
       optedOut: "Wil geen berichten", optedIn: "Toegestaan",
       reopenedPrefix: "Heropend",
@@ -597,8 +607,10 @@
       reconcileTitle: "Onbevestigde berichten",
       reconcileSub: "Controleer eerst of elk bericht is aangekomen voordat je opnieuw verstuurt.",
       reconcilePmidLabel: "Bericht-ID van provider (verplicht om als verstuurd te markeren)",
-      reconcilePmidPh: "Plak het Telegram/WhatsApp bericht-ID…",
+      reconcilePmidPh: "Plak het wamid.… bericht-ID…",
       reconcilePmidRequired: "Vul eerst het bericht-ID van Telegram of WhatsApp in voordat je als verstuurd markeert.",
+      reconcileBotBadge: "Bot-antwoord",
+      reconcileStaffBadge: "Team-antwoord",
       markSent: "Markeer als verstuurd", markFailed: "Markeer als niet verstuurd (opnieuw proberen)",
       unconfirmedAlert: "Onbevestigde berichten controleren",
       adminOnDeskTitle: "Ingelogd als Beheerder",
@@ -2061,6 +2073,22 @@
     if (box) box.innerHTML = faqRowsHtml();
   }
 
+  // Spec 006 FR-020 (P3): Accurate minimal conversation status label.
+  // Never shows "Bot answering" when global automation is paused or an unclaimed open case needs staff.
+  function resolveConversationStatusLabel(conv, globalAutomationEnabled, copy = L()) {
+    const labels = copy.autoModeLabels || {};
+    if (globalAutomationEnabled === false) {
+      return { text: labels.bot_paused || "Bot paused", cls: "p-human", key: "bot_paused" };
+    }
+    if (conv?.automation_state === "human") {
+      return { text: labels.human || "Staff answering", cls: "p-human", key: "human" };
+    }
+    if (Number(conv?.open_case_count || 0) > 0) {
+      return { text: labels.needs_staff || "Needs staff", cls: "p-urgent", key: "needs_staff" };
+    }
+    return { text: labels.auto || "Bot answering", cls: "p-auto", key: "auto" };
+  }
+
   function renderConversationsListAndDetail() {
     const app = $("#dkApp");
     app.classList.toggle("open-case", Boolean(state.convDetail));
@@ -2088,17 +2116,22 @@
       ${filters.map(([id, lbl, n]) => `<button type="button" class="dk-chip" data-conv-filter="${id}" aria-pressed="${state.convFilter === id}">${esc(lbl)} <b>${n}</b></button>`).join("")}
     </div>`;
 
+    const globalAutoOn =
+      typeof state.convData?.automation_enabled === "boolean"
+        ? state.convData.automation_enabled
+        : (state.data?.automation_control?.automation_enabled ?? true);
+
     const rowsHtml = filtered.length
       ? filtered.map((c) => {
           const chCls = c.channel === "Telegram" ? "p-ch-telegram" : "p-ch-whatsapp";
-          const modeLbl = L().autoModeLabels?.[c.automation_state] || c.automation_state;
+          const statusInfo = resolveConversationStatusLabel(c, globalAutoOn);
           const timeLbl = c.last_inbound_at ? dayTimeOf(c.last_inbound_at) : "";
           return `
             <button type="button" class="dk-board-card dk-conv-card" data-conv-id="${esc(c.conversation_id)}" aria-current="${c.conversation_id === state.selectedConvId}">
               <div class="dk-card-top">
                 <span class="dk-pills">
                   <span class="dk-pill ${chCls}">${esc(c.channel)}</span>
-                  <span class="dk-pill ${c.automation_state === "human" ? "p-human" : "p-auto"}">${esc(modeLbl)}</span>
+                  <span class="dk-pill ${statusInfo.cls}" data-conv-status="${esc(statusInfo.key)}">${esc(statusInfo.text)}</span>
                   ${c.bot_only ? `<span class="dk-pill p-normal">${esc(L().convBotOnly)}</span>` : `<span class="dk-pill">${esc(fmt(L().convWithCases, { n: c.case_count }))}</span>`}
                   ${c.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
                 </span>
@@ -2249,6 +2282,8 @@
           </button>`).join("")
       : `<p class="dk-note">${esc(L().convNoCases)}</p>`;
 
+    const convStatusInfo = resolveConversationStatusLabel(conv, globalAutoOn);
+
     box.innerHTML = `
       <div class="dk-cmain">
         <div class="dk-chead">
@@ -2261,7 +2296,7 @@
           </div>
           <div class="dk-pills">
             <span class="dk-pill ${conv.channel === "Telegram" ? "p-ch-telegram" : "p-ch-whatsapp"}">${esc(conv.channel)}</span>
-            <span class="dk-pill ${conv.automation_state === "human" ? "p-human" : "p-auto"}">${esc(L().autoModeLabels?.[conv.automation_state] || conv.automation_state)}</span>
+            <span class="dk-pill ${convStatusInfo.cls}" data-conv-status="${esc(convStatusInfo.key)}">${esc(convStatusInfo.text)}</span>
             ${conv.bot_only ? `<span class="dk-pill p-normal">${esc(L().convBotOnly)}</span>` : ""}
             ${conv.has_failed_reply ? `<span class="dk-pill p-urgent">${esc(L().convFailedReply)}</span>` : ""}
           </div>
@@ -2399,6 +2434,7 @@
           ${siblings.map((c) => faqLangChip(c, key, topic, siblings).replace('class="dk-flang', 'class="dk-flang dk-flang-lg')).join("")}
         </div>` : ""}
         <p class="dk-fbot ${whyNot ? "is-off" : "is-on"}" id="dkFaqBot">${esc(whyNot ? fmt(L().faqBotNo, { reason: faqWhyText(whyNot) }) : L().faqBotYes)}</p>
+        ${sel.topic_registry_registered === false ? `<p class="dk-fbot is-off" id="dkFaqRegistryWarn" role="status">${esc(fmt(L().faqTopicRegistryUnregistered, { intent: sel.intent }))}</p>` : ""}
         ${sel.expiry_status === "expired" ? `<p class="dk-fbot is-off" id="dkFaqExpiryNote" role="status">${esc(fmt(L().faqExpiredNote, { date: sel.review_by }))}</p>` : sel.expiry_status === "expiring_soon" ? `<p class="dk-fbot is-off" id="dkFaqExpiryNote" role="status">${esc(fmt(L().faqExpiringNote, { days: sel.days_until_review ?? 0, date: sel.review_by }))}</p>` : ""}
         ${storedIssue ? `<p class="dk-fbot is-off" id="dkFaqGdpr" role="note">${esc(faqGdprText(storedIssue, true))}</p>` : ""}
         <span class="dk-note">${esc(L().faqServeNote)}${sel.synthetic ? ` ${esc(L().faqSynthOne)}` : ""}</span>
@@ -3097,7 +3133,8 @@
       box.innerHTML = `<div class="dk-cmain"><div class="dk-chead"><h2>${esc(L().reconcileTitle)}</h2><p class="dk-note">${esc(L().reconcileSub)}</p></div>` +
         `<div class="dk-conv">` +
         state.data.unknown_replies.map((r) => `
-          <div class="dk-b">
+          <div class="dk-b" data-recon-source="${esc(r.source || "staff_reply")}">
+            <div class="dk-b-meta"><span class="dk-pill ${r.source === "bot_effect" ? "p-src" : ""}">${esc(r.source === "bot_effect" ? L().reconcileBotBadge : L().reconcileStaffBadge)}</span></div>
             <div>${esc(r.body)}</div>
             <label class="dk-recon-field">
               <span>${esc(L().reconcilePmidLabel)}</span>
@@ -3180,7 +3217,15 @@
     const wName = workerLabel({ ...k, worker_profile: wp });
     const stateLbl = L().stateLabels[k.state] || k.state;
     const prioLbl = L().priorityLabels[triage.priority] || triage.priority;
-    const autoLbl = L().autoModeLabels[conv.automation_state] || humanize(conv.automation_state);
+    const globalAutoOn = state.data?.automation_control?.automation_enabled ?? true;
+    const caseConvStatus = resolveConversationStatusLabel(
+      {
+        automation_state: conv.automation_state,
+        open_case_count: typeof conv.open_case_count === "number" ? conv.open_case_count : (k.state !== "resolved" ? 1 : 0),
+      },
+      globalAutoOn,
+    );
+    const autoLbl = caseConvStatus.text;
 
     const caseIndexMap = new Map();
     siblingCases.forEach((sc, idx) => caseIndexMap.set(sc.case_id, { num: idx + 1, ...sc }));

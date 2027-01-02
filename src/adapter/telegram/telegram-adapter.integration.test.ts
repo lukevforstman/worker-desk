@@ -2607,6 +2607,7 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
           intake_question_id: "INTAKE-CLARIFY-PAY-V1",
           risk_flags: [],
           reason_code: "ambiguous_intent_needs_intake",
+          confidence: 0.72,
         };
       }
       return {
@@ -2618,6 +2619,7 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
         intake_question_id: null,
         risk_flags: [],
         reason_code: "no_matching_card",
+        confidence: 0.4,
       };
     },
   };
@@ -2970,4 +2972,71 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     await new Promise<void>((r) => deskServer.close(() => r()));
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
+});
+
+test("Spec 006 Slice 6A (T010): telegram-outbound emits redacted unknown diagnostic categories strictly outside reply.schema.json", async () => {
+  const { createTelegramOutboundSender } = await import("./telegram-outbound.ts");
+  const seen: Array<{ category: string; kind: string; duration_ms: number }> = [];
+  const secretToken = "999999999:SYNTH_NEVER_LOG_SECRET_TOKEN";
+  const secretChatId = "88877766655";
+  const secretBody = "SYNTH_WORKER_PRIVATE_TEXT_NEVER_LOG";
+
+  const makeReq = () => ({
+    reply_id: randomUUID(),
+    idempotency_key: `tg:diag:${randomUUID()}`,
+    conversation_id: "conv_tg_diag_6a",
+    environment: "local" as const,
+    inbox_id: "inbox-diag",
+    worker_ref: "worker:tg_diag_6a",
+    kind: "faq" as const,
+    text: secretBody,
+  });
+
+  // 1. Timeout -> category="timeout"
+  const timeoutSender = createTelegramOutboundSender({
+    botToken: secretToken,
+    apiBaseUrl: "https://api.telegram.org",
+    timeoutMs: 40,
+    resolveChatId: () => secretChatId,
+    onUnknownDiagnostic: (ev) => seen.push(ev),
+    fetchImpl: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }),
+  });
+  await assert.rejects(() => timeoutSender(makeReq()), /timed out/i);
+
+  // 2. Network error -> category="network_error"
+  const netSender = createTelegramOutboundSender({
+    botToken: secretToken,
+    apiBaseUrl: "https://api.telegram.org",
+    timeoutMs: 500,
+    resolveChatId: () => secretChatId,
+    onUnknownDiagnostic: (ev) => seen.push(ev),
+    fetchImpl: async () => {
+      throw new TypeError("fetch failed: ECONNRESET");
+    },
+  });
+  await assert.rejects(() => netSender(makeReq()), /network error/i);
+
+  // 3. Malformed 2xx -> category="malformed_2xx"
+  const bad2xxSender = createTelegramOutboundSender({
+    botToken: secretToken,
+    apiBaseUrl: "https://api.telegram.org",
+    timeoutMs: 500,
+    resolveChatId: () => secretChatId,
+    onUnknownDiagnostic: (ev) => seen.push(ev),
+    fetchImpl: async () => new Response("not-valid-json", { status: 200 }),
+  });
+  await assert.rejects(() => bad2xxSender(makeReq()), /malformed/i);
+
+  assert.deepEqual(
+    seen.map((e) => e.category),
+    ["timeout", "network_error", "malformed_2xx"],
+    "Must classify all 3 uncertain failure modes",
+  );
+  const blob = JSON.stringify(seen);
+  assert.equal(blob.includes(secretToken), false);
+  assert.equal(blob.includes(secretChatId), false);
+  assert.equal(blob.includes(secretBody), false);
 });
