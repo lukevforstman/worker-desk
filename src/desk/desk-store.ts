@@ -2547,7 +2547,7 @@ async function buildConversationMirrorData(
         kind: "callback_solved",
         at,
         actor: workerProfile.display_name,
-        body: "Marked as solved",
+        body: "✅ Solved",
         outcome: "solved",
         case_id: null,
       });

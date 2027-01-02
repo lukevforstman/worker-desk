@@ -1087,3 +1087,25 @@ export async function getAdminIntakeHealthStats(
     return base;
   }
 }
+
+/**
+ * Cancels any active pre-case clarifying intake session (mode='clarify_for_faq' AND case_id IS NULL)
+ * when a worker taps Back / Main menu / /menu (wrong-tap recovery, FR-023).
+ * Never mutates case-backed post_case_triage sessions.
+ */
+export async function cancelPrecaseClarifySessionForConversation(
+  db: Kysely<PersistenceDatabase>,
+  input: { conversationId: string; at: string },
+): Promise<boolean> {
+  if (!(await hasCaseIntakeTables(db))) return false;
+  const res = await sql`
+    UPDATE case_intake_sessions
+    SET status = 'stopped_by_worker',
+        updated_at = ${input.at}::timestamptz
+    WHERE conversation_id = ${input.conversationId}
+      AND status = 'active'
+      AND mode = 'clarify_for_faq'
+      AND case_id IS NULL
+  `.execute(db);
+  return Number(res.numAffectedRows ?? 0n) > 0;
+}

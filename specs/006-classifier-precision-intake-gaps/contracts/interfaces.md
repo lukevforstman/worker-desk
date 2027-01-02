@@ -82,14 +82,18 @@ Endpoints (existing Bearer token `LLM_BRIDGE_TOKEN`, outbound HTTPS only, zero w
 
 ---
 
-## 4. Per-`(card_id, step)` Telegram Inline Keyboards (`FR-013`, `FR-019`)
+## 4. Telegram Reply-Keyboard UX, Menu Commands & Legacy Callback Guard (`FR-013`, `FR-019`, `FR-023`)
 
-- `telegram-buttons.ts` adds `buildIntakeStepKeyboard(cardId, step, ctx)` supporting `("INTAKE-PPE-V1", 1..3)`:
-  - Step 1 (Item): `[Safety shoes | Helmet | Gloves]` / `[High-vis vest | Other | Talk to a person]`
-  - Step 2 (Size): `[S / 38-40 | M / 41-42 | L / 43-44]` / `[XL / 45+ | Other | Talk to a person]`
-  - Step 3 (Needed by): `[Today / tomorrow | This week | Next week]` / `[Other | Talk to a person]`
-- Every button action uses compact signed `wd1:<action>:<ts36>:<sig20>` (`<= 44` bytes, strictly `<= 64`-byte Telegram limit, max `3` buttons/row).
-- Stale/superseded `faq_solved` / `faq_human` callbacks (`FR-019`) compare **`verified.issuedAtSec`** (`ts36` whole-second timestamp from `telegram-buttons.ts:336,384`) using the strict **`(verified.issuedAtSec + 1) * 1000`** ms cutoff (`eventMs > (verified.issuedAtSec + 1) * 1000`, preventing same-second false-stale rejections) against latest conversation turn/open case/active intake/prior `callback_solved`, returning `ack_clear` with `APPROVED_TELEGRAM_CALLBACK_ACKS.{expired,already_handled,takeover}` and zero DB side effects.
+- **Worker-facing Telegram Reply Keyboards (`FR-023`, Slice 6B Amendment):**
+  - Outbound Telegram messages use `ReplyKeyboardMarkup` (`resize_keyboard: true`, `is_persistent: true`, `one_time_keyboard: false`, `input_field_placeholder: "Tap a button, type, voice, or photo"`) OR explicit `{ remove_keyboard: true }` — **never** inline-button `"Selected:"` message edits.
+  - **Home (`Main menu`, `<= 6` existing topics only):** `[💰 Pay | 🤒 Sick | 🏠 Housing]` / `[🚌 Transport | 📄 Contract | 👤 Talk to a person]`.
+  - **Clarifying screens:** Approved topic choices + `⬅️ Back`, `🏠 Main menu`, `👤 Talk to a person`.
+  - **After-FAQ:** `[✅ Solved | ❌ Wrong answer]` / `[⬅️ Back | 🏠 Main menu | 👤 Talk to a person]`.
+  - **Explicit `{ remove_keyboard: true }`:** Staff replies (`kind: "human"`), safety `112` (`kind: "safety"`), sick/hold/human-handoff/correction notices, and `STOP` opt-out confirmations.
+  - **Menu commands (`setMyCommands` + `setChatMenuButton`):** `/menu`, `/human`, `/language`, `/status` — zero invented facts/SLAs/hours/translations; button labels use approved English fallback until native translations are explicitly approved.
+  - **Typed/button equivalence & verbatim Desk history:** Tapping a reply-keyboard button sends a real worker text message stored verbatim in `desk_transcripts`, while mapping deterministically to the same approved canonical route as typing the phrase.
+  - **Double-tap & stale/old-choice fail-closed guards:** Rapid duplicate button taps (`<= 5s`), stale `✅ Solved` (no active unsolved FAQ / >15m / superseded by open case, active intake, or prior `callback_solved`), stale `❓ Other` outside active clarifying intake, and legacy inline `callback_query` taps (`(verified.issuedAtSec + 1) * 1000` cutoff) fail closed cleanly with `0` duplicate cases, `0` duplicate FAQs, `0` `"Selected:"` edits, and `0` state corruption.
+- **Slice 6C Operational Step Keyboards (`FR-013`):** `INTAKE-PPE-V1` steps 1–3 follow the same reply-keyboard / navigation pattern (`Other`, `⬅️ Back`, `🏠 Main menu`, `👤 Talk to a person`).
 
 ---
 

@@ -958,6 +958,53 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
     };
   }
 
+  // Step 4c (FR-023): Exact canonical Home topic selections ("Pay", "Housing", "Transport", "Schedule")
+  // deterministically open their approved pre-case clarifying card (OD-2, case_id=null, 0 cases, 0 LLM wait)
+  // when intake is enabled and no clarifying session is active.
+  if (!clarifySession && intakeEnabled && globalAutomationEnabled && effectiveAuto === "auto") {
+    const cleanTopicPhrase = rawText.trim().toLowerCase();
+    const canonicalTopicCardId:
+      | "INTAKE-CLARIFY-PAY-V1"
+      | "INTAKE-CLARIFY-HOUSING-V1"
+      | "INTAKE-CLARIFY-TRANSPORT-V1"
+      | "INTAKE-CLARIFY-SCHEDULE-V1"
+      | null =
+      cleanTopicPhrase === "i have a question about pay"
+        ? "INTAKE-CLARIFY-PAY-V1"
+        : cleanTopicPhrase === "i have a question about housing"
+          ? "INTAKE-CLARIFY-HOUSING-V1"
+          : cleanTopicPhrase === "i have a question about transport"
+            ? "INTAKE-CLARIFY-TRANSPORT-V1"
+            : cleanTopicPhrase === "i have a question about my schedule"
+              ? "INTAKE-CLARIFY-SCHEDULE-V1"
+              : null;
+    if (canonicalTopicCardId) {
+      const clarifyCard = getClarifyingCardById(canonicalTopicCardId);
+      const firstQuestion = clarifyCard?.questions[0];
+      if (clarifyCard && firstQuestion) {
+        const initialRedacted = redactIntakeAnswer(rawText).answerRedacted.slice(0, 300);
+        const priorCloseSpec = toPriorCloseSpec(priorClose);
+        return {
+          stage: "decided",
+          plan: {
+            kind: "ask_clarify",
+            source: "rules",
+            card: clarifyCard,
+            replyText: firstQuestion.prompt,
+            sessionOp: {
+              kind: "start_clarify",
+              card: clarifyCard,
+              initialTextRedacted: initialRedacted,
+              expiresAt: new Date(now.getTime() + INTAKE_TIMEOUT_MS),
+              ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
+            },
+            transcriptRedactionOverride: null,
+          },
+        };
+      }
+    }
+  }
+
   // Step 5: Clarifying session Turn 2 skip/stop, combinedText fixed-rule re-check, and benign double-text.
   if (clarifySession) {
     if (isSkipPhrase(rawText)) {

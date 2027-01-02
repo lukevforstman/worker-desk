@@ -689,7 +689,13 @@ export async function recordTelegramCallbackReceipt(
     dedupeKey: string;
     workerRef: string;
     conversationId: string;
-    effectKind: "callback_solved" | "callback_stopped";
+    effectKind:
+      | "callback_solved"
+      | "callback_stopped"
+      | "menu_command"
+      | "language_command"
+      | "status_command"
+      | "stale_choice";
     effectId: string;
     at: string;
   },
@@ -732,6 +738,14 @@ export interface TelegramCallbackFreshnessState {
   latestOpenCaseMs: number | null;
   latestActiveIntakeMs: number | null;
   latestCallbackSolvedMs: number | null;
+  latestRecentFaqMs?: number | null;
+}
+
+export interface TelegramConversationStatusSummary {
+  openCaseCount: number;
+  latestCaseState: string | null;
+  automationState: "auto" | "human";
+  hasSolvedFeedback: boolean;
 }
 
 function parseTimestampMs(raw: Date | string | null | undefined): number | null {
@@ -742,13 +756,14 @@ function parseTimestampMs(raw: Date | string | null | undefined): number | null 
 
 /**
  * Queries latest superseding timestamps for P2 stale/superseded faq_solved & faq_human
- * callback checks (Spec 006 Slice 6B, FR-019). Guards optional tables with to_regclass.
+ * callback checks and reply-keyboard Solved validation (Spec 006 Slice 6B, FR-019, FR-023).
+ * Guards optional tables with to_regclass.
  */
 export async function getTelegramCallbackFreshnessState(
   db: Kysely<PersistenceDatabase>,
   lookup: { environment: Environment; inboxId: string; conversationId: string },
 ): Promise<TelegramCallbackFreshnessState> {
-  const [evRes, caseRes, tableCheck] = await Promise.all([
+  const [evRes, caseRes, faqRes, tableCheck] = await Promise.all([
     sql<{ latest_at: string | null }>`
       SELECT MAX(COALESCE(envelope->>'received_at', envelope->>'provider_timestamp')) AS latest_at
       FROM persistence_events
@@ -764,6 +779,17 @@ export async function getTelegramCallbackFreshnessState(
         AND inbox_id = ${lookup.inboxId}
         AND conversation_id = ${lookup.conversationId}
         AND state <> 'resolved'
+    `.execute(db),
+    sql<{ latest_at: string | null }>`
+      SELECT MAX(pe.envelope->>'created_at') AS latest_at
+      FROM persistence_effects pe
+      JOIN persistence_events ev ON ev.event_id = pe.event_id
+      WHERE ev.environment = ${lookup.environment}
+        AND ev.inbox_id = ${lookup.inboxId}
+        AND ev.conversation_id = ${lookup.conversationId}
+        AND pe.kind = 'reply'
+        AND pe.envelope->>'kind' = 'faq'
+        AND pe.envelope->>'state' IN ('pending', 'sending', 'accepted', 'sent', 'delivered', 'read', 'unknown')
     `.execute(db),
     sql<{ has_intake: boolean; has_tg_updates: boolean }>`
       SELECT
@@ -802,5 +828,60 @@ export async function getTelegramCallbackFreshnessState(
     latestOpenCaseMs: parseTimestampMs(caseRes.rows[0]?.latest_at),
     latestActiveIntakeMs,
     latestCallbackSolvedMs,
+    latestRecentFaqMs: parseTimestampMs(faqRes.rows[0]?.latest_at),
+  };
+}
+
+/**
+ * Queries live factual conversation status for the Telegram /status menu command (FR-023).
+ * Zero PII, zero worker text, zero invented wait times or SLA promises.
+ */
+export async function getTelegramConversationStatusSummary(
+  db: Kysely<PersistenceDatabase>,
+  lookup: { environment: Environment; inboxId: string; conversationId: string },
+): Promise<TelegramConversationStatusSummary> {
+  const [convRes, caseRes, tgUpdatesCheck] = await Promise.all([
+    sql<{ automation_state: string }>`
+      SELECT automation_state
+      FROM persistence_conversations
+      WHERE environment = ${lookup.environment}
+        AND inbox_id = ${lookup.inboxId}
+        AND conversation_id = ${lookup.conversationId}
+      LIMIT 1
+    `.execute(db),
+    sql<{ state: string }>`
+      SELECT state
+      FROM persistence_cases
+      WHERE environment = ${lookup.environment}
+        AND inbox_id = ${lookup.inboxId}
+        AND conversation_id = ${lookup.conversationId}
+        AND state <> 'resolved'
+      ORDER BY created_at DESC
+    `.execute(db),
+    sql<{ exists: boolean }>`
+      SELECT to_regclass('public.desk_telegram_updates') IS NOT NULL AS exists
+    `.execute(db),
+  ]);
+
+  let hasSolvedFeedback = false;
+  if (tgUpdatesCheck.rows[0]?.exists) {
+    const solvedRes = await sql<{ exists: boolean }>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM desk_telegram_updates
+        WHERE environment = ${lookup.environment}
+          AND inbox_id = ${lookup.inboxId}
+          AND conversation_id = ${lookup.conversationId}
+          AND effect_kind = 'callback_solved'
+      ) AS exists
+    `.execute(db);
+    hasSolvedFeedback = solvedRes.rows[0]?.exists === true;
+  }
+
+  return {
+    openCaseCount: caseRes.rows.length,
+    latestCaseState: caseRes.rows[0]?.state ?? null,
+    automationState: convRes.rows[0]?.automation_state === "human" ? "human" : "auto",
+    hasSolvedFeedback,
   };
 }

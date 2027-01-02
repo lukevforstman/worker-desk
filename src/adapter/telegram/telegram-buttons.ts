@@ -1,19 +1,80 @@
-// Telegram LIVE (test period) inline button layouts and signed callback_data utilities.
+// Telegram LIVE (test period) Reply-Keyboard UX, Menu commands, HTML formatting & legacy callback guard.
 // Strict Telegram-only module: zero WhatsApp impact, zero frozen contract changes,
-// zero new policy wording (maps button taps strictly to existing approved pipeline inputs).
+// zero invented policy/hours/SLAs/facts (maps every button strictly to existing approved routes).
 //
-// Security properties:
-//   - Compact signed payload: "wd1:<action>:<ts36>:<sig20>" (<= 44 bytes, strictly <= Telegram 64-byte cap).
-//   - HMAC-SHA256 scoped to (environment, inboxId, workerRef, conversationId, action, ts36) verified via timingSafeEqual.
-//   - Signature checked BEFORE expiry so forged/wrong-scope payloads are cleanly separated from legitimately expired taps.
-//   - Max 3 buttons per row across all surfaces (Main Menu, Clarifying Choices, After-FAQ).
+// UX properties (Spec 006 Slice 6B FR-023):
+//   - Worker-facing choices use Telegram ReplyKeyboardMarkup so every tap sends a real verbatim worker message
+//     and every bot reply is a new message (zero edited "Selected:" history).
+//   - Every outbound Telegram message carries either the fresh ReplyKeyboardMarkup for the current step
+//     or an explicit { remove_keyboard: true } (staff replies, safety 112, sick, hold/handoff, STOP).
+//   - Home carries <= 6 existing topics only; Back, Main menu, and Talk to a person remain available.
+//   - Localization: approved EN labels only (zero machine-invented native copy; gap reported explicitly).
+//   - Legacy inline callback signing/verification remains strictly fail-closed for pre-upgrade inline messages.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Environment } from "../../core/persistence/database.ts";
 import { APPROVED_CLARIFYING_CARDS, APPROVED_INTAKE_CARDS } from "../../core/intake/intake-cards.ts";
+import {
+  ATTACHMENT_NOTICE_TEXT,
+  CORRECTION_HANDOFF_NOTICE_TEXT,
+  ENGLISH_ONLY_NOTICE_TEXT,
+  HUMAN_HANDOFF_NOTICE_TEXT,
+  NEW_CASE_NOTICE_TEXT,
+  SAFETY_112_NOTICE_TEXT,
+  SICK_CASE_NOTICE_TEXT,
+  SYNTHETIC_PAYROLL_ACK_TEXT,
+} from "../../core/policy/policy-engine.ts";
 
 export const TELEGRAM_CALLBACK_MAX_BYTES = 64;
 export const TELEGRAM_CALLBACK_DEFAULT_TTL_SECONDS = 15 * 60; // 15 minutes (matches INTAKE_TIMEOUT_MS)
 export const TELEGRAM_MAX_BUTTONS_PER_ROW = 3;
+export const TELEGRAM_HOME_MAX_TOPICS = 6;
+export const TELEGRAM_DOUBLE_TAP_WINDOW_MS = 5_000;
+export const TELEGRAM_INPUT_PLACEHOLDER = "Tap a button, type, voice, or photo";
+
+export interface TelegramReplyKeyboardButton {
+  text: string;
+}
+
+export interface TelegramReplyKeyboardMarkup {
+  keyboard: TelegramReplyKeyboardButton[][];
+  resize_keyboard: true;
+  one_time_keyboard?: boolean;
+  is_persistent?: boolean;
+  input_field_placeholder?: string;
+}
+
+export interface TelegramReplyKeyboardRemove {
+  remove_keyboard: true;
+}
+
+export type TelegramOutboundReplyMarkup =
+  | TelegramReplyKeyboardMarkup
+  | TelegramReplyKeyboardRemove
+  | TelegramInlineKeyboardMarkup;
+
+export interface TelegramBotCommandDef {
+  readonly command: string;
+  readonly description: string;
+}
+
+/** Canonical Telegram Menu button commands registered via setMyCommands + setChatMenuButton. */
+export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommandDef[] = [
+  { command: "menu", description: "Show main help topics" },
+  { command: "human", description: "Talk to a colleague" },
+  { command: "language", description: "Language information" },
+  { command: "status", description: "Check your current request status" },
+];
+
+export const TELEGRAM_MAIN_MENU_TEXT =
+  "Choose a topic below, or type, send a voice note, or send a photo. Tap Talk to a person anytime.";
+
+export const TELEGRAM_STALE_CHOICE_TEXT =
+  "That choice is no longer active. Choose a topic below or write your question in one sentence.";
+
+export const TELEGRAM_LANGUAGE_NOTICE_TEXT =
+  "Automated answers are currently in English only. A coordinator will help you in your language. Write your question here or tap Talk to a person.";
+
+export const TELEGRAM_LOCALIZATION_GAP_LOCALES = ["nl", "pl", "ro", "lv"] as const;
 
 const CALLBACK_VERSION = "wd1";
 const SIGNATURE_HEX_LEN = 20; // 80-bit truncated HMAC tag, keeps callback_data <= 44 bytes
@@ -578,4 +639,342 @@ export function buildTelegramInlineKeyboardForOutbound(input: {
     }
   }
   return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Reply-Keyboard Layouts (Spec 006 Slice 6B FR-023 — Worker-Facing UX)
+// ---------------------------------------------------------------------------
+
+export const REPLY_BTN = {
+  // Home (max 6 existing topics/actions only)
+  pay: "💰 Pay",
+  sick: "🤒 Sick",
+  housing: "🏠 Housing",
+  transport: "🚌 Transport",
+  contract: "📄 Contract",
+  human: "👤 Talk to a person",
+  // Clarifying: General
+  schedule: "🗓️ Schedule",
+  other: "❓ Other",
+  // Clarifying: Pay
+  pay_day: "📅 Pay day",
+  payslip: "🧾 Payslip",
+  holiday_pay: "🌴 Holiday pay",
+  tax_discount: "🏷️ Tax discount",
+  // Clarifying: Housing
+  check_in: "🔑 Check-in",
+  keys_access: "🚪 Keys / access",
+  repair: "🔧 Repair",
+  // Clarifying: Transport
+  get_to_work: "🚌 Get to work",
+  missed_pickup: "⏰ Missed pickup",
+  // Clarifying: Schedule
+  first_day: "🎒 First day",
+  shifts_time_off: "🗓️ Shifts / time off",
+  // After FAQ
+  solved: "✅ Solved",
+  wrong_answer: "❌ Wrong answer",
+  // Navigation (always available on sub-screens)
+  back: "⬅️ Back",
+  main_menu: "🏠 Main menu",
+} as const;
+
+function makeReplyKeyboard(rows: readonly (readonly string[])[]): TelegramReplyKeyboardMarkup {
+  const keyboard = rows.map((row) => {
+    if (row.length === 0 || row.length > TELEGRAM_MAX_BUTTONS_PER_ROW) {
+      throw new Error(`telegram_reply_keyboard_row_exceeds_max_${TELEGRAM_MAX_BUTTONS_PER_ROW}`);
+    }
+    return row.map((text) => ({ text }));
+  });
+  return {
+    keyboard,
+    resize_keyboard: true,
+    one_time_keyboard: false,
+    is_persistent: true,
+    input_field_placeholder: TELEGRAM_INPUT_PLACEHOLDER,
+  };
+}
+
+export function buildRemoveReplyKeyboard(): TelegramReplyKeyboardRemove {
+  return { remove_keyboard: true };
+}
+
+export function buildMainMenuReplyKeyboard(): TelegramReplyKeyboardMarkup {
+  return makeReplyKeyboard([
+    [REPLY_BTN.pay, REPLY_BTN.sick, REPLY_BTN.housing],
+    [REPLY_BTN.transport, REPLY_BTN.contract, REPLY_BTN.human],
+  ]);
+}
+
+export function buildAfterFaqReplyKeyboard(): TelegramReplyKeyboardMarkup {
+  return makeReplyKeyboard([
+    [REPLY_BTN.solved, REPLY_BTN.wrong_answer],
+    [REPLY_BTN.back, REPLY_BTN.main_menu, REPLY_BTN.human],
+  ]);
+}
+
+const CLARIFYING_REPLY_ROWS_BY_CARD_ID: Readonly<
+  Record<ClarifyingKeyboardCardId, readonly (readonly string[])[]>
+> = {
+  "INTAKE-CLARIFY-GENERAL-V1": [
+    [REPLY_BTN.pay, REPLY_BTN.housing, REPLY_BTN.transport],
+    [REPLY_BTN.schedule, REPLY_BTN.other],
+    [REPLY_BTN.back, REPLY_BTN.main_menu, REPLY_BTN.human],
+  ],
+  "INTAKE-CLARIFY-PAY-V1": [
+    [REPLY_BTN.pay_day, REPLY_BTN.payslip],
+    [REPLY_BTN.holiday_pay, REPLY_BTN.tax_discount],
+    [REPLY_BTN.other, REPLY_BTN.human],
+    [REPLY_BTN.back, REPLY_BTN.main_menu],
+  ],
+  "INTAKE-CLARIFY-HOUSING-V1": [
+    [REPLY_BTN.check_in, REPLY_BTN.keys_access],
+    [REPLY_BTN.repair, REPLY_BTN.other],
+    [REPLY_BTN.back, REPLY_BTN.main_menu, REPLY_BTN.human],
+  ],
+  "INTAKE-CLARIFY-TRANSPORT-V1": [
+    [REPLY_BTN.get_to_work, REPLY_BTN.missed_pickup],
+    [REPLY_BTN.other, REPLY_BTN.human],
+    [REPLY_BTN.back, REPLY_BTN.main_menu],
+  ],
+  "INTAKE-CLARIFY-SCHEDULE-V1": [
+    [REPLY_BTN.first_day, REPLY_BTN.shifts_time_off],
+    [REPLY_BTN.other, REPLY_BTN.human],
+    [REPLY_BTN.back, REPLY_BTN.main_menu],
+  ],
+};
+
+export function buildClarifyingReplyKeyboard(cardId: ClarifyingKeyboardCardId): TelegramReplyKeyboardMarkup {
+  return makeReplyKeyboard(CLARIFYING_REPLY_ROWS_BY_CARD_ID[cardId]);
+}
+
+/**
+ * Resolves the fresh ReplyKeyboardMarkup or explicit ReplyKeyboardRemove for EVERY outbound
+ * Telegram message (never leaves a stale keyboard attached).
+ */
+export function buildTelegramReplyMarkupForOutbound(input: {
+  kind: string;
+  idempotencyKey: string;
+  text: string;
+}): TelegramReplyKeyboardMarkup | TelegramReplyKeyboardRemove {
+  if (input.kind === "human" || input.kind === "safety") {
+    return buildRemoveReplyKeyboard();
+  }
+  if (input.idempotencyKey.startsWith("tg:optout:")) {
+    return buildRemoveReplyKeyboard();
+  }
+  if (input.kind === "faq") {
+    return buildAfterFaqReplyKeyboard();
+  }
+  if (input.kind === "follow_up" || input.kind === "acknowledgment") {
+    if (
+      input.idempotencyKey.startsWith("tg:disclosure:") ||
+      input.idempotencyKey.startsWith("tg:menu:") ||
+      input.idempotencyKey.startsWith("tg:cb_solved:") ||
+      input.idempotencyKey.startsWith("tg:lang:") ||
+      input.idempotencyKey.startsWith("tg:stale:") ||
+      input.idempotencyKey.startsWith("tg:status:idle:")
+    ) {
+      return buildMainMenuReplyKeyboard();
+    }
+    const clarifyCardId = resolveClarifyingCardIdFromPrompt(input.text);
+    if (clarifyCardId) {
+      return buildClarifyingReplyKeyboard(clarifyCardId);
+    }
+  }
+  return buildRemoveReplyKeyboard();
+}
+
+// ---------------------------------------------------------------------------
+// Typed / Reply-Button Equivalence & Menu Command Normalization
+// ---------------------------------------------------------------------------
+
+export type TelegramWorkerChoiceResolution =
+  | { kind: "nav_back"; buttonKey: "nav_back" }
+  | { kind: "nav_menu"; buttonKey: "nav_menu" }
+  | { kind: "cmd_language"; buttonKey: "cmd_language" }
+  | { kind: "cmd_status"; buttonKey: "cmd_status" }
+  | { kind: "faq_solved"; buttonKey: "faq_solved" }
+  | { kind: "other_choice"; buttonKey: "other_choice"; routingText: string }
+  | { kind: "route_text"; buttonKey: string; routingText: string; allowDoubleTapBypass?: boolean };
+
+function normalizeChoiceKey(raw: string): string {
+  return raw
+    .trim()
+    // Strip leading emojis / pictographs / variation selectors so typed "Pay day" === tapped "📅 Pay day".
+    .replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchSlashCommand(raw: string, cmd: string): boolean {
+  const re = new RegExp(`^\\/${cmd}(?:@[a-z0-9_]+)?(?:\\s|$)`, "i");
+  return re.test(raw.trim());
+}
+
+const CHOICE_LOOKUP: Readonly<Record<string, TelegramWorkerChoiceResolution>> = {
+  // Navigation
+  "back": { kind: "nav_back", buttonKey: "nav_back" },
+  "main menu": { kind: "nav_menu", buttonKey: "nav_menu" },
+  "menu": { kind: "nav_menu", buttonKey: "nav_menu" },
+  // After FAQ
+  "solved": { kind: "faq_solved", buttonKey: "faq_solved" },
+  "wrong answer": { kind: "route_text", buttonKey: "wrong_answer", routingText: "wrong answer" },
+  // Human escape
+  "talk to a person": { kind: "route_text", buttonKey: "human", routingText: "human" },
+  "still need human": { kind: "route_text", buttonKey: "human", routingText: "human" },
+  "human": { kind: "route_text", buttonKey: "human", routingText: "human" },
+  // Home topics
+  "pay": { kind: "route_text", buttonKey: "m_pay", routingText: "I have a question about pay" },
+  "sick": { kind: "route_text", buttonKey: "m_sick", routingText: "I am sick", allowDoubleTapBypass: true },
+  "housing": { kind: "route_text", buttonKey: "m_housing", routingText: "I have a question about housing" },
+  "transport": { kind: "route_text", buttonKey: "m_transport", routingText: "I have a question about transport" },
+  "contract": { kind: "route_text", buttonKey: "m_contract", routingText: "I have a question about my contract" },
+  "schedule": { kind: "route_text", buttonKey: "c_gen_sch", routingText: "I have a question about my schedule" },
+  // Pay sub-choices (exact approved FAQ aliases)
+  "pay day": { kind: "route_text", buttonKey: "c_pay_day", routingText: "when do I get paid" },
+  "payday": { kind: "route_text", buttonKey: "c_pay_day", routingText: "when do I get paid" },
+  "payslip": { kind: "route_text", buttonKey: "c_pay_slip", routingText: "where is my payslip" },
+  "holiday pay": { kind: "route_text", buttonKey: "c_pay_hol", routingText: "holiday pay" },
+  "tax discount": { kind: "route_text", buttonKey: "c_pay_tax", routingText: "tax discount" },
+  // Housing sub-choices
+  "check-in": { kind: "route_text", buttonKey: "c_hsg_in", routingText: "housing check in time" },
+  "check in": { kind: "route_text", buttonKey: "c_hsg_in", routingText: "housing check in time" },
+  "keys / access": { kind: "route_text", buttonKey: "c_hsg_keys", routingText: "I need help with housing keys or access" },
+  "repair": { kind: "route_text", buttonKey: "c_hsg_fix", routingText: "I need help with a housing repair" },
+  // Transport sub-choices
+  "get to work": { kind: "route_text", buttonKey: "c_tr_work", routingText: "I have a question about getting to work" },
+  "missed pickup": { kind: "route_text", buttonKey: "c_tr_miss", routingText: "pickup has not arrived" },
+  // Schedule sub-choices
+  "first day": { kind: "route_text", buttonKey: "c_sch_day1", routingText: "what to bring first day" },
+  "shifts / time off": { kind: "route_text", buttonKey: "c_sch_shift", routingText: "I have a question about shifts or time off" },
+  // Other (context-checked in ingress)
+  "other": { kind: "other_choice", buttonKey: "other_choice", routingText: "My question is about something else" },
+};
+
+/**
+ * Resolves a Telegram Menu slash command or reply-keyboard/typed button choice cleanly
+ * with exact typed/button equivalence. Returns null for normal free-text messages.
+ */
+export function resolveTelegramWorkerChoice(rawText: string): TelegramWorkerChoiceResolution | null {
+  const trimmed = String(rawText ?? "").trim();
+  if (!trimmed) return null;
+  if (matchSlashCommand(trimmed, "menu")) return { kind: "nav_menu", buttonKey: "nav_menu" };
+  if (matchSlashCommand(trimmed, "human")) return { kind: "route_text", buttonKey: "human", routingText: "human" };
+  if (matchSlashCommand(trimmed, "language")) return { kind: "cmd_language", buttonKey: "cmd_language" };
+  if (matchSlashCommand(trimmed, "status")) return { kind: "cmd_status", buttonKey: "cmd_status" };
+
+  const key = normalizeChoiceKey(trimmed);
+  if (!key) return null;
+  return CHOICE_LOOKUP[key] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Scannable Low-Literacy Telegram HTML Formatting (Adapter Boundary Only)
+// ---------------------------------------------------------------------------
+
+export interface FormattedTelegramMessage {
+  text: string;
+  parse_mode?: "HTML";
+}
+
+function escapeTelegramHtml(raw: string): string {
+  return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Highlights ONLY concrete date/time/amount/emergency/core-action tokens inside already-escaped text.
+ * Never bolds whole paragraphs and never invents any new facts or policy.
+ */
+function emphasizeKeyTokens(escaped: string): string {
+  return escaped
+    .replace(/\b(\d{1,2}:\d{2})\b/g, "<b>$1</b>")
+    .replace(/\b(112)\b/g, "<b>$1</b>")
+    .replace(/\b(STOP)\b/g, "<b>$1</b>")
+    .replace(/\b(Talk to a person)\b/g, "<b>$1</b>")
+    .replace(/(€\s?\d+(?:[.,]\d{1,2})?)/g, "<b>$1</b>");
+}
+
+function resolveHeroLine(input: { text: string; kind: string; idempotencyKey: string }): string | null {
+  const t = input.text.trim();
+  const key = input.idempotencyKey;
+  if (input.kind === "safety" || t === SAFETY_112_NOTICE_TEXT) {
+    return "🚨 <b>Emergency — Call 112 now</b>";
+  }
+  if (key.startsWith("tg:disclosure:")) {
+    return "👋 <b>Flextalent4U Worker Help</b>";
+  }
+  if (key.startsWith("tg:menu:")) {
+    return "🏠 <b>Main menu</b>";
+  }
+  if (key.startsWith("tg:cb_solved:")) {
+    return "✅ <b>Marked as solved</b>";
+  }
+  if (key.startsWith("tg:status:")) {
+    return "📋 <b>Request status</b>";
+  }
+  if (key.startsWith("tg:lang:")) {
+    return "🌐 <b>Language</b>";
+  }
+  if (key.startsWith("tg:stale:")) {
+    return "ℹ️ <b>Old choice</b>";
+  }
+  if (input.kind === "faq") {
+    const low = t.toLowerCase();
+    if (low.includes("payslip") || low.includes("documents")) return "🧾 <b>Payslip</b>";
+    if (low.includes("vakantiegeld") || low.includes("holiday allowance")) return "🌴 <b>Holiday pay</b>";
+    if (low.includes("loonheffingskorting") || low.includes("tax")) return "🏷️ <b>Tax discount</b>";
+    if (low.includes("reserveringen") || low.includes("saved")) return "💰 <b>Saved-up pay</b>";
+    if (low.includes("check-in") || low.includes("housing")) return "🔑 <b>Housing check-in</b>";
+    if (low.includes("first day")) return "🎒 <b>First day</b>";
+    if (low.includes("bsn")) return "🪪 <b>BSN number</b>";
+    if (low.includes("paid") || low.includes("pay")) return "📅 <b>Pay day</b>";
+    return "✅ <b>Approved answer</b>";
+  }
+  if (input.kind === "follow_up" || resolveClarifyingCardIdFromPrompt(t)) {
+    return "❓ <b>Quick question</b>";
+  }
+  if (t === SICK_CASE_NOTICE_TEXT) {
+    return "🤒 <b>Sick report received</b>";
+  }
+  if (t === ATTACHMENT_NOTICE_TEXT.en || t === ATTACHMENT_NOTICE_TEXT.nl) {
+    return "📎 <b>Attachment received</b>";
+  }
+  if (t === ENGLISH_ONLY_NOTICE_TEXT) {
+    return "🌐 <b>Language</b>";
+  }
+  if (t === CORRECTION_HANDOFF_NOTICE_TEXT) {
+    return "🔄 <b>Sent to a colleague</b>";
+  }
+  if (t === HUMAN_HANDOFF_NOTICE_TEXT || t === NEW_CASE_NOTICE_TEXT || t === SYNTHETIC_PAYROLL_ACK_TEXT) {
+    return "👤 <b>Sent to a colleague</b>";
+  }
+  return "ℹ️ <b>Update</b>";
+}
+
+/**
+ * Formats worker-facing Telegram bot messages with a bold hero first line, short scannable body,
+ * consistent icons, and bolding limited strictly to date/time/amount/case/core action.
+ * Staff replies (kind="human") and STOP opt-out confirmations pass through plain & untouched.
+ */
+export function formatTelegramWorkerMessage(input: {
+  text: string;
+  kind: string;
+  idempotencyKey: string;
+}): FormattedTelegramMessage {
+  const raw = String(input.text ?? "").trim();
+  if (!raw) return { text: "" };
+  if (input.kind === "human" || input.idempotencyKey.startsWith("tg:optout:")) {
+    return { text: raw };
+  }
+  const hero = resolveHeroLine(input);
+  const body = emphasizeKeyTokens(escapeTelegramHtml(raw));
+  if (!hero) {
+    return { text: body, parse_mode: "HTML" };
+  }
+  return {
+    text: `${hero}\n\n${body}`,
+    parse_mode: "HTML",
+  };
 }

@@ -26,8 +26,8 @@ import {
 import { verifySignature } from "./adapter/meta/signature.ts";
 import { loadTelegramConfigFromEnv, parseTelegramEnabled } from "./adapter/telegram/config.ts";
 import {
-  buildTelegramInlineKeyboardForOutbound,
-  deriveTelegramCallbackSecret,
+  buildTelegramReplyMarkupForOutbound,
+  formatTelegramWorkerMessage,
 } from "./adapter/telegram/telegram-buttons.ts";
 import {
   TELEGRAM_DISCLOSURE_TEXT,
@@ -48,6 +48,7 @@ import {
   getTelegramAutomationControlState,
   getTelegramCallbackFreshnessState,
   getTelegramChatId,
+  getTelegramConversationStatusSummary,
   getTelegramRouteState,
   getTelegramUpdateReceipt,
   hasTelegramCallbackDedupeReceipt,
@@ -77,6 +78,10 @@ import {
 } from "./core/ai/classifier-runtime.ts";
 import type { LlmBridgeHub } from "./core/ai/remote-bridge.ts";
 import { isAutomationEnabled } from "./core/cases/controls.ts";
+import {
+  cancelPrecaseClarifySessionForConversation,
+  getActiveIntakeSessionForConversation,
+} from "./core/intake/intake-store.ts";
 import { ensureFaqCardsTable, listRoutingFaqCards } from "./core/cases/faq-store.ts";
 import type { CaseIntakeCheckpoint } from "./core/cases/lifecycle.ts";
 import { parseIntakeConversationEnabled } from "./core/intake/intake-cards.ts";
@@ -270,10 +275,10 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
   telegramServer: Server;
   telegramSender: OutboundSender;
   retryPendingDisclosures: () => Promise<{ attempted: number; delivered: number; failed: number }>;
+  syncBotMenuCommands: () => Promise<boolean>;
 } {
   const now = options.now ?? (() => new Date());
   const conversationLock = options.conversationLock ?? new TelegramConversationLock();
-  const callbackSigningSecret = deriveTelegramCallbackSecret(options.webhookSecret, options.workerRefSalt);
   const callbackResponder = createTelegramCallbackResponder({
     botToken: options.botToken,
     apiBaseUrl: options.apiBaseUrl,
@@ -294,19 +299,17 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
   };
   const telegramSender = createTelegramOutboundSender({
     ...sharedOutboundConfig,
-    inlineKeyboardForReply: (req) =>
-      buildTelegramInlineKeyboardForOutbound({
-        signingSecret: callbackSigningSecret,
-        scope: {
-          environment: req.environment === "local" ? "local" : "staging",
-          inboxId: req.inbox_id,
-          workerRef: req.worker_ref,
-          conversationId: req.conversation_id,
-        },
+    replyMarkupForReply: (req) =>
+      buildTelegramReplyMarkupForOutbound({
         kind: req.kind,
         idempotencyKey: req.idempotency_key,
         text: req.text,
-        issuedAt: now(),
+      }),
+    formatMessage: (req) =>
+      formatTelegramWorkerMessage({
+        kind: req.kind,
+        idempotencyKey: req.idempotency_key,
+        text: req.text,
       }),
   });
   const telegramOptOutSender = createTelegramOptOutConfirmationSender({
@@ -361,6 +364,12 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       recordCallbackReceipt: (input) => recordTelegramCallbackReceipt(options.db, input),
       getAutomationControlState: (lookup) => getTelegramAutomationControlState(options.db, lookup),
       getCallbackFreshnessState: (lookup) => getTelegramCallbackFreshnessState(options.db, lookup),
+      cancelPrecaseClarifySession: (input) => cancelPrecaseClarifySessionForConversation(options.db, input),
+      hasActiveClarifySession: async ({ conversationId }) => {
+        const active = await getActiveIntakeSessionForConversation(options.db, conversationId);
+        return Boolean(active && active.session.mode === "clarify_for_faq");
+      },
+      getConversationStatusSummary: (lookup) => getTelegramConversationStatusSummary(options.db, lookup),
       answerCallbackQuery: (input) => callbackResponder.answerCallbackQuery(input),
       clearInlineKeyboard: (input) => callbackResponder.clearInlineKeyboard(input),
       editMessageSelected: (input) => callbackResponder.editMessageSelected(input),
@@ -419,7 +428,12 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
       now,
     });
 
-  return { telegramServer, telegramSender, retryPendingDisclosures };
+  return {
+    telegramServer,
+    telegramSender,
+    retryPendingDisclosures,
+    syncBotMenuCommands: () => callbackResponder.syncBotMenuCommands(),
+  };
 }
 
 function routeOutboundByConversation(
@@ -852,6 +866,7 @@ async function main(): Promise<void> {
     telegramServer = tgBuilt.telegramServer;
     telegramSender = tgBuilt.telegramSender;
     telegramRetryDisclosures = tgBuilt.retryPendingDisclosures;
+    void tgBuilt.syncBotMenuCommands().catch(() => {});
   }
 
   const wahaDispatchChannels: DispatchChannelTarget[] = [{ channel: "whatsapp", sender: wahaSender }];

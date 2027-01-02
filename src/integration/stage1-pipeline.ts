@@ -1230,9 +1230,12 @@ export function createStage1InboundSink(
         : null;
 
     // 2. ONE central pure deterministic gate (identical for Turn 1 and Turn 2).
+    // If a Telegram reply-keyboard button provided canonical routingText, route using it while
+    // keeping transcript.body verbatim in desk_transcripts (typed/button equivalence + verbatim Desk history).
+    const routingInputText = (sinkInput as TelegramInboundSinkInput).routingText ?? transcript?.body ?? "";
     const det = evaluateDeterministicStage({
       event: toNormalizedEvent(event),
-      rawText: transcript?.body ?? "",
+      rawText: routingInputText,
       context: normalizedContext,
       cards: activeCards,
       globalAutomationEnabled,
@@ -1554,6 +1557,10 @@ export function createStage1TelegramIngress(
     recordCallbackReceipt: deps.recordCallbackReceipt,
     getAutomationControlState: deps.getAutomationControlState,
     getCallbackFreshnessState: deps.getCallbackFreshnessState,
+    cancelPrecaseClarifySession: deps.cancelPrecaseClarifySession,
+    hasActiveClarifySession: deps.hasActiveClarifySession,
+    getConversationStatusSummary: deps.getConversationStatusSummary,
+    doubleTapWindowMs: deps.doubleTapWindowMs,
     answerCallbackQuery: deps.answerCallbackQuery,
     clearInlineKeyboard: deps.clearInlineKeyboard,
     editMessageSelected: deps.editMessageSelected,
