@@ -287,3 +287,59 @@ test("Spec 006 Slice 6A (T009): dynamic protocolVersion 1 (8-field) vs 2 (9-fiel
     },
   );
 });
+
+test("Spec 006 Slice 6A (B1): v1 schema and SYSTEM_PROMPT_V1 strictly exclude v2-only ppe/low_confidence/topic_card_mismatch/correction_detected", async () => {
+  const { buildClassifierJsonSchema, SYSTEM_PROMPT_V1 } = await import("./ollama-provider.ts");
+  const v1Schema = buildClassifierJsonSchema(["FAQ-PAYSLIP-LOCATION"], 1);
+  const v2Schema = buildClassifierJsonSchema(["FAQ-PAYSLIP-LOCATION"], 2);
+
+  assert.equal(v1Schema.required.includes("confidence"), false);
+  assert.equal(v1Schema.properties.topic.enum.includes("ppe"), false, "v1 schema must exclude ppe topic");
+  assert.equal(v1Schema.properties.topic.enum.includes("other"), true, "v1 schema must retain other topic");
+  for (const v2OnlyReason of ["low_confidence", "topic_card_mismatch", "correction_detected"]) {
+    assert.equal(
+      v1Schema.properties.reason_code.enum.includes(v2OnlyReason),
+      false,
+      `v1 schema must exclude v2-only reason_code '${v2OnlyReason}'`,
+    );
+    assert.equal(
+      v2Schema.properties.reason_code.enum.includes(v2OnlyReason),
+      true,
+      `v2 schema must include '${v2OnlyReason}'`,
+    );
+    assert.equal(SYSTEM_PROMPT_V1.includes(v2OnlyReason), false, `SYSTEM_PROMPT_V1 must not mention '${v2OnlyReason}'`);
+  }
+  assert.equal(SYSTEM_PROMPT_V1.includes("topic='ppe'"), false, "SYSTEM_PROMPT_V1 must not instruct topic='ppe'");
+  assert.equal(SYSTEM_PROMPT_V1.includes("topic='other'"), true, "SYSTEM_PROMPT_V1 must map PPE to topic='other'");
+
+  // v1 provider rejects v2-only topic='ppe' or reason_code='low_confidence' cleanly (bad_shape -> null)
+  for (const badV1 of [
+    {
+      type: "personal_case",
+      topic: "ppe",
+      card_id: null,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "no_matching_card",
+    },
+    {
+      type: "unknown",
+      topic: "other",
+      card_id: null,
+      needs_intake: false,
+      intake_question_id: null,
+      language: "en",
+      risk_flags: [],
+      reason_code: "low_confidence",
+    },
+  ]) {
+    await withServer((_req, res) => reply(res, badV1), async (url) => {
+      const logs: OllamaLogEntry[] = [];
+      const out = await createOllamaProvider({ baseUrl: url, model: "qwen3:8b", protocolVersion: 1, log: (e) => logs.push(e) }).classify(input);
+      assert.equal(out, null);
+      assert.equal(logs[0]!.outcome, "bad_shape");
+    });
+  }
+});

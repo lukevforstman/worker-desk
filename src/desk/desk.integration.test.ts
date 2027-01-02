@@ -1364,6 +1364,70 @@ test("Spec 006 Slice 6A (T010): bot-only & case-linked bot unknown replies, I7 R
       200,
     );
 
+    // B2 real PG regression: staff unknown reply (kind='human', staff_reply_trigger NOT in persistence_case_events)
+    // MUST count toward unknown_count but MUST NEVER inflate bot_only_unknown_count in Desk runtime OR Admin health!
+    const { collectAdminHealthSnapshot } = await import("./admin-health.ts");
+    const staffUnkEvId = "cccccccc-1111-4111-8111-000000000001";
+    const staffUnkActId = "cccccccc-1111-4111-8111-000000000002";
+    const staffUnkEffId = "cccccccc-1111-4111-8111-000000000003";
+    await db.insertInto("persistence_events").values({
+      event_id: staffUnkEvId,
+      environment: "local",
+      inbox_id: inbox.inbox_id,
+      worker_ref: "worker:tg_pay_unk_6a",
+      conversation_id: payConvId,
+      dedupe_key: `local:${inbox.inbox_id}:staff-reply-unk-b2`,
+      envelope: JSON.stringify({ event_id: staffUnkEvId, kind: "staff_reply_trigger", case_id: payCaseId, received_at: "2027-01-01T20:57:00.000Z" }),
+    }).execute();
+    await db.insertInto("persistence_decisions").values({
+      action_id: staffUnkActId,
+      event_id: staffUnkEvId,
+      envelope: JSON.stringify({
+        action_id: staffUnkActId,
+        event_id: staffUnkEvId,
+        conversation_id: payConvId,
+        source: "staff",
+        kind: "staff_reply",
+        text: "Staff human reply whose delivery went unknown.",
+      }),
+    }).execute();
+    await db.insertInto("persistence_effects").values({
+      event_id: staffUnkEvId,
+      action_id: staffUnkActId,
+      kind: "reply",
+      effect_id: staffUnkEffId,
+      idempotency_key: `staff_reply:${staffUnkEffId}`,
+      envelope: JSON.stringify({
+        reply_id: staffUnkEffId,
+        conversation_id: payConvId,
+        source_event_id: staffUnkEvId,
+        case_id: payCaseId,
+        action_id: staffUnkActId,
+        idempotency_key: `staff_reply:${staffUnkEffId}`,
+        kind: "human",
+        faq: null,
+        actor: "staff-joost",
+        state: "unknown",
+        provider_message_id: null,
+        history: [{ state: "pending", source: "staff", at: "2027-01-01T20:57:00.000Z" }, { state: "unknown", source: "dispatch", at: "2027-01-01T20:57:15.000Z" }],
+        created_at: "2027-01-01T20:57:00.000Z",
+      }),
+    }).execute();
+
+    const b2DeskState = await apiReq(baseUrl, "/api/cases", { cookie: joost });
+    const b2DeskDispatch = (b2DeskState.json.runtime_status as { dispatch: { unknown_count: number; bot_only_unknown_count: number } }).dispatch;
+    assert.ok(b2DeskDispatch.unknown_count >= 1, "Staff human unknown reply must be counted in unknown_count");
+    assert.equal(b2DeskDispatch.bot_only_unknown_count, 0, "Staff human unknown reply (kind='human') must NEVER inflate Desk bot_only_unknown_count");
+
+    const b2AdminSnap = await collectAdminHealthSnapshot({
+      db,
+      environment: "local",
+      appRoot: process.cwd(),
+      env: { WORKER_DESK_ENV: "local" },
+    });
+    assert.ok((b2AdminSnap.dispatch.unknown_count ?? 0) >= 1, "Staff human unknown reply must be counted in Admin unknown_count");
+    assert.equal(b2AdminSnap.dispatch.bot_only_unknown_count, 0, "Staff human unknown reply (kind='human') must NEVER inflate Admin bot_only_unknown_count");
+
     // 6. GET /api/conversations exposes automation_enabled boolean
     const convsRes = await apiReq(baseUrl, "/api/conversations", { cookie: joost });
     assert.equal(convsRes.status, 200);

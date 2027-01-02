@@ -3,7 +3,7 @@
 // - Bearer token strictly from env (LLM_BRIDGE_TOKEN >= 16 chars), verified via timingSafeEqual(sha256).
 // - Ephemeral in-memory job queue ONLY (no new DB table, no worker text persisted to disk/DB/logs).
 // - Raw worker text is purged immediately on result submission, timeout, or expiry.
-// - Server re-validates every daemon result through strict 8-field parseClassification() + closed card list.
+// - Server re-validates every daemon result through strict 9-field parseClassification() + closed card list (with fail-closed v1 8-field compatibility).
 // - Fail-closed: PC offline/stale, timeout, queue full, or bad JSON/shape -> null (existing fallback, zero reply change).
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {

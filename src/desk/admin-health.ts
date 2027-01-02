@@ -743,6 +743,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
         const effRes = await sql<{
           state: string;
           channel: "telegram" | "whatsapp";
+          is_human: boolean;
           cnt: string;
           last_at: string | null;
           oldest_created_at: string | null;
@@ -750,6 +751,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           SELECT
             e.envelope->>'state' AS state,
             CASE WHEN ev.conversation_id LIKE 'conv_tg_%' THEN 'telegram' ELSE 'whatsapp' END AS channel,
+            (COALESCE(e.envelope->>'kind', '') = 'human') AS is_human,
             COUNT(*)::text AS cnt,
             MAX(COALESCE(e.envelope->'history'->-1->>'at', e.envelope->>'created_at')) AS last_at,
             MIN(e.envelope->>'created_at') AS oldest_created_at
@@ -758,12 +760,13 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           WHERE ev.environment = ${cfg.environment}
             AND e.kind = 'reply'
             AND e.envelope->>'state' IN ('pending', 'failed', 'unknown')
-          GROUP BY 1, 2
+          GROUP BY 1, 2, 3
         `.execute(cfg.db);
         let failed = 0;
         let failedTg = 0;
         let failedWa = 0;
         let unknown = 0;
+        let unknownNonHuman = 0;
         let pending = 0;
         let oldestPendingIso: string | null = null;
         for (const r of effRes.rows) {
@@ -775,6 +778,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
           } else if (r.state === "unknown") {
             unknown += n;
+            if (!r.is_human) unknownNonHuman += n;
             if (r.last_at && (!lastFailedAt || r.last_at > lastFailedAt)) lastFailedAt = r.last_at;
           } else if (r.state === "pending") {
             pending += n;
@@ -784,7 +788,7 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
           }
         }
         let botOnlyUnk = 0;
-        if (unknown > 0) {
+        if (unknownNonHuman > 0) {
           if (hasTables.rows[0]?.pce_exists) {
             const boRes = await sql<{ cnt: string }>`
               SELECT COUNT(*)::text AS cnt
@@ -794,11 +798,12 @@ export async function collectAdminHealthSnapshot(cfg: AdminHealthConfig): Promis
               WHERE ev.environment = ${cfg.environment}
                 AND e.kind = 'reply'
                 AND e.envelope->>'state' = 'unknown'
+                AND COALESCE(e.envelope->>'kind', '') <> 'human'
                 AND pce.case_id IS NULL
             `.execute(cfg.db);
             botOnlyUnk = Number(boRes.rows[0]?.cnt ?? "0");
           } else {
-            botOnlyUnk = unknown;
+            botOnlyUnk = unknownNonHuman;
           }
         }
         outboxErrorsStatus = "ok";
@@ -1128,33 +1133,42 @@ export async function collectDeskRuntimeStatus(cfg: {
   let deskBotOnlyUnknownCount: number | null = null;
   const timerSnap = cfg.dispatchTimerTelemetry?.snapshot();
   try {
-    const effRes = await sql<{ state: string; channel: "telegram" | "whatsapp"; cnt: string }>`
+    const effRes = await sql<{
+      state: string;
+      channel: "telegram" | "whatsapp";
+      is_human: boolean;
+      cnt: string;
+    }>`
       SELECT
         e.envelope->>'state' AS state,
         CASE WHEN ev.conversation_id LIKE 'conv_tg_%' THEN 'telegram' ELSE 'whatsapp' END AS channel,
+        (COALESCE(e.envelope->>'kind', '') = 'human') AS is_human,
         COUNT(*)::text AS cnt
       FROM persistence_effects e
       JOIN persistence_events ev ON ev.event_id = e.event_id
       WHERE ev.environment = ${cfg.environment}
         AND e.kind = 'reply'
         AND e.envelope->>'state' IN ('pending', 'failed', 'unknown')
-      GROUP BY 1, 2
+      GROUP BY 1, 2, 3
     `.execute(cfg.db);
     let pend = 0;
     let tgFail = 0;
     let waFail = 0;
     let unk = 0;
+    let unkNonHuman = 0;
     for (const r of effRes.rows) {
       const n = Number(r.cnt);
       if (r.state === "pending") pend += n;
-      else if (r.state === "unknown") unk += n;
-      else if (r.state === "failed") {
+      else if (r.state === "unknown") {
+        unk += n;
+        if (!r.is_human) unkNonHuman += n;
+      } else if (r.state === "failed") {
         if (r.channel === "telegram") tgFail += n;
         else waFail += n;
       }
     }
     let botOnlyUnk = 0;
-    if (unk > 0) {
+    if (unkNonHuman > 0) {
       const pceProbe = await sql<{ exists: boolean }>`
         SELECT to_regclass('public.persistence_case_events') IS NOT NULL AS exists
       `.execute(cfg.db);
@@ -1167,11 +1181,12 @@ export async function collectDeskRuntimeStatus(cfg: {
           WHERE ev.environment = ${cfg.environment}
             AND e.kind = 'reply'
             AND e.envelope->>'state' = 'unknown'
+            AND COALESCE(e.envelope->>'kind', '') <> 'human'
             AND pce.case_id IS NULL
         `.execute(cfg.db);
         botOnlyUnk = Number(boRes.rows[0]?.cnt ?? "0");
       } else {
-        botOnlyUnk = unk;
+        botOnlyUnk = unkNonHuman;
       }
     }
     pendingCount = pend;

@@ -1,7 +1,7 @@
 // Outbound-Only Local PC Qwen Shadow Daemon.
 // - Runs on Luke's PC alongside loopback Ollama (http://127.0.0.1:11434, model qwen3:8b).
 // - Polls Worker Desk VPS over outbound HTTPS ONLY (no inbound PC port, no public Ollama).
-// - Reuses the exact existing createOllamaProvider() (strict 8-field JSON schema + loopback guard + hard timeout).
+// - Reuses the exact existing createOllamaProvider() (dynamic v1 8-field / v2 9-field JSON schema + loopback guard + hard timeout).
 // - NEVER logs LLM_BRIDGE_TOKEN, Authorization headers, or raw worker message text.
 import { request as httpsRequest, type RequestOptions } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
@@ -457,7 +457,14 @@ export function createLocalQwenDaemon(config: LocalQwenDaemonConfig): LocalQwenD
       classification && negotiatedProtocolVersion === 1
         ? (() => {
             const { confidence: _omit, ...v1Payload } = classification;
-            return v1Payload;
+            const v1Topic = v1Payload.topic === "ppe" ? "other" : v1Payload.topic;
+            const v1ReasonCode =
+              v1Payload.reason_code === "low_confidence" ||
+              v1Payload.reason_code === "topic_card_mismatch" ||
+              v1Payload.reason_code === "correction_detected"
+                ? "no_matching_card"
+                : v1Payload.reason_code;
+            return { ...v1Payload, topic: v1Topic, reason_code: v1ReasonCode };
           })()
         : classification;
 

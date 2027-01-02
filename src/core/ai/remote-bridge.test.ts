@@ -865,4 +865,42 @@ test("Spec 006 Slice 6A (T009): PC bridge v1/v2 compatibility (old v1 daemon -> 
   assert.equal(tick.processed, true);
   assert.ok(postedClassification !== null);
   assert.equal("confidence" in postedClassification!, false, "v2 daemon must strip confidence when talking to old v1 VPS");
+
+  // B1: Also verify v2 daemon downgrades v2-only topic='ppe' -> 'other' and reason_code='low_confidence' -> 'no_matching_card' for old v1 VPS
+  postedClassification = null;
+  const ppeDaemon = createLocalQwenDaemon({
+    bridgeBaseUrl: "https://staging.example.invalid",
+    bridgeToken: VALID_TOKEN,
+    workerId: "luke-pc",
+    ollamaBaseUrl: "http://127.0.0.1:11434",
+    ollamaModel: "qwen3:8b",
+    ollamaTimeoutMs: 4000,
+    pollIntervalMs: 1000,
+    heartbeatIntervalMs: 10_000,
+    fetchImpl: v1MockFetch,
+    ollamaProvider: {
+      name: "ollama:qwen3:8b",
+      async classify() {
+        return {
+          type: "personal_case",
+          topic: "ppe",
+          card_id: null,
+          needs_intake: false,
+          intake_question_id: null,
+          language: "en",
+          risk_flags: [],
+          reason_code: "low_confidence",
+          confidence: 0.35,
+        };
+      },
+    },
+  });
+  await ppeDaemon.sendHeartbeat();
+  const ppeTick = await ppeDaemon.pollOnce();
+  assert.equal(ppeTick.processed, true);
+  const ppeWire = postedClassification as Record<string, unknown> | null;
+  assert.ok(ppeWire !== null);
+  assert.equal("confidence" in ppeWire, false);
+  assert.equal(ppeWire.topic, "other", "v1 wire payload must downgrade topic='ppe' to 'other'");
+  assert.equal(ppeWire.reason_code, "no_matching_card", "v1 wire payload must downgrade v2-only reason_code");
 });

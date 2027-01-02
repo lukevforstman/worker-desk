@@ -63,6 +63,22 @@ export const CLASSIFIER_TOPICS = [
 
 export type ClassifierTopic = (typeof CLASSIFIER_TOPICS)[number];
 
+/** Legacy v1 bridge topic enum (exact 12 topics supported by pre-Spec-006 v1 VPS, excluding 'ppe'). */
+export const CLASSIFIER_TOPICS_V1 = [
+  "pay",
+  "housing",
+  "transport",
+  "sick",
+  "safety",
+  "onboarding",
+  "bsn",
+  "greeting",
+  "human_handoff",
+  "contract",
+  "schedule",
+  "other",
+] as const;
+
 export const CLASSIFIER_LANGUAGES = [
   "en",
   "nl",
@@ -108,6 +124,23 @@ export const CLASSIFIER_REASON_CODES = [
 ] as const;
 
 export type ClassifierReasonCode = (typeof CLASSIFIER_REASON_CODES)[number];
+
+/** Legacy v1 bridge reason_code enum (exact 13 codes supported by pre-Spec-006 v1 VPS). */
+export const CLASSIFIER_REASON_CODES_V1 = [
+  "matched_approved_card",
+  "no_matching_card",
+  "ambiguous_intent_needs_intake",
+  "personal_dispute_or_request",
+  "safety_escalation",
+  "sick_privacy_escalation",
+  "human_requested",
+  "non_english_escalation",
+  "attachment_escalation",
+  "pii_escalation",
+  "greeting_only",
+  "prompt_injection_blocked",
+  "out_of_scope_topic",
+] as const;
 
 export const CLASSIFIER_INTAKE_QUESTION_IDS = [
   "INTAKE-CLARIFY-GENERAL-V1",
@@ -248,9 +281,11 @@ export type GuardedDecision =
 
 const VALID_TYPES = new Set<string>(CLASSIFIER_MESSAGE_TYPES);
 const VALID_TOPICS = new Set<string>(CLASSIFIER_TOPICS);
+const VALID_TOPICS_V1 = new Set<string>(CLASSIFIER_TOPICS_V1);
 const VALID_LANGUAGES = new Set<string>(CLASSIFIER_LANGUAGES);
 const VALID_RISK_FLAGS = new Set<string>(CLASSIFIER_RISK_FLAGS);
 const VALID_REASON_CODES = new Set<string>(CLASSIFIER_REASON_CODES);
+const VALID_REASON_CODES_V1 = new Set<string>(CLASSIFIER_REASON_CODES_V1);
 const VALID_INTAKE_IDS = new Set<string>(CLASSIFIER_INTAKE_QUESTION_IDS);
 const REQUIRED_KEYS_V1 = new Set<string>([
   "type",
@@ -324,10 +359,12 @@ export function parseClassification(
   }
 
   if (typeof type !== "string" || !VALID_TYPES.has(type)) return null;
-  if (typeof topic !== "string" || !VALID_TOPICS.has(topic)) return null;
+  if (typeof topic !== "string" || !(isV2Shape ? VALID_TOPICS : VALID_TOPICS_V1).has(topic)) return null;
   if (typeof needs_intake !== "boolean") return null;
   if (typeof language !== "string" || !VALID_LANGUAGES.has(language)) return null;
-  if (typeof reason_code !== "string" || !VALID_REASON_CODES.has(reason_code)) return null;
+  if (typeof reason_code !== "string" || !(isV2Shape ? VALID_REASON_CODES : VALID_REASON_CODES_V1).has(reason_code)) {
+    return null;
+  }
 
   if (!Array.isArray(risk_flags) || risk_flags.length > CLASSIFIER_RISK_FLAGS.length) {
     return null;
@@ -539,7 +576,7 @@ export async function evaluateWithModelGuardrails(
     };
   }
 
-  // 6. Strict 8-field JSON schema check (zero extra keys, zero free text, zero confidence trust)
+  // 6. Strict 9-field JSON schema check (zero extra keys, zero free text, finite veto-only confidence in [0, 1])
   const classification = parseClassification(rawClassification);
   if (!classification) {
     return {
