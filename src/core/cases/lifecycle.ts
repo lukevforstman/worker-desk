@@ -287,18 +287,33 @@ async function loadReplayReceipt(trx: Tx, event: NormalizedEvent): Promise<Multi
     .where("event_id", "=", existingEvent.event_id)
     .executeTakeFirstOrThrow();
 
-  const caseLink = await trx
-    .selectFrom("persistence_case_events")
-    .select(["case_id"])
-    .where("event_id", "=", existingEvent.event_id)
-    .executeTakeFirstOrThrow();
-
   const effectRows = await trx
     .selectFrom("persistence_effects")
     .select(["kind", "effect_id"])
     .where("event_id", "=", existingEvent.event_id)
     .orderBy("kind", "asc")
     .execute();
+
+  const caseLink = await trx
+    .selectFrom("persistence_case_events")
+    .select(["case_id"])
+    .where("event_id", "=", existingEvent.event_id)
+    .executeTakeFirst();
+
+  if (!caseLink) {
+    const replyEff = effectRows.find((r) => r.kind === "reply");
+    if (replyEff) {
+      return {
+        status: "replay",
+        converged: false,
+        event_id: existingEvent.event_id,
+        action_id: decision.action_id,
+        effect: { kind: "reply", id: replyEff.effect_id },
+        effects: [{ kind: "reply", id: replyEff.effect_id }],
+      };
+    }
+    throw new PersistenceRejected("references");
+  }
 
   const hasCreatedCaseEffect = effectRows.some((r) => r.kind === "case");
   const effects: Array<{ kind: EffectKind; id: string }> = [{ kind: "case", id: caseLink.case_id }];

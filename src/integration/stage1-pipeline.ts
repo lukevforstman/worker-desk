@@ -1117,6 +1117,7 @@ async function findRecentUnsolvedFaqContext(
     environment: Environment;
     inboxId: string;
     conversationId: string;
+    dedupeKey: string;
     now: Date;
     activeCards: readonly RoutingCard[];
   },
@@ -1130,6 +1131,7 @@ async function findRecentUnsolvedFaqContext(
     WHERE ev.environment = ${input.environment}
       AND ev.inbox_id = ${input.inboxId}
       AND ev.conversation_id = ${input.conversationId}
+      AND ev.dedupe_key <> ${input.dedupeKey}
       AND pe.kind = 'reply'
       AND pe.envelope->>'kind' = 'faq'
       AND pe.envelope->>'state' IN ('pending', 'sending', 'accepted', 'sent', 'delivered', 'read', 'unknown')
@@ -1221,6 +1223,7 @@ export function createStage1InboundSink(
             environment: event.environment,
             inboxId: event.inbox_id,
             conversationId: event.conversation_id,
+            dedupeKey: event.dedupe_key,
             now: currentNow,
             activeCards,
           })
