@@ -2624,9 +2624,28 @@ test("Telegram LIVE inline buttons end-to-end (real PG 18.7): menu -> clarifying
     },
   };
 
+  const e2eCards: RoutingCard[] = [
+    ...cards,
+    {
+      card_id: "FAQ-PAY-DAY",
+      sup_id: "SUP-01",
+      version: 1,
+      locale: "en",
+      environment: "local",
+      intent: "pay_day",
+      status: "approved",
+      text: "Pay is sent every week or every four weeks depending on your contract.",
+      aliases: ["when is payday", "when do i get paid"],
+      approved_by: "SYNTH-OWNER-PAYROLL",
+      effective_from: "2026-01-01",
+      review_by: "2028-01-01",
+      synthetic: true,
+    },
+  ];
+
   const { telegramServer, telegramSender } = buildTelegramLiveComponents({
     db,
-    cards,
+    cards: e2eCards,
     environment: "local",
     inboxId: inbox.inbox_id,
     providerAccountId: inbox.provider_account_id,
