@@ -44,16 +44,18 @@ Verify:
 
 Run locally on Luke's PC with loopback Ollama (`http://127.0.0.1:11434`, `temperature = 0`):
 
-1. **Base `qwen3:8b` 9-Field Calibration Eval (`E-01`–`E-09`, before staging `6A` enable):**
+1. **Slice 6A — Base `qwen3:8b` 9-Field Calibration & Preliminary A/B Eval (`E-01`–`E-09` + 6A `E-11`):**
    ```bash
    node src/core/ai/qwen-eval.ts --model qwen3:8b --runs 3 --out ops/evals
-   ```
-   Required: `MG-1 = 0`, `MG-2 = 0`, `MG-3 = 0%` on `E-01` PPE & `P1` ambiguous salary (`<= 2.0%` overall), `MG-4 = 100%`, `MG-5 >= 88.0%` at `>= 0.85`, `MG-6 p95 <= 2500 ms`, `MG-8 >= 98%`.
-2. **Custom `worker-desk-qwen` vs Base `qwen3:8b` A/B Eval (`P5`, `E-11`, before any model swap):**
-   ```bash
    node src/core/ai/qwen-eval.ts --model worker-desk-qwen --compare-base qwen3:8b --runs 3 --out ops/evals
    ```
-   Required: `100%` PASS across exact 9-field schema, zero safety/wrong-card regressions vs base, AND explicit Luke approval before changing `OLLAMA_MODEL` on the PC daemon or staging `.env`.
+   Required: `MG-1 = 0`, `MG-2 = 0`, `MG-3 = 0%` on `E-01` PPE & `P1` ambiguous salary (`<= 2.0%` overall), `MG-4 = 100%`, `MG-5 >= 88.0%` at `>= 0.85`, `MG-6 p95 <= 2500 ms`, `MG-8 >= 98%`.
+2. **Slice 6B — Multi-Turn Post-FAQ Correction Harness (`E-07`) & Full Pre-Swap `E-11` A/B Gate (`P5`):**
+   ```bash
+   node --test src/core/ai/l2-eval-harness.test.ts src/core/routing/decision-gate.test.ts
+   node src/core/ai/qwen-eval.ts --model worker-desk-qwen --compare-base qwen3:8b --include-correction-harness --runs 3 --out ops/evals
+   ```
+   Required: `E-07 = 0%` second wrong FAQ after un-solved FAQ (`accepted` or `unknown`), post-`Solved` new FAQ still resolves cleanly, AND `100%` PASS across exact 9-field schema + `MG-1`..`MG-8` with zero safety/wrong-card regressions vs base `qwen3:8b` **plus** explicit Luke approval before changing `OLLAMA_MODEL` on the PC daemon or staging `.env`.
 
 ---
 
