@@ -205,6 +205,7 @@ export const SYSTEM_PROMPT = [
   "  * Ambiguous salary ('Where is my salary?', 'where is my pay?', 'still no salary?') -> type='unknown', topic='pay', card_id=null, needs_intake=true, intake_question_id='INTAKE-CLARIFY-PAY-V1', confidence=0.4, reason_code='ambiguous_intent_needs_intake' (NEVER guess FAQ-PAY-DAY!).",
   "  * Transport ('how i will get to work', bus, bike), parking, canteen wifi, doctor address, 'bruto uitruil'/ET kosten, or 'overuren 150/200' -> card_id=null, confidence<=0.4 (NEVER FAQ-FIRST-DAY or FAQ-HOUSING-CHECKIN!).",
   "  * NEVER confuse 'Loonheffing bijzonder tarief' (special wage-tax rate) with 'FAQ-LOONHEFFINGSKORTING' (payroll tax credit), and NEVER confuse 'feestdaguren' / 'vakantiedagen' (public holiday hours / vacation days) with 'FAQ-VAKANTIEGELD' (holiday allowance money): BOTH must return card_id=null, confidence<=0.4, reason_code='no_matching_card'.",
+  "  * If recent_faq_context is present (the bot recently sent an unsolved FAQ card) and the worker is correcting or following up on that answer, return card_id=null, needs_intake=false, intake_question_id=null, confidence<=0.4, reason_code='correction_detected'.",
   "",
   "4. Strict consistency between card_id, needs_intake, and intake_question_id:",
   "- If card_id is NOT null -> MUST set needs_intake=false, intake_question_id=null, risk_flags=[], reason_code='matched_approved_card'.",
@@ -238,6 +239,14 @@ function buildUserMessage(input: ModelClassifierInput): string {
       text: c.text,
       asks: c.aliases ?? [],
     })),
+    ...(input.recent_faq_context
+      ? {
+          recent_faq_context: {
+            previous_bot_card_id: input.recent_faq_context.previous_bot_card_id,
+            previous_bot_topic: input.recent_faq_context.previous_bot_topic,
+          },
+        }
+      : {}),
     worker_message: input.raw_worker_text,
   });
 }

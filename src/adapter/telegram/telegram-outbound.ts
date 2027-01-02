@@ -18,7 +18,12 @@ import type {
   OutboundSendResult,
   OutboundSender,
 } from "../../integration/outbound-dispatch.ts";
-import type { TelegramInlineKeyboardMarkup } from "./telegram-buttons.ts";
+import {
+  TELEGRAM_BOT_COMMANDS,
+  buildRemoveReplyKeyboard,
+  type FormattedTelegramMessage,
+  type TelegramOutboundReplyMarkup,
+} from "./telegram-buttons.ts";
 import { isValidPrivateTelegramId } from "./telegram-store.ts";
 
 /**
@@ -130,8 +135,12 @@ export interface TelegramOutboundConfig {
   }) => boolean | Promise<boolean>;
   /** Shared per-conversation lock coordinating final opt-out check-and-send with ingress STOP. */
   conversationLock?: TelegramConversationLock;
-  /** Optional Telegram-only inline keyboard builder (never sent on opt-out confirmations or WhatsApp). */
-  inlineKeyboardForReply?: (req: OutboundSendRequest) => TelegramInlineKeyboardMarkup | undefined;
+  /** Optional Telegram-only reply keyboard / remove_keyboard builder (preferred over legacy inline buttons). */
+  replyMarkupForReply?: (req: OutboundSendRequest) => TelegramOutboundReplyMarkup | undefined;
+  /** Legacy alias for replyMarkupForReply (kept for backwards compatibility in tests). */
+  inlineKeyboardForReply?: (req: OutboundSendRequest) => TelegramOutboundReplyMarkup | undefined;
+  /** Optional Telegram-only message presentation formatter (HTML bold hero + icons at adapter boundary). */
+  formatMessage?: (req: OutboundSendRequest) => FormattedTelegramMessage;
   rateLimiter?: TelegramOutboundRateLimiter;
   /** Optional redacted sink for uncertain 'unknown' failures (strictly outside frozen reply.schema.json, FR-007). */
   onUnknownDiagnostic?: (entry: TelegramUnknownDiagnosticEvent) => void;
@@ -190,7 +199,8 @@ function buildValidatedSender(
     chatId: string,
     bodyText: string,
     replyKind: OutboundSendRequest["kind"],
-    replyMarkup?: TelegramInlineKeyboardMarkup,
+    replyMarkup?: TelegramOutboundReplyMarkup,
+    parseMode?: "HTML",
   ): Promise<OutboundSendResult> {
     const startedAtMs = Date.now();
     const controller = new AbortController();
@@ -219,6 +229,7 @@ function buildValidatedSender(
         body: JSON.stringify({
           chat_id: Number.isSafeInteger(Number(chatId)) ? Number(chatId) : chatId,
           text: bodyText,
+          ...(parseMode ? { parse_mode: parseMode } : {}),
           ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
         }),
         signal: controller.signal,
@@ -318,20 +329,24 @@ function buildValidatedSender(
     // Outbound pacing runs OUTSIDE conversationLock so STOP is never blocked during a pacing wait.
     await rateLimiter.acquireSlot(req.conversation_id);
 
-    // STOP confirmation sender stays exempt from opt-out blocking and conversationLock wait.
+    // STOP confirmation sender stays exempt from opt-out blocking and conversationLock wait,
+    // and explicitly removes any lingering reply keyboard cleanly.
     if (options.bypassOptOutCheckForStopConfirmation) {
-      return executeSendFetch(chatId, bodyText, req.kind);
+      return executeSendFetch(chatId, bodyText, req.kind, buildRemoveReplyKeyboard());
     }
 
     // Atomic per-conversation check-and-send: re-read FRESH opt-out state AFTER acquireSlot returns,
     // holding the same per-conversation lock used by ingress STOP so any STOP committing before fetch
     // always wins and the queued reply is never sent.
-    const replyMarkup = config.inlineKeyboardForReply ? config.inlineKeyboardForReply(req) : undefined;
+    const markupBuilder = config.replyMarkupForReply ?? config.inlineKeyboardForReply;
+    const replyMarkup = markupBuilder ? markupBuilder(req) : undefined;
+    const formatted = config.formatMessage ? config.formatMessage(req) : { text: bodyText };
+    const finalText = formatted.text || bodyText;
     const checkAndSend = async (): Promise<OutboundSendResult> => {
       if (config.isOptedOut && (await config.isOptedOut(lookup))) {
         return { ok: false, error_code: 403 };
       }
-      return executeSendFetch(chatId, bodyText, req.kind, replyMarkup);
+      return executeSendFetch(chatId, finalText, req.kind, replyMarkup, formatted.parse_mode);
     };
 
     if (conversationLock) {
@@ -364,6 +379,8 @@ export interface TelegramCallbackResponder {
   answerCallbackQuery: (input: { callbackQueryId: string; text?: string }) => Promise<boolean>;
   clearInlineKeyboard: (input: { rawChatId: string; messageId: number }) => Promise<boolean>;
   editMessageSelected: (input: { rawChatId: string; messageId: number; text: string }) => Promise<boolean>;
+  /** Registers /menu, /human, /language, /status in Telegram's Menu button via setMyCommands + setChatMenuButton. */
+  syncBotMenuCommands: () => Promise<boolean>;
 }
 
 /**
@@ -449,6 +466,15 @@ export function createTelegramCallbackResponder(
         text: cleanText,
         reply_markup: { inline_keyboard: [] },
       });
+    },
+    syncBotMenuCommands: async () => {
+      const cmdsOk = await postTelegramMethod("setMyCommands", {
+        commands: TELEGRAM_BOT_COMMANDS.map((c) => ({ command: c.command, description: c.description })),
+      });
+      const menuOk = await postTelegramMethod("setChatMenuButton", {
+        menu_button: { type: "commands" },
+      });
+      return cmdsOk && menuOk;
     },
   };
 }

@@ -25,6 +25,8 @@ export interface OutboundSendRequest {
   worker_ref: string;
   kind: string;
   text: string;
+  /** Optional approved FAQ card_id for deterministic adapter formatting/keyboard selection (F4). */
+  faq_card_id?: string | null;
 }
 
 export type OutboundSendResult =
@@ -487,6 +489,9 @@ export async function dispatchPendingReplies(
 
         report.attempted += 1;
         const text = typeof claimed.decision_envelope.text === "string" ? claimed.decision_envelope.text : "";
+        const rawFaqObj = claimed.envelope.faq as { card_id?: unknown } | null | undefined;
+        const faqCardId =
+          typeof rawFaqObj?.card_id === "string" && rawFaqObj.card_id.trim() ? rawFaqObj.card_id.trim() : null;
         let outcome: OutboundSendResult | null = null;
         try {
           outcome = await sender({
@@ -498,6 +503,7 @@ export async function dispatchPendingReplies(
             worker_ref: claimed.worker_ref,
             kind: claimed.envelope.kind,
             text,
+            ...(faqCardId ? { faq_card_id: faqCardId } : {}),
           });
         } catch {
           outcome = null;

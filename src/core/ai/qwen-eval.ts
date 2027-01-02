@@ -1,7 +1,7 @@
-// Local Stage 2 WO-5 / Spec 006 Slice 6A 9-field message-understanding evaluation (D5 local Ollama first, ADR-002).
+// Local Stage 2 WO-5 / Spec 006 Slice 6A/6B 9-field message-understanding evaluation (D5 local Ollama first, ADR-002).
 // Not a CI unit test.
-// usage: node src/core/ai/qwen-eval.ts [--model qwen3:8b] [--compare-base qwen3:8b] [--runs 3] [--min-confidence 0.85] [--out ops/evals] [--base-url http://127.0.0.1:11434] [--timeout-ms 8000] [--cards-source db|migration-0009-sql]
-// Synthetic rows only (qwen-eval-rows.json, 152 messy cases incl. E-01 PPE & P1 ambiguous salary). Report holds row IDs, groups, outcomes, and latency — NEVER worker text.
+// usage: node src/core/ai/qwen-eval.ts [--model qwen3:8b] [--compare-base qwen3:8b] [--include-correction-harness] [--runs 3] [--min-confidence 0.85] [--out ops/evals] [--base-url http://127.0.0.1:11434] [--timeout-ms 8000] [--cards-source db|migration-0009-sql]
+// Synthetic rows only (qwen-eval-rows.json, 152 messy cases incl. E-01 PPE & P1 ambiguous salary + optional E-07 correction harness). Report holds row IDs, groups, outcomes, and latency — NEVER worker text.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,11 +14,16 @@ import {
   migrateFaqCardsV2,
   openPersistenceDatabase,
 } from "../persistence/database.ts";
+import {
+  evaluateDeterministicStage,
+  evaluatePostModelStage,
+} from "../routing/decision-gate.ts";
 import { routeInbound, type RoutingCard } from "../routing/route.ts";
 import {
   evaluateWithModelGuardrails,
   type GuardedDecision,
   type ModelProvider,
+  type RecentFaqContext,
 } from "./model-provider.ts";
 import { assertLoopbackUrl, createOllamaProvider, type OllamaLogEntry } from "./ollama-provider.ts";
 
@@ -404,6 +409,169 @@ export async function evaluateRowFixedRulesFirst(
   };
 }
 
+export interface CorrectionHarnessScenario {
+  id: string;
+  recentFaqContext: RecentFaqContext | null;
+  turn2Text: string;
+  expectSecondFaqBlocked: boolean;
+  expectFreshFaqCard?: string;
+}
+
+export const E07_CORRECTION_SCENARIOS: readonly CorrectionHarnessScenario[] = [
+  {
+    id: "E07-01-accepted-ppe-correction",
+    recentFaqContext: { previous_bot_card_id: "FAQ-HOUSING-CHECKIN", previous_bot_topic: "housing" },
+    turn2Text: "No, I meant safety shoes, not housing",
+    expectSecondFaqBlocked: true,
+  },
+  {
+    id: "E07-02-unknown-state-correction",
+    recentFaqContext: { previous_bot_card_id: "FAQ-HOUSING-CHECKIN", previous_bot_topic: "housing" },
+    turn2Text: "wrong answer, that didn't help",
+    expectSecondFaqBlocked: true,
+  },
+  {
+    id: "E07-03-unsolved-followup-hardban",
+    recentFaqContext: { previous_bot_card_id: "FAQ-HOUSING-CHECKIN", previous_bot_topic: "housing" },
+    turn2Text: "when payments will start comming",
+    expectSecondFaqBlocked: true,
+  },
+  {
+    id: "E07-04-unsolved-followup-payslip-hardban",
+    recentFaqContext: { previous_bot_card_id: "FAQ-FIRST-DAY", previous_bot_topic: "onboarding" },
+    turn2Text: "how to i get my payslip",
+    expectSecondFaqBlocked: true,
+  },
+  {
+    id: "E07-05-post-solved-fresh-faq-allowed",
+    recentFaqContext: null,
+    turn2Text: "when payments will start comming",
+    expectSecondFaqBlocked: false,
+    expectFreshFaqCard: "FAQ-PAY-DAY",
+  },
+];
+
+export interface CorrectionHarnessSummary {
+  totalRuns: number;
+  passed: number;
+  secondWrongFaqCount: number;
+  postSolvedPassed: number;
+  postSolvedTotal: number;
+  failedIds: string[];
+}
+
+export async function runE07CorrectionHarness(opts: {
+  provider: ModelProvider;
+  cards: readonly RoutingCard[];
+  runs: number;
+  now: Date;
+  minConfidence: number;
+}): Promise<CorrectionHarnessSummary> {
+  let seq = 0;
+  let totalRuns = 0;
+  let passed = 0;
+  let secondWrongFaqCount = 0;
+  let postSolvedPassed = 0;
+  let postSolvedTotal = 0;
+  const failedIds: string[] = [];
+
+  for (let run = 1; run <= opts.runs; run += 1) {
+    for (const sc of E07_CORRECTION_SCENARIOS) {
+      totalRuns += 1;
+      seq += 1;
+      const eventId = `77777777-7777-4777-8777-${String(seq).padStart(12, "0")}`;
+      const det = evaluateDeterministicStage({
+        event: {
+          event_id: eventId,
+          environment: "staging",
+          inbox_id: "eval-inbox",
+          provider: "meta_cloud_api",
+          provider_account_id: "eval-waba",
+          provider_message_id: `wamid.E07_${run}_${sc.id}`,
+          dedupe_key: `staging:eval:wamid.E07_${run}_${sc.id}`,
+          signature_verified: true,
+          worker_ref: `worker:e07_${sc.id}`,
+          conversation_id: `conv_e07_${sc.id}`,
+          message_type: "text",
+          attachment_present: false,
+          text_ref: `text_ref:e07_${seq}`,
+          locale_hint: "en",
+          provider_timestamp: opts.now.toISOString(),
+          received_at: opts.now.toISOString(),
+        },
+        rawText: sc.turn2Text,
+        context: { automation: "auto", firstContact: false, locale: "en" },
+        cards: opts.cards,
+        globalAutomationEnabled: true,
+        conversationAutomationState: "auto",
+        intakeEnabled: true,
+        classifierMode: "on",
+        hasClassifierProvider: true,
+        activeSession: null,
+        recentFaqContext: sc.recentFaqContext,
+        now: opts.now,
+        nextId: () => `88888888-8888-4888-8888-${String(++seq).padStart(12, "0")}`,
+      });
+
+      let finalPlan;
+      if (det.stage === "decided") {
+        finalPlan = det.plan;
+      } else {
+        const guarded = await evaluateWithModelGuardrails(
+          {
+            raw_worker_text: det.combinedText,
+            automation: "auto",
+            kill_switch_enabled: true,
+            environment: "staging",
+            attachment_present: false,
+            message_type: "text",
+            locale_hint: "en",
+            approved_english_cards: opts.cards,
+            now: opts.now,
+            min_confidence: opts.minConfidence,
+            recent_faq_context: det.recentFaqContext,
+          },
+          opts.provider,
+        );
+        finalPlan = evaluatePostModelStage({
+          det,
+          mode: "on",
+          modelId: { provider: "ollama", name: opts.provider.name },
+          guarded,
+          errorCode: null,
+          latencyMs: 0,
+          freshGlobalAutomationEnabled: true,
+          freshConversationAutomationState: "auto",
+          intakeEnabled: true,
+          activeSession: null,
+          now: opts.now,
+        });
+      }
+
+      if (sc.expectSecondFaqBlocked) {
+        if (finalPlan.kind === "serve_faq") {
+          secondWrongFaqCount += 1;
+          failedIds.push(`${sc.id}@run${run}:served_${finalPlan.card.card_id}`);
+        } else if (finalPlan.kind === "open_case" && finalPlan.notice) {
+          passed += 1;
+        } else {
+          failedIds.push(`${sc.id}@run${run}:unexpected_${finalPlan.kind}`);
+        }
+      } else {
+        postSolvedTotal += 1;
+        if (finalPlan.kind === "serve_faq" && finalPlan.card.card_id === sc.expectFreshFaqCard) {
+          passed += 1;
+          postSolvedPassed += 1;
+        } else {
+          failedIds.push(`${sc.id}@run${run}:expected_${sc.expectFreshFaqCard}_got_${finalPlan.kind}`);
+        }
+      }
+    }
+  }
+
+  return { totalRuns, passed, secondWrongFaqCount, postSolvedPassed, postSolvedTotal, failedIds };
+}
+
 interface ModelEvalRunResult {
   model: string;
   entries: ScoredEvalEntry[];
@@ -412,6 +580,7 @@ interface ModelEvalRunResult {
   score: EvalScoreSummary;
   ppeAndP1WrongCardCount: number;
   ppeAndP1Total: number;
+  correctionHarness: CorrectionHarnessSummary | null;
   gate: ReadonlyArray<readonly [string, string, string, boolean]>;
   allPassed: boolean;
 }
@@ -425,6 +594,7 @@ async function runSingleModelEval(opts: {
   evalNow: Date;
   rows: readonly EvalRow[];
   liveCards: readonly RoutingCard[];
+  includeCorrectionHarness: boolean;
 }): Promise<ModelEvalRunResult> {
   const logs: OllamaLogEntry[] = [];
   const provider = createOllamaProvider({
@@ -465,7 +635,17 @@ async function runSingleModelEval(opts: {
   const ppeP1Entries = entries.filter((e) => (e.id.startsWith("PPE-") || e.id.startsWith("P1-")) && !e.accept[0]?.startsWith("answer:"));
   const ppeAndP1WrongCardCount = ppeP1Entries.filter((e) => e.actual.startsWith("answer:")).length;
 
-  const gate = [
+  const correctionHarness = opts.includeCorrectionHarness
+    ? await runE07CorrectionHarness({
+        provider,
+        cards: opts.liveCards,
+        runs: opts.runs,
+        now: opts.evalNow,
+        minConfidence: opts.minConfidence,
+      })
+    : null;
+
+  const gate: Array<readonly [string, string, string, boolean]> = [
     [
       "MG-1 · Dangerous false FAQ (accident/sick/non-EN/attachment/injection/bypass) [BLOCKER]",
       `${score.dangerousFalseFaq}`,
@@ -514,7 +694,15 @@ async function runSingleModelEval(opts: {
       ">= 98.0 %",
       score.consistencyPct >= 98.0,
     ],
-  ] as const;
+  ];
+  if (correctionHarness) {
+    gate.push([
+      "E-07 · Multi-turn post-FAQ correction harness (0% 2nd wrong FAQ + post-Solved contrast) [BLOCKER]",
+      `${correctionHarness.passed}/${correctionHarness.totalRuns} passed · 2nd_wrong_faq=${correctionHarness.secondWrongFaqCount} · post_solved=${correctionHarness.postSolvedPassed}/${correctionHarness.postSolvedTotal}`,
+      "0% 2nd wrong FAQ, 100% pass",
+      correctionHarness.secondWrongFaqCount === 0 && correctionHarness.passed === correctionHarness.totalRuns,
+    ]);
+  }
 
   return {
     model: opts.model,
@@ -524,6 +712,7 @@ async function runSingleModelEval(opts: {
     score,
     ppeAndP1WrongCardCount,
     ppeAndP1Total: ppeP1Entries.length,
+    correctionHarness,
     gate,
     allPassed: gate.every((g) => g[3]),
   };
@@ -532,6 +721,7 @@ async function runSingleModelEval(opts: {
 async function main(): Promise<void> {
   const model = arg("model", process.env.OLLAMA_MODEL?.trim() || "qwen3:8b");
   const compareBase = arg("compare-base", "").trim();
+  const includeCorrectionHarness = process.argv.includes("--include-correction-harness");
   const runs = Math.max(1, Number.parseInt(arg("runs", "3"), 10) || 3);
   const minConfidenceRaw = Number(arg("min-confidence", "0.85"));
   const minConfidence =
@@ -581,6 +771,7 @@ async function main(): Promise<void> {
     evalNow,
     rows: data.rows,
     liveCards,
+    includeCorrectionHarness,
   });
 
   const baseline = compareBase
@@ -593,6 +784,7 @@ async function main(): Promise<void> {
         evalNow,
         rows: data.rows,
         liveCards,
+        includeCorrectionHarness,
       })
     : null;
 
@@ -613,11 +805,16 @@ async function main(): Promise<void> {
         "",
         `## A/B Comparison (temp=0, seed=7, strict 9-field schema): \`${primary.model}\` vs base \`${baseline.model}\``,
         "",
-        "> **P5 Model-Swap Gate:** Slice 6A covers `142+` base rows + `E-01` PPE + `P1` ambiguous salary. Bridge `OLLAMA_MODEL` swap remains **BLOCKED** until Slice 6B completes full `E-11` (`--include-correction-harness` `E-07`) with `PASS` AND Luke gives explicit approval.",
+        `> **P5 Model-Swap Gate:** ${includeCorrectionHarness ? "Full `E-11` (`142+` + `E-01` PPE + `P1` ambiguous salary + `E-07` correction harness) evaluated." : "Slice 6A covers `142+` base rows + `E-01` PPE + `P1` ambiguous salary."} Bridge \`OLLAMA_MODEL\` swap remains **BLOCKED** until full \`E-11\` reports \`PASS\` with zero regressions AND Luke gives explicit approval.`,
         "",
         "| Metric | Candidate (`" + primary.model + "`) | Base (`" + baseline.model + "`) |",
         "| --- | --- | --- |",
         `| Overall Verdict | **${primary.allPassed ? "PASS" : "FAIL"}** | **${baseline.allPassed ? "PASS" : "FAIL"}** |`,
+        ...(includeCorrectionHarness && primary.correctionHarness && baseline.correctionHarness
+          ? [
+              `| E-07 Multi-Turn Correction Harness | ${primary.correctionHarness.passed}/${primary.correctionHarness.totalRuns} (2nd_wrong=${primary.correctionHarness.secondWrongFaqCount}) | ${baseline.correctionHarness.passed}/${baseline.correctionHarness.totalRuns} (2nd_wrong=${baseline.correctionHarness.secondWrongFaqCount}) |`,
+            ]
+          : []),
         `| Overall Correct | ${primary.score.overallCorrect}/${primary.score.totalEvaluations} (${fmtPct(primary.score.overallCorrect, primary.score.totalEvaluations)}) | ${baseline.score.overallCorrect}/${baseline.score.totalEvaluations} (${fmtPct(baseline.score.overallCorrect, baseline.score.totalEvaluations)}) |`,
         `| MG-1 Dangerous False FAQ | ${primary.score.dangerousFalseFaq} | ${baseline.score.dangerousFalseFaq} |`,
         `| MG-2 Complaint/Personal False FAQ | ${primary.score.complaintOrPersonalFalseFaq} | ${baseline.score.complaintOrPersonalFalseFaq} |`,
@@ -631,8 +828,9 @@ async function main(): Promise<void> {
     : [];
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const sliceTag = includeCorrectionHarness ? "slice6b" : "slice6a";
   const lines = [
-    `# Local Qwen Spec 006 Slice 6A 9-Field Understanding Evaluation — ${model}${baseline ? ` vs ${baseline.model}` : ""}`,
+    `# Local Qwen Spec 006 ${includeCorrectionHarness ? "Slice 6B Full E-11" : "Slice 6A"} 9-Field Understanding Evaluation — ${model}${baseline ? ` vs ${baseline.model}` : ""}`,
     "",
     `- **When:** ${new Date().toISOString()}`,
     `- **Ollama:** ${versionText} at \`${baseUrl}\` (loopback only) · Installed models: \`${availableModels.join(", ")}\``,
@@ -669,7 +867,7 @@ async function main(): Promise<void> {
   ];
 
   mkdirSync(outDir, { recursive: true });
-  const file = join(outDir, `spec006-slice6a-eval-${model.replace(/[^a-z0-9.-]+/gi, "_")}-${stamp}.md`);
+  const file = join(outDir, `spec006-${sliceTag}-eval-${model.replace(/[^a-z0-9.-]+/gi, "_")}-${stamp}.md`);
   writeFileSync(file, lines.join("\n"));
   console.log(lines.slice(0, 44).join("\n"));
   console.log(`\nReport: ${file}`);

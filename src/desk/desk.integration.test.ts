@@ -1445,3 +1445,109 @@ test("Spec 006 Slice 6A (T010): bot-only & case-linked bot unknown replies, I7 R
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Spec 006 Slice 6B (T025 PG): P4 Solved feedback surfaces cb_solved:<update_id> in timeline + Solved filter count with strict I7 RBAC and non-Telegram DB safety", async () => {
+  assert.ok(db);
+  await resetDb();
+  const { migrateTelegramRoutes } = await import("../core/persistence/database.ts");
+
+  const server = createDeskServer({
+    db,
+    environment: "local",
+    inboxId: inbox.inbox_id,
+    now: () => new Date("2027-01-02T11:00:00.000Z"),
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const joost = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "joost", password: "joost" } })).cookie!;
+    const elvijs = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "elvijs", password: "elvijs" } })).cookie!;
+    const dorine = (await apiReq(baseUrl, "/api/auth/login", { method: "POST", body: { username: "dorine", password: "dorine" } })).cookie!;
+
+    // 1. Safe non-Telegram DB without desk_telegram_updates (must still return counts.solved = 0 cleanly)
+    const botConvId = "conv_tg_solved_6b_1";
+    const payConvId = "conv_tg_solved_6b_pay";
+    await db
+      .insertInto("persistence_conversations")
+      .values([
+        { conversation_id: botConvId, environment: "local", inbox_id: inbox.inbox_id, worker_ref: "worker:tg_sol_1" },
+        { conversation_id: payConvId, environment: "local", inbox_id: inbox.inbox_id, worker_ref: "worker:tg_sol_pay" },
+      ])
+      .execute();
+
+    // Seed a payroll-only case on payConvId so only Joost sees payConvId (not Elvijs/Dorine -> I7 check!)
+    const payCaseId = "dddddddd-1111-4111-8111-000000000001";
+    await db
+      .insertInto("persistence_cases")
+      .values({
+        case_id: payCaseId,
+        conversation_id: payConvId,
+        environment: "local",
+        inbox_id: inbox.inbox_id,
+        worker_ref: "worker:tg_sol_pay",
+        sup_id: "SUP-02",
+        queue: "payroll",
+        visibility: "restricted",
+        severity: "routine",
+        state: "open",
+        assignee: null,
+        version: 0,
+        next_update_due: null,
+        reopen_count: 0,
+        envelope: JSON.stringify({ case_id: payCaseId, state: "open" }),
+        created_at: "2027-01-02T10:00:00.000Z",
+        updated_at: "2027-01-02T10:05:00.000Z",
+      })
+      .execute();
+
+    // Ensure non-Telegram table absence doesn't crash (drop if present from previous tests, test, then restore)
+    await sql`DROP TABLE IF EXISTS desk_telegram_updates CASCADE`.execute(db);
+    const noTgRes = await apiReq(baseUrl, "/api/conversations", { cookie: joost });
+    assert.equal(noTgRes.status, 200);
+    assert.equal((noTgRes.json.counts as { solved?: number }).solved, 0, "Missing desk_telegram_updates must return counts.solved=0");
+
+    // 2. Restore desk_telegram_updates and seed callback_solved rows on both bot-only and payroll conversations
+    await migrateTelegramRoutes(db, "up");
+    await sql`
+      INSERT INTO desk_telegram_updates
+        (environment, inbox_id, update_id, dedupe_key, worker_ref, conversation_id, event_id, action_id, effect_kind, effect_id, received_at)
+      VALUES
+        ('local', ${inbox.inbox_id}, 91001, 'local:999:wamid.tgcb_sol_1', 'worker:tg_sol_1', ${botConvId},
+         'callback', 'callback', 'callback_solved', 'cb_solved:91001', '2027-01-02T10:30:00.000Z'::timestamptz),
+        ('local', ${inbox.inbox_id}, 91002, 'local:999:wamid.tgcb_sol_pay', 'worker:tg_sol_pay', ${payConvId},
+         'callback', 'callback', 'callback_solved', 'cb_solved:91002', '2027-01-02T10:35:00.000Z'::timestamptz)
+    `.execute(db);
+
+    // Joost sees BOTH botConvId and payConvId -> counts.solved = 2
+    const joostConvs = await apiReq(baseUrl, "/api/conversations", { cookie: joost });
+    assert.equal(joostConvs.status, 200);
+    assert.equal((joostConvs.json.counts as { solved?: number }).solved, 2);
+    const joostBotItem = (joostConvs.json.conversations as Array<Record<string, unknown>>).find(
+      (c) => c.conversation_id === botConvId,
+    );
+    assert.equal(joostBotItem?.has_solved_feedback, true);
+    assert.equal(joostBotItem?.solved_at, "2027-01-02T10:30:00.000Z");
+
+    // Elvijs & Dorine do NOT have payroll access -> I7 must scope counts.solved = 1 (never leak payConvId!)
+    for (const cookie of [elvijs, dorine]) {
+      const scoped = await apiReq(baseUrl, "/api/conversations", { cookie });
+      assert.equal(scoped.status, 200);
+      assert.equal((scoped.json.counts as { solved?: number }).solved, 1, "I7: counts.solved must exclude unauthorized payroll conversations");
+      const ids = (scoped.json.conversations as Array<{ conversation_id: string }>).map((c) => c.conversation_id);
+      assert.equal(ids.includes(payConvId), false);
+    }
+
+    // Detail endpoint includes redacted timeline item { id: "cb_solved:91001", kind: "callback_solved", outcome: "solved" }
+    const detail = await apiReq(baseUrl, `/api/conversations/${botConvId}`, { cookie: joost });
+    assert.equal(detail.status, 200);
+    const tl = detail.json.timeline as Array<Record<string, unknown>>;
+    const solvedEntry = tl.find((m) => m.id === "cb_solved:91001");
+    assert.ok(solvedEntry, "Conversation detail timeline must include cb_solved:<update_id>");
+    assert.equal(solvedEntry.kind, "callback_solved");
+    assert.equal(solvedEntry.outcome, "solved");
+    assert.equal(solvedEntry.at, "2027-01-02T10:30:00.000Z");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});

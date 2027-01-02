@@ -797,3 +797,16 @@ test("Spec 006 Slice 6A (T011): P3 Desk status labels render Needs staff / Bot p
     }
   }
 });
+
+test("Spec 006 Slice 6B (T025 UI): Desk & read-only Admin render Solved/Opgelost filter chip + count and callback_solved thread marker (EN & NL)", () => {
+  const deskJs = readFileSync(new URL("../../desk/desk.js", import.meta.url), "utf8");
+  const adminJs = readFileSync(new URL("../../desk/admin/admin.js", import.meta.url), "utf8");
+  assert.equal(/\b(?:POST|PUT|PATCH|DELETE)\b/.test(adminJs), false, "Admin JS must stay strictly GET-only");
+
+  assert.match(deskJs, /callback_solved/, "desk.js must support callback_solved timeline kind");
+  assert.match(deskJs, /has_solved_feedback/, "desk.js must support has_solved_feedback filter/badge");
+  assert.match(deskJs, /convFilterSolved/, "desk.js must localize Solved / Opgelost filter chip");
+  assert.match(adminJs, /callback_solved/, "admin.js must mirror callback_solved timeline kind");
+  assert.match(adminJs, /has_solved_feedback/, "admin.js must support has_solved_feedback filter/badge");
+  assert.match(adminJs, /mirrorFilterSolved/, "admin.js must localize Solved / Opgelost filter chip");
+});

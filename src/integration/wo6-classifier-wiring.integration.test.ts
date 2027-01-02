@@ -7,7 +7,7 @@
 //   5. Kill switch OFF overrides classifier (before AND mid-call).
 //   6. GET /api/admin/health exposes classifier mode/model/latency/last_error with zero worker text/secrets, and desk/admin/admin.js renders it.
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
@@ -43,7 +43,7 @@ import {
 import { ensureDeskTables } from "../desk/desk-store.ts";
 import { createDeskServer } from "../desk/desk-server.ts";
 import { dispatchPendingReplies, type OutboundSendRequest } from "./outbound-dispatch.ts";
-import { createStage1MetaIngress } from "./stage1-pipeline.ts";
+import { createStage1InboundSink, createStage1MetaIngress } from "./stage1-pipeline.ts";
 
 const FIXED_NOW = () => new Date("2026-12-26T12:00:00.000Z");
 
@@ -695,4 +695,371 @@ test("T3B-01: migration 0011_llm_understanding_traces is cleanly reversible (up 
     SELECT to_regclass('public.llm_understanding_traces') IS NOT NULL AS exists
   `.execute(db);
   assert.equal(afterUp.rows[0]?.exists, true, "0011 up must recreate public.llm_understanding_traces");
+});
+
+test("Spec 006 Slice 6B (T023 PG): 5-min recent-FAQ lookup across accepted/unknown/pending (excl. suppressed/failed/callback_solved, to_regclass safe), FR-011 off/shadow/on traces, and second-FAQ hard ban", async () => {
+  await resetRunState(true);
+  const {
+    migrateCaseIntakeSessions,
+    migrateClarifyingIntakePrecase,
+    migrateClassifierPrecisionAndPpeIntake,
+    migrateTelegramRoutes,
+  } = await import("../core/persistence/database.ts");
+  await migrateCaseIntakeSessions(db, "up");
+  await migrateClarifyingIntakePrecase(db, "up");
+  await migrateClassifierPrecisionAndPpeIntake(db, "up");
+
+  const { CORRECTION_HANDOFF_NOTICE_TEXT } = (await import("../core/policy/policy-engine.ts")) as unknown as {
+    CORRECTION_HANDOFF_NOTICE_TEXT: string;
+  };
+  const liveCards = await listRoutingFaqCards(db, "staging");
+
+  const seedFaqEffect = async (opts: {
+    convId: string;
+    workerRef: string;
+    state: string;
+    createdAt: string;
+    cardId?: string;
+    tag: string;
+  }) => {
+    const evId = `99990000-0000-4000-8000-${opts.tag.padStart(12, "0")}`;
+    const actId = `99991000-0000-4000-8000-${opts.tag.padStart(12, "0")}`;
+    const effId = `99992000-0000-4000-8000-${opts.tag.padStart(12, "0")}`;
+    await db
+      .insertInto("persistence_conversations")
+      .values({
+        conversation_id: opts.convId,
+        environment: "staging",
+        inbox_id: "inbox-wo6-staging",
+        worker_ref: opts.workerRef,
+      })
+      .onConflict((oc) => oc.doNothing())
+      .execute();
+    await db
+      .insertInto("persistence_events")
+      .values({
+        event_id: evId,
+        environment: "staging",
+        inbox_id: "inbox-wo6-staging",
+        worker_ref: opts.workerRef,
+        conversation_id: opts.convId,
+        dedupe_key: `staging:900000000000002:wamid.SEED6B-${opts.tag}`,
+        envelope: JSON.stringify({ event_id: evId, received_at: opts.createdAt }),
+      })
+      .execute();
+    await db
+      .insertInto("persistence_decisions")
+      .values({
+        action_id: actId,
+        event_id: evId,
+        envelope: JSON.stringify({
+          action_id: actId,
+          event_id: evId,
+          conversation_id: opts.convId,
+          source: "model",
+          kind: "answer_faq",
+          text: "Check-in is between 14:00 and 18:00.",
+        }),
+      })
+      .execute();
+    await db
+      .insertInto("persistence_effects")
+      .values({
+        event_id: evId,
+        action_id: actId,
+        kind: "reply",
+        effect_id: effId,
+        idempotency_key: `staging:900000000000002:wamid.SEED6B-${opts.tag}:faq`,
+        envelope: JSON.stringify({
+          reply_id: effId,
+          conversation_id: opts.convId,
+          source_event_id: evId,
+          action_id: actId,
+          idempotency_key: `staging:900000000000002:wamid.SEED6B-${opts.tag}:faq`,
+          kind: "faq",
+          faq: { card_id: opts.cardId ?? "FAQ-HOUSING-CHECKIN", version: 1, locale: "en" },
+          actor: "system",
+          state: opts.state,
+          provider_message_id: null,
+          history: [{ state: opts.state, source: "core", at: opts.createdAt }],
+          created_at: opts.createdAt,
+        }),
+      })
+      .execute();
+  };
+
+  const makeMsg = (convId: string, workerRef: string, msgId: string, body: string, atIso: string) => ({
+    event: {
+      event_id: randomUUID(),
+      environment: "staging" as const,
+      inbox_id: "inbox-wo6-staging",
+      provider: "meta_cloud_api" as const,
+      provider_account_id: "900000000000001",
+      provider_message_id: `wamid.${msgId}`,
+      dedupe_key: `staging:900000000000002:wamid.${msgId}`,
+      signature_verified: true as const,
+      worker_ref: workerRef,
+      conversation_id: convId,
+      message_type: "text" as const,
+      attachment_present: false,
+      text_ref: `text_ref:${msgId}`,
+      locale_hint: "en",
+      provider_timestamp: atIso,
+      received_at: atIso,
+    },
+    transcript: { text_ref: `text_ref:${msgId}`, body },
+  });
+
+  const t0 = "2026-12-26T12:00:00.000Z";
+  const tPlus2m = "2026-12-26T12:02:00.000Z";
+
+  // 1. Works safely even when desk_telegram_updates does NOT exist (to_regclass guard!)
+  // Seed 'unknown' FAQ reply -> correction in CLASSIFIER_MODE=off -> opens case + correction notice, 0 traces
+  await seedFaqEffect({ convId: "conv-6b-off", workerRef: "worker:6b-off", state: "unknown", createdAt: t0, tag: "101" });
+  const sinkOff = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    now: () => new Date(tPlus2m),
+  });
+  const recOff = await sinkOff(makeMsg("conv-6b-off", "worker:6b-off", "6BOFF0000001", "wrong answer, not housing", tPlus2m));
+  assert.equal(recOff?.effect.kind, "case");
+  const tracesOff = await db
+    .selectFrom("llm_understanding_traces")
+    .selectAll()
+    .where("conversation_id", "=", "conv-6b-off")
+    .execute();
+  assert.equal(tracesOff.length, 0, "FR-011(1): CLASSIFIER_MODE=off must persist 0 trace rows");
+
+  // 2. CLASSIFIER_MODE=shadow -> same correction notice as off, shadow trace with correction_detected=true, applied=false
+  await seedFaqEffect({ convId: "conv-6b-shadow", workerRef: "worker:6b-shadow", state: "pending", createdAt: t0, tag: "102" });
+  let shadowModelCalls = 0;
+  const sinkShadow = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "shadow",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify() {
+          shadowModelCalls += 1;
+          return null;
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recShadow = await sinkShadow(makeMsg("conv-6b-shadow", "worker:6b-shadow", "6BSHAD000001", "wrong answer, not housing", tPlus2m));
+  assert.equal(recShadow?.effect.kind, "case");
+  assert.equal(shadowModelCalls, 0, "Deterministic correction skips model call in shadow too");
+  const tracesShadow = await db
+    .selectFrom("llm_understanding_traces")
+    .selectAll()
+    .where("conversation_id", "=", "conv-6b-shadow")
+    .execute();
+  assert.equal(tracesShadow.length, 1);
+  assert.equal(tracesShadow[0]?.mode, "shadow");
+  assert.equal(tracesShadow[0]?.provider, "rules");
+  assert.equal(tracesShadow[0]?.model, "deterministic_correction");
+  assert.equal(tracesShadow[0]?.reason_code, "correction_detected");
+  assert.equal(tracesShadow[0]?.correction_detected, true);
+  assert.equal(tracesShadow[0]?.applied, false);
+  assert.equal(tracesShadow[0]?.final_outcome, "shadow:deterministic_correction");
+
+  // 3. CLASSIFIER_MODE=on -> deterministic correction skips model, persists trace applied=true, correction_detected=true
+  await seedFaqEffect({ convId: "conv-6b-on", workerRef: "worker:6b-on", state: "accepted", createdAt: t0, tag: "103" });
+  let onModelCalls = 0;
+  const sinkOn = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify() {
+          onModelCalls += 1;
+          return null;
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recOn = await sinkOn(makeMsg("conv-6b-on", "worker:6b-on", "6BON00000001", "No, I meant safety shoes, not housing", tPlus2m));
+  assert.equal(recOn?.effect.kind, "case");
+  assert.equal(onModelCalls, 0, "Deterministic correction must skip model call under CLASSIFIER_MODE=on");
+  const onDecision = await db
+    .selectFrom("persistence_decisions")
+    .selectAll()
+    .where("action_id", "=", recOn!.action_id)
+    .executeTakeFirstOrThrow();
+  assert.equal((onDecision.envelope as { text?: string }).text, CORRECTION_HANDOFF_NOTICE_TEXT);
+  const tracesOn = await db
+    .selectFrom("llm_understanding_traces")
+    .selectAll()
+    .where("conversation_id", "=", "conv-6b-on")
+    .execute();
+  assert.equal(tracesOn.length, 1);
+  assert.equal(tracesOn[0]?.mode, "on");
+  assert.equal(tracesOn[0]?.provider, "rules");
+  assert.equal(tracesOn[0]?.model, "deterministic_correction");
+  assert.equal(tracesOn[0]?.reason_code, "correction_detected");
+  assert.equal(tracesOn[0]?.correction_detected, true);
+  assert.equal(tracesOn[0]?.applied, true);
+  assert.equal(tracesOn[0]?.final_outcome, "deterministic_correction");
+
+  // 4. Non-phrase follow-up within 5m passes opaque recent_faq_context AND hard-blocks second model FAQ
+  await seedFaqEffect({ convId: "conv-6b-2nd", workerRef: "worker:6b-2nd", state: "sent", createdAt: t0, tag: "104" });
+  let capturedCtx: unknown = null;
+  const sinkSecond = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify(input: Parameters<ModelProvider["classify"]>[0]) {
+          capturedCtx = (input as { recent_faq_context?: unknown }).recent_faq_context;
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+            confidence: 0.96,
+          };
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recSecond = await sinkSecond(makeMsg("conv-6b-2nd", "worker:6b-2nd", "6B2ND0000001", "when cash lands in bank", tPlus2m));
+  assert.deepEqual(capturedCtx, { previous_bot_card_id: "FAQ-HOUSING-CHECKIN", previous_bot_topic: "housing" });
+  assert.equal(recSecond?.effect.kind, "case", "Second model FAQ within 5m unsolved window MUST be hard-blocked");
+
+  // 5. Excluded states (failed / suppressed) AND callback_solved allow fresh model FAQ cleanly
+  await seedFaqEffect({ convId: "conv-6b-failed", workerRef: "worker:6b-failed", state: "failed", createdAt: t0, tag: "105" });
+  let failedSeenCtx: unknown = "unset";
+  const sinkFailed = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify(input: Parameters<ModelProvider["classify"]>[0]) {
+          failedSeenCtx = (input as { recent_faq_context?: unknown }).recent_faq_context ?? null;
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+            confidence: 0.96,
+          };
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recFailed = await sinkFailed(makeMsg("conv-6b-failed", "worker:6b-failed", "6BFAIL000001", "when cash lands in bank", tPlus2m));
+  assert.equal(failedSeenCtx, null, "Failed FAQ reply must NOT trigger recent-FAQ window");
+  assert.equal(recFailed?.effect.kind, "reply");
+
+  await migrateTelegramRoutes(db, "up");
+  await seedFaqEffect({ convId: "conv-6b-solved", workerRef: "worker:6b-solved", state: "accepted", createdAt: t0, tag: "106" });
+  await sql`
+    INSERT INTO desk_telegram_updates
+      (environment, inbox_id, update_id, dedupe_key, worker_ref, conversation_id, event_id, action_id, effect_kind, effect_id, received_at)
+    VALUES
+      ('staging', 'inbox-wo6-staging', 88001, 'staging:900000000000002:wamid.tgcb_solved6b', 'worker:6b-solved', 'conv-6b-solved',
+       'callback', 'callback', 'callback_solved', 'cb_solved:501', '2026-12-26T12:01:00.000Z'::timestamptz)
+  `.execute(db);
+  let solvedSeenCtx: unknown = "unset";
+  const sinkSolved = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify(input: Parameters<ModelProvider["classify"]>[0]) {
+          solvedSeenCtx = (input as { recent_faq_context?: unknown }).recent_faq_context ?? null;
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+            confidence: 0.96,
+          };
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recSolved = await sinkSolved(makeMsg("conv-6b-solved", "worker:6b-solved", "6BSOLV000001", "when cash lands in bank", tPlus2m));
+  assert.equal(solvedSeenCtx, null, "FAQ followed by callback_solved must NOT trigger recent-FAQ correction block");
+  assert.equal(recSolved?.effect.kind, "reply");
+
+  // 6. ENG-04 F1: FAQ-WELCOME greeting within 5m MUST NOT trigger recent-FAQ correction block (hello -> pay FAQ succeeds, 0 cases)
+  await seedFaqEffect({
+    convId: "conv-6b-welcome",
+    workerRef: "worker:6b-welcome",
+    state: "accepted",
+    createdAt: t0,
+    cardId: "FAQ-WELCOME",
+    tag: "107",
+  });
+  let welcomeSeenCtx: unknown = "unset";
+  const sinkWelcome = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify(input: Parameters<ModelProvider["classify"]>[0]) {
+          welcomeSeenCtx = (input as { recent_faq_context?: unknown }).recent_faq_context ?? null;
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+            confidence: 0.96,
+          };
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recWelcome = await sinkWelcome(
+    makeMsg("conv-6b-welcome", "worker:6b-welcome", "6BWELC000001", "when payments will start comming", tPlus2m),
+  );
+  assert.equal(welcomeSeenCtx, null, "F1: FAQ-WELCOME greeting must NOT populate recent_faq_context");
+  assert.equal(recWelcome?.effect.kind, "reply", "F1: hello -> FAQ-WELCOME -> pay FAQ must serve reply cleanly");
+  const welcomeCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", "conv-6b-welcome")
+    .execute();
+  assert.equal(welcomeCases.length, 0, "F1: hello -> FAQ-WELCOME -> pay FAQ must open 0 cases");
 });

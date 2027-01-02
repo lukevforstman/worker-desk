@@ -404,4 +404,16 @@ test("Slice 2 backend helper: sortTimelineDeterministic orders same-millisecond 
     sorted.map((x) => x.kind),
     ["start_command", "worker", "disclosure", "safety", "faq", "acknowledgment", "follow_up", "optout", "staff_reply", "internal_note"],
   );
+
+  // Spec 006 Slice 6B (T025): callback_solved sits deterministically between faq (4) and acknowledgment (5) at rank 4.5
+  const withSolved = sortFn([
+    { id: "a1", kind: "acknowledgment", at: ts },
+    { id: "cb_solved:901", kind: "callback_solved", at: ts },
+    { id: "f1", kind: "faq", at: ts },
+  ]);
+  assert.deepEqual(
+    withSolved.map((x) => x.kind),
+    ["faq", "callback_solved", "acknowledgment"],
+    "TIMELINE_CAUSAL_RANK.callback_solved must be 4.5 (after faq, before acknowledgment)",
+  );
 });

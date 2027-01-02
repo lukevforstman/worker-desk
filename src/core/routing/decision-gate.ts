@@ -6,7 +6,12 @@
 // - OD-3: Spec 001 post_case_triage is strictly parked when classifierMode === "on" (one mode only).
 // - Exhaustive TypeScript `never` check over all 11 GuardedDecision["outcome"] values.
 import type { ClassifierErrorCode, ClassifierMode } from "../ai/classifier-runtime.ts";
-import type { GuardedDecision, ModelClassification } from "../ai/model-provider.ts";
+import type {
+  ClassifierReasonCode,
+  GuardedDecision,
+  ModelClassification,
+  RecentFaqContext,
+} from "../ai/model-provider.ts";
 import {
   getClarifyingCardById,
   getIntakeCardById,
@@ -36,11 +41,14 @@ import {
   ATTACHMENT_CASE_SUMMARY,
   ATTACHMENT_NOTICE_TEXT,
   containsSensitiveIdentifier,
+  CORRECTION_HANDOFF_NOTICE_TEXT,
+  detectCorrectionPhrase,
   ENGLISH_ONLY_NOTICE_TEXT,
   evaluatePreRoutingPolicy,
   FIXED_SICK_CASE_SUMMARY,
   isAmbiguousSalaryPayQuestion,
   isCanonicalSickProcedureQuestion,
+  isPpeWorkGearRequest,
   isSickLeaveConcern,
   NEW_CASE_NOTICE_TEXT,
   SAFETY_112_NOTICE_TEXT,
@@ -49,6 +57,9 @@ import {
   SYNTHETIC_PAYROLL_ACK_TEXT,
 } from "../policy/policy-engine.ts";
 import { routeInbound, type RoutingCard } from "./route.ts";
+
+/** Active window for post-FAQ correction recovery (Spec 006 Slice 6B, FR-008). */
+export const RECENT_FAQ_CONTEXT_WINDOW_MS = 5 * 60_000;
 
 export interface ModelIdentity {
   provider: string;
@@ -63,6 +74,8 @@ export interface PendingTraceSpec {
   stage: "initial" | "post_intake_recheck";
   modelId: ModelIdentity;
   classification: ModelClassification | null;
+  reasonCodeOverride?: ClassifierReasonCode | null;
+  correctionDetected?: boolean;
   applied: boolean;
   appliedFaq: boolean;
   fallback: boolean;
@@ -203,6 +216,8 @@ export interface DecisionGateInput {
   classifierMode: ClassifierMode;
   hasClassifierProvider: boolean;
   activeSession: ActiveIntakeLookupResult | null;
+  /** Optional opaque 5-min recent unsolved FAQ context (Spec 006 Slice 6B, FR-008..FR-011). */
+  recentFaqContext?: RecentFaqContext | null;
   now: Date;
   nextId: () => string;
 }
@@ -217,6 +232,7 @@ export type DeterministicStageResult =
       priorCloseOp: SessionOp;
       priorClose?: PriorCloseSpec;
       activeClarifySession: ActiveIntakeLookupResult | null;
+      recentFaqContext: RecentFaqContext | null;
       stageLabel: "initial" | "post_intake_recheck";
     };
 
@@ -317,6 +333,7 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
     classifierMode,
     hasClassifierProvider,
     activeSession,
+    recentFaqContext = null,
     now,
     nextId,
   } = input;
@@ -707,6 +724,57 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
       contextLocale: context?.locale ?? null,
     });
 
+    // Spec 006 Slice 6B (FR-009..FR-011): If this is an operational PPE request (SUP-06) AND
+    // the worker is correcting an active 5-min unsolved FAQ, route via deterministic correction
+    // so the worker receives CORRECTION_HANDOFF_NOTICE_TEXT and FR-011 trace rules apply cleanly.
+    if (
+      caseDetails.sup_id === "SUP-06" &&
+      !nonEnglish &&
+      recentFaqContext &&
+      effectiveAuto === "auto" &&
+      detectCorrectionPhrase(rawText)
+    ) {
+      const correctionTrace: PendingTraceSpec | undefined =
+        classifierMode === "on" || classifierMode === "shadow"
+          ? {
+              mode: classifierMode,
+              stage: clarifySession ? "post_intake_recheck" : "initial",
+              modelId: { provider: "rules", name: "deterministic_correction" },
+              classification: null,
+              reasonCodeOverride: "correction_detected",
+              correctionDetected: true,
+              applied: classifierMode === "on",
+              appliedFaq: false,
+              fallback: false,
+              cardId: null,
+              finalOutcome:
+                classifierMode === "shadow"
+                  ? "shadow:deterministic_correction"
+                  : "deterministic_correction",
+              errorCode: null,
+              latencyMs: 0,
+            }
+          : undefined;
+      return {
+        stage: "decided",
+        plan: {
+          kind: "open_case",
+          source: "rules",
+          decisionKind: "create_case",
+          supId: "SUP-06",
+          queue: "operations",
+          severity: "routine",
+          visibility: "queue",
+          summary: caseDetails.summary,
+          nextUpdateDue: null,
+          notice: makeNotice("SUP-06", CORRECTION_HANDOFF_NOTICE_TEXT),
+          sessionOp: closeActiveAs("completed", { linkCase: true, recordAnswer: Boolean(clarifySession) }),
+          ...(correctionTrace ? { trace: correctionTrace } : {}),
+          transcriptRedactionOverride: containsSensitiveIdentifier(rawText) ? "sensitive_identifier" : null,
+        },
+      };
+    }
+
     // OD-3: Park Spec 001 post_case_triage whenever classifierMode === "on" OR clarifySession is active!
     const postCasePlan =
       classifierMode !== "on" &&
@@ -794,6 +862,55 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
     };
   }
 
+  // Step 4a (Spec 006 Slice 6B, FR-009..FR-011): Deterministic post-FAQ correction recovery.
+  // Executes strictly AFTER safety/human/attachment/PII/sick/complaints/exact-FAQ/non-English
+  // and strictly BEFORE any Stage 2 model call.
+  if (recentFaqContext && effectiveAuto === "auto" && detectCorrectionPhrase(rawText)) {
+    const isPpe = isPpeWorkGearRequest(rawText);
+    const supId = isPpe ? "SUP-06" : "SUP-11";
+    const queue: CaseQueue = isPpe ? "operations" : "intake";
+    const summary = isPpe ? "Fictional PPE / work gear request" : "Fictional intake review";
+    const correctionTrace: PendingTraceSpec | undefined =
+      classifierMode === "on" || classifierMode === "shadow"
+        ? {
+            mode: classifierMode,
+            stage: clarifySession ? "post_intake_recheck" : "initial",
+            modelId: { provider: "rules", name: "deterministic_correction" },
+            classification: null,
+            reasonCodeOverride: "correction_detected",
+            correctionDetected: true,
+            applied: classifierMode === "on",
+            appliedFaq: false,
+            fallback: false,
+            cardId: null,
+            finalOutcome:
+              classifierMode === "shadow"
+                ? "shadow:deterministic_correction"
+                : "deterministic_correction",
+            errorCode: null,
+            latencyMs: 0,
+          }
+        : undefined;
+    return {
+      stage: "decided",
+      plan: {
+        kind: "open_case",
+        source: "rules",
+        decisionKind: "create_case",
+        supId,
+        queue,
+        severity: "routine",
+        visibility: "queue",
+        summary,
+        nextUpdateDue: null,
+        notice: makeNotice(supId, CORRECTION_HANDOFF_NOTICE_TEXT),
+        sessionOp: closeActiveAs("completed", { linkCase: true, recordAnswer: Boolean(clarifySession) }),
+        ...(correctionTrace ? { trace: correctionTrace } : {}),
+        transcriptRedactionOverride: containsSensitiveIdentifier(rawText) ? "sensitive_identifier" : null,
+      },
+    };
+  }
+
   // Step 4b (P1 / FR-018): Ambiguous salary/pay questions ("Where is my salary?") clarify via INTAKE-CLARIFY-PAY-V1
   // (when intake enabled and Turn 1) or escalate to scoped human case — NEVER guessed directly to FAQ-PAY-DAY.
   if (!clarifySession && isAmbiguousSalaryPayQuestion(rawText)) {
@@ -839,6 +956,53 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
         transcriptRedactionOverride: null,
       },
     };
+  }
+
+  // Step 4c (FR-023): Exact canonical Home topic selections ("Pay", "Housing", "Transport", "Schedule")
+  // deterministically open their approved pre-case clarifying card (OD-2, case_id=null, 0 cases, 0 LLM wait)
+  // when intake is enabled and no clarifying session is active.
+  if (!clarifySession && intakeEnabled && globalAutomationEnabled && effectiveAuto === "auto") {
+    const cleanTopicPhrase = rawText.trim().toLowerCase();
+    const canonicalTopicCardId:
+      | "INTAKE-CLARIFY-PAY-V1"
+      | "INTAKE-CLARIFY-HOUSING-V1"
+      | "INTAKE-CLARIFY-TRANSPORT-V1"
+      | "INTAKE-CLARIFY-SCHEDULE-V1"
+      | null =
+      cleanTopicPhrase === "i have a question about pay"
+        ? "INTAKE-CLARIFY-PAY-V1"
+        : cleanTopicPhrase === "i have a question about housing"
+          ? "INTAKE-CLARIFY-HOUSING-V1"
+          : cleanTopicPhrase === "i have a question about transport"
+            ? "INTAKE-CLARIFY-TRANSPORT-V1"
+            : cleanTopicPhrase === "i have a question about my schedule"
+              ? "INTAKE-CLARIFY-SCHEDULE-V1"
+              : null;
+    if (canonicalTopicCardId) {
+      const clarifyCard = getClarifyingCardById(canonicalTopicCardId);
+      const firstQuestion = clarifyCard?.questions[0];
+      if (clarifyCard && firstQuestion) {
+        const initialRedacted = redactIntakeAnswer(rawText).answerRedacted.slice(0, 300);
+        const priorCloseSpec = toPriorCloseSpec(priorClose);
+        return {
+          stage: "decided",
+          plan: {
+            kind: "ask_clarify",
+            source: "rules",
+            card: clarifyCard,
+            replyText: firstQuestion.prompt,
+            sessionOp: {
+              kind: "start_clarify",
+              card: clarifyCard,
+              initialTextRedacted: initialRedacted,
+              expiresAt: new Date(now.getTime() + INTAKE_TIMEOUT_MS),
+              ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
+            },
+            transcriptRedactionOverride: null,
+          },
+        };
+      }
+    }
   }
 
   // Step 5: Clarifying session Turn 2 skip/stop, combinedText fixed-rule re-check, and benign double-text.
@@ -1002,6 +1166,7 @@ export function evaluateDeterministicStage(input: DecisionGateInput): Determinis
     priorCloseOp: toCloseOp(priorClose, true),
     ...(priorCloseSpec ? { priorClose: priorCloseSpec } : {}),
     activeClarifySession: clarifySession,
+    recentFaqContext,
     stageLabel: clarifySession ? "post_intake_recheck" : "initial",
   };
 }
@@ -1089,6 +1254,10 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
 
   // 2. Shadow mode -> ZERO behavioral change, persist shadow trace only.
   if (mode === "shadow") {
+    const shadowCorrectionDetected = Boolean(
+      classification?.reason_code === "correction_detected" ||
+        (guarded.outcome === "classified_case" && guarded.veto_reason === "correction_blocks_second_faq"),
+    );
     return {
       ...det.baseRulesPlan,
       ...(guarded.model_invoked
@@ -1098,6 +1267,7 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
               stage,
               modelId,
               classification,
+              correctionDetected: shadowCorrectionDetected,
               applied: false,
               appliedFaq: false,
               fallback: guarded.outcome === "fallback_intake",
@@ -1218,6 +1388,9 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
         : det.priorCloseOp;
 
       const isVetoedFaq = Boolean(guarded.veto_reason);
+      const isCorrection =
+        guarded.veto_reason === "correction_blocks_second_faq" ||
+        guarded.classification.reason_code === "correction_detected";
       return {
         kind: "open_case",
         source: isVetoedFaq ? "rules" : "model",
@@ -1239,6 +1412,7 @@ export function evaluatePostModelStage(input: PostModelGateInput): InboundDecisi
           stage,
           modelId,
           classification: guarded.classification,
+          correctionDetected: isCorrection,
           applied: !isVetoedFaq,
           appliedFaq: false,
           fallback: isVetoedFaq,

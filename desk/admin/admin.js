@@ -29,6 +29,8 @@
       mirrorFilterBotOnly: "Bot-only",
       mirrorFilterFailed: "Failed reply",
       mirrorFilterCases: "With case",
+      mirrorFilterSolved: "Solved",
+      mirrorSolved: "Solved",
       mirrorBack: "Back to list",
       mirrorEmpty: "No conversations match this filter.",
       mirrorSelectPrompt: "Select a conversation on the left to inspect its exact chat timeline and Bot/LLM trace.",
@@ -71,6 +73,7 @@
         worker: "Worker",
         disclosure: "Intro",
         faq: "FAQ",
+        callback_solved: "Solved",
         acknowledgment: "Ack",
         safety: "Safety 112",
         follow_up: "Intake",
@@ -235,6 +238,8 @@
       mirrorFilterBotOnly: "Alleen bot",
       mirrorFilterFailed: "Mislukt antwoord",
       mirrorFilterCases: "Met zaak",
+      mirrorFilterSolved: "Opgelost",
+      mirrorSolved: "Opgelost",
       mirrorBack: "Terug naar lijst",
       mirrorEmpty: "Geen gesprekken voor dit filter.",
       mirrorSelectPrompt: "Kies links een gesprek om de exacte tijdlijn en het Bot/LLM-besluitspoor te bekijken.",
@@ -277,6 +282,7 @@
         worker: "Medewerker",
         disclosure: "Intro",
         faq: "FAQ",
+        callback_solved: "Opgelost",
         acknowledgment: "Bevestiging",
         safety: "Veiligheid 112",
         follow_up: "Intake",
@@ -944,11 +950,12 @@
     if (!host) return;
     const t = L();
     const all = mirrorListData?.conversations || [];
-    const counts = mirrorListData?.counts || { total: all.length, bot_only: 0, with_cases: 0, failed_replies: 0 };
+    const counts = mirrorListData?.counts || { total: all.length, bot_only: 0, with_cases: 0, failed_replies: 0, solved: 0 };
     const filtered = all.filter((c) => {
       if (mirrorFilter === "bot_only" && !c.bot_only) return false;
       if (mirrorFilter === "failed" && !c.has_failed_reply) return false;
       if (mirrorFilter === "with_cases" && c.bot_only) return false;
+      if (mirrorFilter === "solved" && !c.has_solved_feedback) return false;
       return true;
     });
 
@@ -957,6 +964,7 @@
       ["bot_only", t.mirrorFilterBotOnly, counts.bot_only],
       ["failed", t.mirrorFilterFailed, counts.failed_replies],
       ["with_cases", t.mirrorFilterCases, counts.with_cases],
+      ["solved", t.mirrorFilterSolved, counts.solved || 0],
     ];
 
     const listHtml = filtered.length
@@ -970,6 +978,7 @@
                 ${badge(c.automation_state === "human" ? "warn" : "ok", modeLbl)}
                 ${c.bot_only ? badge("muted", t.mirrorBotOnly) : ""}
                 ${c.has_failed_reply ? badge("err", t.mirrorFailed) : ""}
+                ${c.has_solved_feedback ? badge("ok", t.mirrorSolved) : ""}
               </span>
               <span class="adm-note">${esc(formatTime(c.last_inbound_at))}</span>
             </div>
@@ -989,7 +998,7 @@
       const trace = d.decision_trace || [];
       const cases = d.cases || [];
       const bubbles = timeline.map((m) => {
-        const isWorker = m.kind === "worker" || m.kind === "start_command" || m.kind === "worker_command";
+        const isWorker = m.kind === "worker" || m.kind === "start_command" || m.kind === "worker_command" || m.kind === "callback_solved";
         const isStaff = m.kind === "staff_reply";
         const kindLbl = (t.mirrorKinds && t.mirrorKinds[m.kind]) || m.kind;
         const stLbl = m.state ? ((t.mirrorStates && t.mirrorStates[m.state]) || m.state) : "";
@@ -1071,6 +1080,7 @@
             ${badge(conv.automation_state === "human" ? "warn" : "ok", conv.automation_state === "human" ? t.mirrorModeHuman : t.mirrorModeAuto)}
             ${conv.bot_only ? badge("muted", t.mirrorBotOnly) : ""}
             ${conv.has_failed_reply ? badge("err", t.mirrorFailed) : ""}
+            ${conv.has_solved_feedback ? badge("ok", t.mirrorSolved) : ""}
           </div>
           <div class="adm-m-cases"><b>${esc(t.mirrorCasesTitle)}:</b> ${casesHtml}</div>
         </div>

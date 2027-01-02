@@ -13,6 +13,7 @@ import {
 import { checkTopicCardLock } from "../faq/topic-card-registry.ts";
 import {
   ATTACHMENT_NOTICE_TEXT,
+  CORRECTION_HANDOFF_NOTICE_TEXT,
   detectPersonalProblemTopic,
   ENGLISH_ONLY_NOTICE_TEXT,
   evaluatePreRoutingPolicy,
@@ -172,9 +173,16 @@ export interface ClassifierInputCard {
   aliases?: readonly string[];
 }
 
+export interface RecentFaqContext {
+  previous_bot_card_id: string;
+  previous_bot_topic: ClassifierTopic;
+}
+
 export interface ModelClassifierInput {
   raw_worker_text: string;
   approved_english_cards: readonly ClassifierInputCard[];
+  /** Optional opaque recent-FAQ context within 5-minute unsolved window (zero raw worker text). */
+  recent_faq_context?: RecentFaqContext | null;
 }
 
 export interface ModelProvider {
@@ -195,6 +203,8 @@ export interface GuardedEvaluationInput {
   now?: Date;
   /** Veto-only minimum confidence threshold for auto-serving FAQ cards (default 0.85, FR-003). */
   min_confidence?: number;
+  /** Active 5-minute unsolved recent-FAQ context (FR-008 / FR-010): hard-bans any second model FAQ. */
+  recent_faq_context?: RecentFaqContext | null;
 }
 
 export type GuardedDecision =
@@ -260,8 +270,13 @@ export type GuardedDecision =
       queue: CaseQueue;
       severity: "routine" | "urgent";
       summary: string;
-      /** Set when a model-proposed FAQ card was vetoed fail-closed by Slice 6A gates. */
-      veto_reason?: "low_confidence" | "topic_card_mismatch" | "ppe_guard" | "ambiguous_salary_guard";
+      /** Set when a model-proposed FAQ card was vetoed fail-closed by Slice 6A/6B gates. */
+      veto_reason?:
+        | "low_confidence"
+        | "topic_card_mismatch"
+        | "ppe_guard"
+        | "ambiguous_salary_guard"
+        | "correction_blocks_second_faq";
       /** Server-fixed D1 notice text — NEVER model-generated text. */
       send_text: string;
     }
@@ -555,6 +570,14 @@ export async function evaluateWithModelGuardrails(
         text: c.text,
         aliases: c.aliases,
       })),
+      ...(input.recent_faq_context
+        ? {
+            recent_faq_context: {
+              previous_bot_card_id: input.recent_faq_context.previous_bot_card_id,
+              previous_bot_topic: input.recent_faq_context.previous_bot_topic,
+            },
+          }
+        : {}),
     });
   } catch {
     return {
@@ -717,6 +740,31 @@ export async function evaluateWithModelGuardrails(
   }
 
   // classification.type === "faq_question" && classification.card_id !== null && language === "en" && risk_flags === []
+  // Slice 6B Hard Ban (FR-010(2)): During an active 5-minute unsolved recent-FAQ window, NEVER auto-serve
+  // a second model-proposed FAQ card (even at confidence >= 0.85) -> escalate cleanly with correction handoff.
+  if (input.recent_faq_context) {
+    const isPpe = classification.topic === "ppe" || isPpeWorkGearRequest(input.raw_worker_text);
+    return {
+      outcome: "classified_case",
+      model_invoked: true,
+      provider: provider.name,
+      classification: {
+        ...classification,
+        ...(isPpe ? { topic: "ppe" as const } : {}),
+        card_id: null,
+        needs_intake: false,
+        intake_question_id: null,
+        reason_code: "correction_detected",
+      },
+      sup_id: isPpe ? "SUP-06" : "SUP-11",
+      queue: isPpe ? "operations" : "intake",
+      severity: "routine",
+      summary: isPpe ? "Fictional PPE / work gear request" : "Fictional intake review",
+      veto_reason: "correction_blocks_second_faq",
+      send_text: CORRECTION_HANDOFF_NOTICE_TEXT,
+    };
+  }
+
   const citedId = classification.card_id;
   const minConfidence =
     typeof input.min_confidence === "number" &&

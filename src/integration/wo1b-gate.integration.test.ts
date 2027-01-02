@@ -371,7 +371,11 @@ test("WO-1b PG 2: Telegram attachment creates SUP-11 human case + preserves work
     const decisions = await db.selectFrom("persistence_decisions").select(["envelope"]).execute();
     assert.ok(decisions.some((d) => JSON.stringify(d.envelope).includes(ATTACHMENT_CASE_SUMMARY)));
     assert.equal(decisions.some((d) => JSON.stringify(d.envelope).includes("answer_faq")), false);
-    assert.equal(sentTelegramTexts.includes(ATTACHMENT_NOTICE_TEXT.en), true, "Worker attachment notice must dispatch when automation is ON");
+    assert.equal(
+      sentTelegramTexts.some((t) => t.includes(ATTACHMENT_NOTICE_TEXT.en)),
+      true,
+      "Worker attachment notice must dispatch when automation is ON",
+    );
 
     const transcripts = await sql<{ body: string }>`SELECT body FROM desk_transcripts`.execute(db);
     assert.equal(transcripts.rows.length, 0, "Attachment file_id/caption must not be stored in desk_transcripts");

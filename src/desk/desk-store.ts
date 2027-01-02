@@ -105,6 +105,7 @@ const TIMELINE_CAUSAL_RANK: Readonly<Record<string, number>> = {
   disclosure: 2,
   safety: 3,
   faq: 4,
+  callback_solved: 4.5,
   acknowledgment: 5,
   follow_up: 6,
   optout: 7,
@@ -2181,6 +2182,8 @@ export interface ConversationSummaryItem {
   bot_only: boolean;
   has_failed_reply: boolean;
   failed_reply_count: number;
+  has_solved_feedback: boolean;
+  solved_at: string | null;
   restricted: boolean;
   latest_case_id: string | null;
   latest_case_state: string | null;
@@ -2477,6 +2480,19 @@ async function buildConversationMirrorData(
         `.execute(db)
       ).rows
     : [];
+  const tgSolvedRows = tgTableProbe.rows[0]?.has_updates
+    ? (
+        await sql<{ update_id: string; received_at: Date | string }>`
+          SELECT update_id::text AS update_id, received_at
+          FROM desk_telegram_updates
+          WHERE environment = ${opts.environment}
+            AND inbox_id = ${opts.inboxId}
+            AND conversation_id = ${conv.conversation_id}
+            AND effect_kind = 'callback_solved'
+          ORDER BY received_at ASC, update_id ASC
+        `.execute(db)
+      ).rows
+    : [];
 
   const channel = deriveCaseChannel(conv.conversation_id);
   const workerProfile: WorkerProfileRow = profRow
@@ -2498,11 +2514,12 @@ async function buildConversationMirrorData(
 
   const noticeItems: Array<{
     id: string;
-    kind: "start_command" | "disclosure" | "worker_command" | "optout";
+    kind: "start_command" | "disclosure" | "worker_command" | "optout" | "callback_solved";
     at: string;
     actor: string;
     body: string;
     state?: string;
+    outcome?: "solved";
     case_id: null;
   }> = [];
 
@@ -2515,6 +2532,23 @@ async function buildConversationMirrorData(
         at,
         actor: workerProfile.display_name,
         body: "/start",
+        case_id: null,
+      });
+    }
+  }
+
+  let latestSolvedAtIso: string | null = null;
+  for (const sv of tgSolvedRows) {
+    const at = toIsoOrNullShared(sv.received_at);
+    if (at) {
+      latestSolvedAtIso = at;
+      noticeItems.push({
+        id: `cb_solved:${sv.update_id}`,
+        kind: "callback_solved",
+        at,
+        actor: workerProfile.display_name,
+        body: "✅ Solved",
+        outcome: "solved",
         case_id: null,
       });
     }
@@ -2713,6 +2747,8 @@ async function buildConversationMirrorData(
       open_case_count: openCaseCount,
       bot_only: allCases.length === 0,
       has_failed_reply: hasFailedReply,
+      has_solved_feedback: latestSolvedAtIso !== null,
+      solved_at: latestSolvedAtIso,
       first_contact_disclosed_at: toIsoOrNullShared(conv.first_contact_disclosed_at),
       last_inbound_at: lastInboundIso,
       within_24h_window: conv.conversation_id.startsWith("conv_tg_") ? true : isWithin24hReplyWindow(lastInboundIso, opts.now),
@@ -2746,7 +2782,7 @@ async function listConversationsInternal(
     allowedQueues?: readonly CaseQueue[];
   },
 ) {
-  const [convs, cases, profRows, replyRows, lastInboundRows] = await Promise.all([
+  const [convs, cases, profRows, replyRows, lastInboundRows, tgUpdatesProbe] = await Promise.all([
     db
       .selectFrom("persistence_conversations")
       .selectAll()
@@ -2813,7 +2849,26 @@ async function listConversationsInternal(
         AND COALESCE(ev.envelope->>'kind', '') <> 'staff_reply_trigger'
       ORDER BY COALESCE(ev.envelope->>'provider_timestamp', ev.envelope->>'received_at', '') DESC
     `.execute(db),
+    sql<{ has_updates: boolean }>`
+      SELECT to_regclass('public.desk_telegram_updates') IS NOT NULL AS has_updates
+    `.execute(db),
   ]);
+
+  const solvedAtByConv = new Map<string, string>();
+  if (tgUpdatesProbe.rows[0]?.has_updates) {
+    const solvedRows = await sql<{ conversation_id: string; solved_at: Date | string }>`
+      SELECT conversation_id, MAX(received_at) AS solved_at
+      FROM desk_telegram_updates
+      WHERE environment = ${opts.environment}
+        AND inbox_id = ${opts.inboxId}
+        AND effect_kind = 'callback_solved'
+      GROUP BY conversation_id
+    `.execute(db);
+    for (const row of solvedRows.rows) {
+      const iso = toIsoOrNullShared(row.solved_at);
+      if (iso) solvedAtByConv.set(row.conversation_id, iso);
+    }
+  }
 
   const casesByConv = new Map<string, typeof cases>();
   for (const c of cases) {
@@ -2895,6 +2950,7 @@ async function listConversationsInternal(
       : defaultWorkerProfile(conv.worker_ref, opts.environment, "en");
 
     const latestCase = visibleCases[0] ?? null;
+    const solvedAt = solvedAtByConv.get(conv.conversation_id) ?? null;
     items.push({
       conversation_id: conv.conversation_id,
       channel,
@@ -2909,6 +2965,8 @@ async function listConversationsInternal(
       bot_only: convCases.length === 0,
       has_failed_reply: failedReplies.length > 0,
       failed_reply_count: failedReplies.length,
+      has_solved_feedback: solvedAt !== null,
+      solved_at: solvedAt,
       restricted: isRestricted,
       latest_case_id: latestCase?.case_id ?? null,
       latest_case_state: latestCase?.state ?? null,
@@ -2936,6 +2994,7 @@ async function listConversationsInternal(
     bot_only: items.filter((i) => i.bot_only).length,
     with_cases: items.filter((i) => !i.bot_only).length,
     failed_replies: items.filter((i) => i.has_failed_reply).length,
+    solved: items.filter((i) => i.has_solved_feedback).length,
     auto: items.filter((i) => i.automation_state === "auto").length,
     human: items.filter((i) => i.automation_state === "human").length,
   };
