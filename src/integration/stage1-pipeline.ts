@@ -1134,6 +1134,7 @@ async function findRecentUnsolvedFaqContext(
       AND ev.dedupe_key <> ${input.dedupeKey}
       AND pe.kind = 'reply'
       AND pe.envelope->>'kind' = 'faq'
+      AND COALESCE(pe.envelope->'faq'->>'card_id', '') <> 'FAQ-WELCOME'
       AND pe.envelope->>'state' IN ('pending', 'sending', 'accepted', 'sent', 'delivered', 'read', 'unknown')
       AND pe.envelope->>'created_at' IS NOT NULL
       AND (pe.envelope->>'created_at')::timestamptz >= ${cutoffIso}::timestamptz

@@ -3187,3 +3187,298 @@ test("Spec 006 Slice 6B (T024): P2 expired and superseded faq_solved/faq_human c
     await new Promise<void>((r) => mockTg.server.close(() => r()));
   }
 });
+
+test("Spec 006 Slice 6B ENG-04 F1–F6 PG regressions: FAQ-WELCOME exclusion/keyboard, human & kill-switch passthrough/suppression, deterministic faq_card_id hero, restart replay of command/stale receipts, and Solved latestInboundEventMs freshness", async () => {
+  assert.ok(db);
+  await resetDb();
+
+  const extendedCards: RoutingCard[] = [
+    ...cards,
+    {
+      card_id: "FAQ-WELCOME",
+      sup_id: "SUP-00",
+      intent: "welcome",
+      version: 1,
+      locale: "en",
+      status: "approved",
+      environment: "local",
+      text: "Hello! Choose a topic below or ask your question in one sentence.",
+      aliases: ["hello", "hi"],
+      approved_by: "SYNTH-OWNER-OPS",
+      effective_from: "2026-12-08",
+      review_by: "2027-03-08",
+      synthetic: true,
+    },
+    {
+      card_id: "FAQ-PAY-DAY",
+      sup_id: "SUP-01",
+      intent: "pay_day",
+      version: 1,
+      locale: "en",
+      status: "approved",
+      environment: "local",
+      text: "Weekly wages are processed every Friday.",
+      aliases: ["when do i get paid", "when is payday"],
+      approved_by: "SYNTH-OWNER-PAYROLL",
+      effective_from: "2026-12-08",
+      review_by: "2027-03-08",
+      synthetic: true,
+    },
+  ];
+
+  let nowRef = new Date("2027-01-02T11:00:00.000Z");
+  let nextMsgId = 9100;
+  const mockTg = await startMockTelegramApi(async (req) => {
+    if (req.url.endsWith("/sendMessage")) {
+      nextMsgId += 1;
+      return { status: 200, json: { ok: true, result: { message_id: nextMsgId } } };
+    }
+    return { status: 200, json: { ok: true, result: true } };
+  });
+
+  const buildLive = () =>
+    buildTelegramLiveComponents({
+      db: db!,
+      cards: extendedCards,
+      environment: "local",
+      inboxId: inbox.inbox_id,
+      providerAccountId: inbox.provider_account_id,
+      phoneNumberId: inbox.phone_number_id,
+      botToken: TEST_BOT_TOKEN,
+      webhookSecret: TEST_WEBHOOK_SECRET,
+      workerRefSalt: TEST_WORKER_SALT,
+      apiBaseUrl: mockTg.baseUrl,
+      outboundRateLimiter: fastTestOutboundLimiter(),
+      now: () => nowRef,
+    });
+
+  const { telegramServer } = buildLive();
+  await new Promise<void>((r) => telegramServer.listen(0, "127.0.0.1", r));
+  const hookUrl = `http://127.0.0.1:${(telegramServer.address() as AddressInfo).port}`;
+
+  const postTo = async (url: string, payload: unknown) => {
+    const res = await fetch(`${url}/webhooks/telegram`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": TEST_WEBHOOK_SECRET },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as { outcome: string; effect?: { kind: string; id: string } };
+  };
+
+  let restartedServer: ReturnType<typeof buildLive>["telegramServer"] | undefined;
+  try {
+    // --- F1 + F4 + F6: hello -> FAQ-WELCOME (Main menu keyboard + 👋 Welcome hero) -> Solved fails closed -> pay FAQ succeeds (📅 Pay day hero + After-FAQ keyboard) -> newer turn supersedes Solved ---
+    const c1 = 770097001;
+    const w1Ref = deriveTelegramWorkerRef(String(c1), TEST_WORKER_SALT);
+    const c1ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w1Ref);
+
+    const rHello = await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97001, 1, "hello", { chatId: c1, userId: c1, languageCode: "en" }),
+    );
+    assert.equal(rHello.outcome, "committed");
+    assert.equal(rHello.effect?.kind, "reply");
+    await new Promise((r) => setTimeout(r, 80));
+
+    const c1WelcomeSend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === c1).at(-1);
+    assert.ok(String(c1WelcomeSend?.body.text).startsWith("👋 <b>Welcome</b>\n\n"), "F4: FAQ-WELCOME deterministic hero");
+    const welcomeKbFlat = (
+      (c1WelcomeSend?.body.reply_markup as { keyboard?: Array<Array<{ text: string }>> })?.keyboard ?? []
+    )
+      .flat()
+      .map((b) => b.text);
+    assert.ok(welcomeKbFlat.includes("💰 Pay"), "F4: FAQ-WELCOME must attach Main menu reply keyboard");
+    assert.equal(welcomeKbFlat.includes("✅ Solved"), false, "F4: FAQ-WELCOME must NOT attach After-FAQ keyboard");
+
+    // Tapping Solved right after FAQ-WELCOME must fail closed (F1: FAQ-WELCOME excluded from latestRecentFaqMs)
+    nowRef = new Date("2027-01-02T11:00:10.000Z");
+    const rSolvedAfterWelcome = await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97002, 2, "✅ Solved", { chatId: c1, userId: c1, languageCode: "en" }),
+    );
+    assert.equal(rSolvedAfterWelcome.outcome, "ignored_callback_stale", "F1: Solved after FAQ-WELCOME must fail closed");
+
+    // Follow-up pay FAQ succeeds cleanly with 0 cases + 📅 Pay day hero + After-FAQ keyboard
+    nowRef = new Date("2027-01-02T11:00:20.000Z");
+    const rPay = await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97003, 3, "when do i get paid", { chatId: c1, userId: c1, languageCode: "en" }),
+    );
+    assert.equal(rPay.outcome, "committed");
+    assert.equal(rPay.effect?.kind, "reply", "F1: hello -> FAQ-WELCOME -> pay FAQ must serve reply");
+    await new Promise((r) => setTimeout(r, 80));
+    const c1PaySend = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage") && r.body.chat_id === c1).at(-1);
+    assert.ok(String(c1PaySend?.body.text).startsWith("📅 <b>Pay day</b>\n\n"), "F4: FAQ-PAY-DAY deterministic hero");
+    const payKbFlat = ((c1PaySend?.body.reply_markup as { keyboard?: Array<Array<{ text: string }>> })?.keyboard ?? [])
+      .flat()
+      .map((b) => b.text);
+    assert.ok(payKbFlat.includes("✅ Solved"), "F4: non-welcome FAQ must attach After-FAQ keyboard");
+    const c1Cases = await db
+      .selectFrom("persistence_cases")
+      .selectAll()
+      .where("conversation_id", "=", c1ConvId)
+      .execute();
+    assert.equal(c1Cases.length, 0, "F1: hello -> pay FAQ must open 0 cases");
+
+    // F6: Newer inbound worker turn ("hello" at 11:00:30 > FAQ-PAY-DAY at 11:00:20) supersedes Solved!
+    nowRef = new Date("2027-01-02T11:00:30.000Z");
+    await postTo(hookUrl, makePrivateTextUpdate(97004, 4, "hello", { chatId: c1, userId: c1, languageCode: "en" }));
+    await new Promise((r) => setTimeout(r, 80));
+    nowRef = new Date("2027-01-02T11:00:40.000Z");
+    const rSolvedAfterNewTurn = await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97005, 5, "✅ Solved", { chatId: c1, userId: c1, languageCode: "en" }),
+    );
+    assert.equal(rSolvedAfterNewTurn.outcome, "ignored_callback_stale", "F6: newer inbound turn must supersede Solved");
+    const solvedCountBeforeFresh = await sql<{ cnt: string }>`
+      SELECT COUNT(*)::text AS cnt FROM desk_telegram_updates
+      WHERE conversation_id = ${c1ConvId} AND effect_kind = 'callback_solved'
+    `.execute(db);
+    assert.equal(Number(solvedCountBeforeFresh.rows[0]?.cnt ?? "0"), 0, "F6: 0 callback_solved rows after superseded tap");
+
+    // Contrast: fresh non-welcome FAQ (payslip at 11:00:50) -> immediate Solved at 11:01:00 succeeds!
+    nowRef = new Date("2027-01-02T11:00:50.000Z");
+    await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97006, 6, "where is my payslip", { chatId: c1, userId: c1, languageCode: "en" }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    nowRef = new Date("2027-01-02T11:01:00.000Z");
+    const rFreshSolved = await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97007, 7, "✅ Solved", { chatId: c1, userId: c1, languageCode: "en" }),
+    );
+    assert.equal(rFreshSolved.outcome, "callback_solved", "F6: immediate Solved after non-welcome FAQ succeeds");
+
+    // --- F5: Restart replay of menu_command, language_command, status_command, and stale_choice ---
+    const c2 = 770097002;
+    nowRef = new Date("2027-01-02T11:02:00.000Z");
+    const updMenu = makePrivateTextUpdate(97101, 1, "/menu", { chatId: c2, userId: c2, languageCode: "en" });
+    const updLang = makePrivateTextUpdate(97102, 2, "/language", { chatId: c2, userId: c2, languageCode: "en" });
+    const updStat = makePrivateTextUpdate(97103, 3, "/status", { chatId: c2, userId: c2, languageCode: "en" });
+    const updStale = makePrivateTextUpdate(97104, 4, "❓ Other", { chatId: c2, userId: c2, languageCode: "en" });
+
+    assert.equal((await postTo(hookUrl, updMenu)).outcome, "menu_sent");
+    assert.equal((await postTo(hookUrl, updLang)).outcome, "language_sent");
+    assert.equal((await postTo(hookUrl, updStat)).outcome, "status_sent");
+    assert.equal((await postTo(hookUrl, updStale)).outcome, "ignored_stale_choice");
+
+    // Simulate process restart: brand-new buildTelegramLiveComponents with empty in-memory maps
+    restartedServer = buildLive().telegramServer;
+    await new Promise<void>((r) => restartedServer!.listen(0, "127.0.0.1", r));
+    const restartedUrl = `http://127.0.0.1:${(restartedServer.address() as AddressInfo).port}`;
+    const sendsBeforeReplay = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
+    for (const [label, upd] of [
+      ["menu_command", updMenu],
+      ["language_command", updLang],
+      ["status_command", updStat],
+      ["stale_choice", updStale],
+    ] as const) {
+      const replayed = await postTo(restartedUrl, upd);
+      assert.equal(replayed.outcome, "replay", `F5: ${label} must replay cleanly after restart`);
+      assert.equal(replayed.effect, undefined, `F5: ${label} replay must NOT fabricate a DurableReceipt effect`);
+    }
+    assert.equal(
+      mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length,
+      sendsBeforeReplay,
+      "F5: restarted command/stale replays must send 0 duplicate messages",
+    );
+
+    // --- F2: Under human takeover AND global kill switch OFF, plain back/menu/solved reach Staff Desk verbatim with 0 bot bubbles; slash commands suppressed with 0 bot bubbles ---
+    const c3 = 770097003;
+    const w3Ref = deriveTelegramWorkerRef(String(c3), TEST_WORKER_SALT);
+    const c3ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w3Ref);
+    nowRef = new Date("2027-01-02T11:05:00.000Z");
+    await postTo(
+      hookUrl,
+      makePrivateTextUpdate(97201, 1, "my salary is wrong this week", { chatId: c3, userId: c3, languageCode: "en" }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Staff takes over conversation c3
+    await sql`
+      UPDATE persistence_conversations
+      SET automation_state = 'human', automation_version = automation_version + 1
+      WHERE conversation_id = ${c3ConvId}
+    `.execute(db);
+
+    const sendsBeforeHuman = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
+    for (const [idx, phrase] of ["back", "menu", "solved"].entries()) {
+      nowRef = new Date(Date.parse("2027-01-02T11:05:10.000Z") + idx * 1_000);
+      const r = await postTo(
+        hookUrl,
+        makePrivateTextUpdate(97202 + idx, 2 + idx, phrase, { chatId: c3, userId: c3, languageCode: "en" }),
+      );
+      assert.equal(r.outcome, "committed", `F2 human takeover: plain "${phrase}" must commit to Staff Desk`);
+    }
+    for (const [idx, cmd] of ["/menu", "/language", "/status"].entries()) {
+      const r = await postTo(
+        hookUrl,
+        makePrivateTextUpdate(97210 + idx, 10 + idx, cmd, { chatId: c3, userId: c3, languageCode: "en" }),
+      );
+      assert.equal(r.outcome, "ignored_callback_takeover", `F2 human takeover: ${cmd} must be suppressed`);
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length,
+      sendsBeforeHuman,
+      "F2 human takeover: 0 bot bubbles and 0 bot keyboards sent",
+    );
+    const c3Transcripts = await sql<{ body: string }>`
+      SELECT dt.body
+      FROM desk_transcripts dt
+      JOIN persistence_events pe ON pe.text_ref = dt.text_ref
+      WHERE pe.conversation_id = ${c3ConvId}
+    `.execute(db);
+    const c3Bodies = c3Transcripts.rows.map((r) => r.body);
+    assert.ok(c3Bodies.includes("back") && c3Bodies.includes("menu") && c3Bodies.includes("solved"));
+    assert.equal(c3Bodies.includes("/menu"), false);
+    assert.equal(c3Bodies.includes("/language"), false);
+    assert.equal(c3Bodies.includes("/status"), false);
+
+    // Worker c4: establish disclosure first, then flip global kill switch OFF
+    const c4 = 770097004;
+    const w4Ref = deriveTelegramWorkerRef(String(c4), TEST_WORKER_SALT);
+    const c4ConvId = deriveTelegramConversationId("local", inbox.inbox_id, w4Ref);
+    nowRef = new Date("2027-01-02T11:06:00.000Z");
+    await postTo(hookUrl, makePrivateTextUpdate(97301, 1, "hello", { chatId: c4, userId: c4, languageCode: "en" }));
+    await new Promise((r) => setTimeout(r, 80));
+
+    await sql`UPDATE persistence_controls SET automation_enabled = false WHERE environment = 'local'`.execute(db);
+    const sendsBeforeKill = mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length;
+    for (const [idx, phrase] of ["back", "menu", "solved"].entries()) {
+      nowRef = new Date(Date.parse("2027-01-02T11:06:10.000Z") + idx * 1_000);
+      const r = await postTo(
+        hookUrl,
+        makePrivateTextUpdate(97302 + idx, 2 + idx, phrase, { chatId: c4, userId: c4, languageCode: "en" }),
+      );
+      assert.equal(r.outcome, "committed", `F2 kill switch OFF: plain "${phrase}" must commit to Staff Desk`);
+    }
+    for (const [idx, cmd] of ["/menu", "/language", "/status"].entries()) {
+      const r = await postTo(
+        hookUrl,
+        makePrivateTextUpdate(97310 + idx, 10 + idx, cmd, { chatId: c4, userId: c4, languageCode: "en" }),
+      );
+      assert.equal(r.outcome, "ignored_callback_automation_off", `F2 kill switch OFF: ${cmd} must be suppressed`);
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      mockTg.requests.filter((r) => r.url.endsWith("/sendMessage")).length,
+      sendsBeforeKill,
+      "F2 kill switch OFF: 0 bot bubbles and 0 bot keyboards sent",
+    );
+    const c4Transcripts = await sql<{ body: string }>`
+      SELECT dt.body
+      FROM desk_transcripts dt
+      JOIN persistence_events pe ON pe.text_ref = dt.text_ref
+      WHERE pe.conversation_id = ${c4ConvId}
+    `.execute(db);
+    const c4Bodies = c4Transcripts.rows.map((r) => r.body);
+    assert.ok(c4Bodies.includes("back") && c4Bodies.includes("menu") && c4Bodies.includes("solved"));
+  } finally {
+    if (restartedServer) await new Promise<void>((r) => restartedServer!.close(() => r()));
+    await new Promise<void>((r) => telegramServer.close(() => r()));
+    await new Promise<void>((r) => mockTg.server.close(() => r()));
+  }
+});

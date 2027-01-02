@@ -8,6 +8,7 @@ import { APPROVED_CLARIFYING_CARDS } from "../../core/intake/intake-cards.ts";
 import { NEW_CASE_NOTICE_TEXT, SAFETY_112_NOTICE_TEXT, SICK_CASE_NOTICE_TEXT } from "../../core/policy/policy-engine.ts";
 import type { DurableReceipt } from "../meta/receipt.ts";
 import {
+  FAQ_HERO_BY_CARD_ID,
   REPLY_BTN,
   TELEGRAM_BOT_COMMANDS,
   TELEGRAM_CALLBACK_MAX_BYTES,
@@ -1044,8 +1045,13 @@ test("Spec 006 Slice 6B FR-023: Reply keyboards, typed/button equivalence, keybo
   assert.equal(resolveTelegramWorkerChoice("/status")?.kind, "cmd_status");
   assert.equal(resolveTelegramWorkerChoice("when payments will start comming"), null);
 
-  // 5. HTML formatting: bold hero first line, safe escaping, bold only key tokens, staff/optout plain
-  const fmtFaq = formatTelegramWorkerMessage({ kind: "faq", idempotencyKey: "k:faq", text: "Check-in is 14:00 to 18:00 <test> & more." });
+  // 5. HTML formatting: deterministic faq_card_id hero first line, safe escaping, bold only key tokens, staff/optout plain
+  const fmtFaq = formatTelegramWorkerMessage({
+    kind: "faq",
+    idempotencyKey: "k:faq",
+    faqCardId: "FAQ-HOUSING-CHECKIN",
+    text: "Check-in is 14:00 to 18:00 <test> & more.",
+  });
   assert.equal(fmtFaq.parse_mode, "HTML");
   assert.ok(fmtFaq.text.startsWith("🔑 <b>Housing check-in</b>\n\n"));
   assert.ok(fmtFaq.text.includes("<b>14:00</b>"));
@@ -1176,4 +1182,179 @@ test("Spec 006 Slice 6B FR-023: Reply keyboards, typed/button equivalence, keybo
   assert.equal(sinkCalls.at(-1)?.routingText, "when do I get paid", "Canonical routing phrase must be passed to pipeline");
   currentNow = new Date(currentNow.getTime() + 1_000);
   assert.equal((await postText(3011, 11, REPLY_BTN.pay_day)).outcome, "ignored_double_tap", "Rapid duplicate button tap must fail closed");
+});
+
+test("Spec 006 Slice 6B ENG-04 F1–F6 unit regressions: F2 takeover/kill-switch passthrough & command suppression, F3 zero voice/photo invitations, F4 deterministic faq_card_id hero & Welcome keyboard, F6 Solved latestInboundEventMs freshness", async () => {
+  // F3: Zero voice or photo invitations in worker-facing copy
+  assert.equal(/voice|photo/i.test(TELEGRAM_INPUT_PLACEHOLDER), false, "F3: placeholder must not invite voice/photo");
+  assert.equal(/voice|photo/i.test(TELEGRAM_MAIN_MENU_TEXT), false, "F3: main menu must not invite voice/photo");
+
+  // F4: Deterministic faq_card_id hero across all 9 approved EN cards (never substring guessing)
+  const nineApprovedEnCards = [
+    "FAQ-WELCOME",
+    "FAQ-PAY-DAY",
+    "FAQ-PAYSLIP-LOCATION",
+    "FAQ-VAKANTIEGELD",
+    "FAQ-LOONHEFFINGSKORTING",
+    "FAQ-RESERVERINGEN",
+    "FAQ-FIRST-DAY",
+    "FAQ-BSN",
+    "FAQ-HOUSING-CHECKIN",
+  ] as const;
+  for (const cardId of nineApprovedEnCards) {
+    const expectedHero = FAQ_HERO_BY_CARD_ID[cardId];
+    assert.ok(expectedHero, `F4: FAQ_HERO_BY_CARD_ID must define ${cardId}`);
+    // Pass body text containing misleading keywords ("check-in", "payslip", "BSN") to prove cardId wins deterministically
+    const formatted = formatTelegramWorkerMessage({
+      kind: "faq",
+      idempotencyKey: `k:${cardId}`,
+      faqCardId: cardId,
+      text: "Synthetic body mentioning payslip check-in BSN.",
+    });
+    assert.equal(formatted.parse_mode, "HTML");
+    assert.ok(
+      formatted.text.startsWith(`${expectedHero}\n\n`),
+      `F4: ${cardId} must deterministically use hero ${expectedHero}, got: ${formatted.text}`,
+    );
+  }
+  const unknownCardFmt = formatTelegramWorkerMessage({
+    kind: "faq",
+    idempotencyKey: "k:unknown",
+    faqCardId: "FAQ-FUTURE-UNKNOWN",
+    text: "Synthetic body mentioning payslip check-in BSN.",
+  });
+  assert.ok(unknownCardFmt.text.startsWith("✅ <b>Approved answer</b>\n\n"), "F4: unknown card falls back safely");
+
+  // F4: FAQ-WELCOME gets Main menu reply keyboard; non-welcome FAQ gets After-FAQ reply keyboard
+  assert.deepEqual(
+    buildTelegramReplyMarkupForOutbound({
+      kind: "faq",
+      idempotencyKey: "k:welcome",
+      faqCardId: "FAQ-WELCOME",
+      text: "Hello! How can I help?",
+    }),
+    buildMainMenuReplyKeyboard(),
+    "F4: FAQ-WELCOME must attach Main menu reply keyboard",
+  );
+  assert.deepEqual(
+    buildTelegramReplyMarkupForOutbound({
+      kind: "faq",
+      idempotencyKey: "k:payday",
+      faqCardId: "FAQ-PAY-DAY",
+      text: "Pay day is Friday.",
+    }),
+    buildAfterFaqReplyKeyboard(),
+    "F4: non-welcome FAQ must attach After-FAQ reply keyboard",
+  );
+
+  // F2 + F6: Ingress behavior under human takeover, global kill switch OFF, and latestInboundEventMs freshness
+  let currentNow = new Date("2027-01-02T08:00:00.000Z");
+  const scope = makeScope();
+  const controlState = { globalAutomationEnabled: true, conversationAutomationState: "auto" as "auto" | "human" };
+  let latestRecentFaqMs: number | null = null;
+  let latestInboundEventMs: number | null = null;
+  const sinkCalls: TelegramInboundSinkInput[] = [];
+  const notices: Array<{ noticeKind: string; text: string }> = [];
+  const recordedCallbacks: Array<{ effectKind: string; effectId: string }> = [];
+
+  const ingress = createTelegramIngress(BASE_CONFIG, {
+    now: () => currentNow,
+    getRouteState: async () => ({
+      disclosedAt: "2027-01-02T07:59:00.000Z",
+      disclosureDeliveredAt: "2027-01-02T07:59:01.000Z",
+      disclosureLocale: "en",
+      disclosureNoticeKey: `tg:disclosure:local:${scope.inboxId}:${scope.workerRef}`,
+      disclosureState: "delivered",
+      optedOutAt: null,
+    }),
+    getAutomationControlState: async () => ({ ...controlState }),
+    getCallbackFreshnessState: async () => ({
+      latestInboundEventMs,
+      latestOpenCaseMs: null,
+      latestActiveIntakeMs: null,
+      latestCallbackSolvedMs: null,
+      latestRecentFaqMs,
+    }),
+    recordCallbackReceipt: async (r) => {
+      recordedCallbacks.push({ effectKind: r.effectKind, effectId: r.effectId });
+    },
+    sendBotNotice: async (n) => {
+      notices.push({ noticeKind: n.noticeKind, text: n.text });
+      return true;
+    },
+    inboundSink: async (input): Promise<DurableReceipt> => {
+      sinkCalls.push(input);
+      return {
+        status: "committed",
+        dedupe_key: input.event.dedupe_key,
+        environment: input.event.environment,
+        inbox_id: input.event.inbox_id,
+        worker_ref: input.event.worker_ref,
+        conversation_id: input.event.conversation_id,
+        event_id: input.event.event_id,
+        action_id: randomUUID(),
+        effect: { kind: "case", id: randomUUID() },
+      };
+    },
+  });
+  const postText = (updateId: number, msgId: number, text: string) =>
+    ingress({
+      rawBody: Buffer.from(JSON.stringify(makeTextUpdate(updateId, msgId, text)), "utf8"),
+      secretTokenHeader: TEST_WEBHOOK_SECRET,
+    });
+
+  // F2(a): Under human takeover, plain "back", "menu", "solved", "other" reach Staff Desk verbatim with 0 bot notices;
+  //        slash /menu, /language, /status are suppressed cleanly with 0 bot notices and 0 sink calls.
+  controlState.conversationAutomationState = "human";
+  for (const [idx, phrase] of ["back", "menu", "solved", "other", REPLY_BTN.solved].entries()) {
+    const r = await postText(4001 + idx, 101 + idx, phrase);
+    assert.equal(r.outcome, "committed", `F2 takeover: plain "${phrase}" must reach Staff Desk`);
+    assert.equal(sinkCalls.at(-1)?.transcript?.body, phrase);
+    assert.equal(sinkCalls.at(-1)?.routingText, undefined, `F2 takeover: plain "${phrase}" must not be rewritten`);
+  }
+  assert.equal(notices.length, 0, "F2 takeover: plain messages must send 0 bot notices");
+
+  for (const [idx, cmd] of ["/menu", "/language", "/status"].entries()) {
+    const beforeSink = sinkCalls.length;
+    const r = await postText(4020 + idx, 120 + idx, cmd);
+    assert.equal(r.outcome, "ignored_callback_takeover", `F2 takeover: ${cmd} must be suppressed`);
+    assert.equal(sinkCalls.length, beforeSink, `F2 takeover: ${cmd} must not hit sink`);
+    assert.equal(recordedCallbacks.at(-1)?.effectKind, "callback_stopped");
+  }
+  assert.equal(notices.length, 0, "F2 takeover: suppressed slash commands must send 0 bot notices");
+
+  // F2(b): Under global kill switch OFF, same rule: plain text reaches Staff Desk with 0 bot notices; slash commands suppressed.
+  currentNow = new Date("2027-01-02T08:02:00.000Z");
+  controlState.conversationAutomationState = "auto";
+  controlState.globalAutomationEnabled = false;
+  const killPlain = await postText(4030, 130, "back");
+  assert.equal(killPlain.outcome, "committed");
+  assert.equal(sinkCalls.at(-1)?.transcript?.body, "back");
+  const killPlainMenu = await postText(4031, 131, "menu");
+  assert.equal(killPlainMenu.outcome, "committed");
+  assert.equal(sinkCalls.at(-1)?.transcript?.body, "menu");
+  for (const [idx, cmd] of ["/menu", "/language", "/status"].entries()) {
+    const beforeSink = sinkCalls.length;
+    const r = await postText(4040 + idx, 140 + idx, cmd);
+    assert.equal(r.outcome, "ignored_callback_automation_off", `F2 kill-switch: ${cmd} must be suppressed`);
+    assert.equal(sinkCalls.length, beforeSink);
+    assert.equal(recordedCallbacks.at(-1)?.effectKind, "callback_stopped");
+  }
+  assert.equal(notices.length, 0, "F2 kill-switch: 0 bot notices emitted");
+
+  // F6: Re-enable automation; reply-keyboard Solved is superseded when latestInboundEventMs > faqMs
+  controlState.globalAutomationEnabled = true;
+  currentNow = new Date("2027-01-02T08:05:00.000Z");
+  latestRecentFaqMs = Date.parse("2027-01-02T08:04:00.000Z");
+  latestInboundEventMs = Date.parse("2027-01-02T08:04:10.000Z"); // newer turn after FAQ!
+  const staleByTurn = await postText(4050, 150, REPLY_BTN.solved);
+  assert.equal(staleByTurn.outcome, "ignored_callback_stale", "F6: newer inbound turn must supersede Solved");
+  assert.equal(recordedCallbacks.at(-1)?.effectKind, "stale_choice");
+
+  // Contrast: latestInboundEventMs === faqMs (triggering event itself) succeeds!
+  currentNow = new Date("2027-01-02T08:05:10.000Z");
+  latestInboundEventMs = latestRecentFaqMs;
+  const freshSolved = await postText(4051, 151, REPLY_BTN.solved);
+  assert.equal(freshSolved.outcome, "callback_solved", "F6: Solved with no newer inbound turn must succeed");
+  assert.equal(recordedCallbacks.at(-1)?.effectKind, "callback_solved");
 });

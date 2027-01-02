@@ -624,7 +624,13 @@ export async function getTelegramUpdateReceipt(
   if (row.effect_kind === "start") {
     return { kind: "start" };
   }
-  if (row.effect_kind.startsWith("callback_")) {
+  if (
+    row.effect_kind.startsWith("callback_") ||
+    row.effect_kind === "menu_command" ||
+    row.effect_kind === "language_command" ||
+    row.effect_kind === "status_command" ||
+    row.effect_kind === "stale_choice"
+  ) {
     return { kind: "callback", effectKind: row.effect_kind };
   }
   return {
@@ -789,6 +795,7 @@ export async function getTelegramCallbackFreshnessState(
         AND ev.conversation_id = ${lookup.conversationId}
         AND pe.kind = 'reply'
         AND pe.envelope->>'kind' = 'faq'
+        AND COALESCE(pe.envelope->'faq'->>'card_id', '') <> 'FAQ-WELCOME'
         AND pe.envelope->>'state' IN ('pending', 'sending', 'accepted', 'sent', 'delivered', 'read', 'unknown')
     `.execute(db),
     sql<{ has_intake: boolean; has_tg_updates: boolean }>`

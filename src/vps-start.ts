@@ -304,12 +304,14 @@ export function buildTelegramLiveComponents(options: TelegramLiveRuntimeOptions)
         kind: req.kind,
         idempotencyKey: req.idempotency_key,
         text: req.text,
+        faqCardId: req.faq_card_id,
       }),
     formatMessage: (req) =>
       formatTelegramWorkerMessage({
         kind: req.kind,
         idempotencyKey: req.idempotency_key,
         text: req.text,
+        faqCardId: req.faq_card_id,
       }),
   });
   const telegramOptOutSender = createTelegramOptOutConfirmationSender({

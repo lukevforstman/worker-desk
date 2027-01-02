@@ -790,36 +790,13 @@ export function createTelegramIngress(
       if (!attachmentPresent) {
         const choice = resolveTelegramWorkerChoice(text);
         if (choice) {
-          const nowMs = now().getTime();
-          const lastTap = lastButtonTapByConv.get(conversationId);
-          const bypassDoubleTap = choice.kind === "route_text" && choice.allowDoubleTapBypass === true;
-          if (
-            !bypassDoubleTap &&
-            lastTap &&
-            lastTap.buttonKey === choice.buttonKey &&
-            nowMs - lastTap.atMs >= 0 &&
-            nowMs - lastTap.atMs < doubleTapWindowMs
-          ) {
-            seenMemoryCallbackUpdates.add(updateId);
-            return {
-              kind: "done",
-              response: { status: 200, outcome: "ignored_double_tap", disclosure_sent: false },
-            };
-          }
-          lastButtonTapByConv.set(conversationId, { buttonKey: choice.buttonKey, atMs: nowMs });
+          const isSlashCommand = text.trim().startsWith("/");
+          const ctrl = deps.getAutomationControlState
+            ? await deps.getAutomationControlState({ environment: resolved.environment, conversationId })
+            : { globalAutomationEnabled: true, conversationAutomationState: "auto" as const };
+          const automationPausedOrHuman =
+            !ctrl.globalAutomationEnabled || ctrl.conversationAutomationState === "human";
 
-          const ensureRouteSaved = async () => {
-            if (deps.onTelegramRoute) {
-              await deps.onTelegramRoute({
-                environment: resolved.environment,
-                inboxId: resolved.inboxId,
-                workerRef,
-                conversationId,
-                telegramChatId: rawChatId,
-                telegramUserId: rawUserId,
-              });
-            }
-          };
           const recordCmd = async (
             effectKind:
               | "callback_solved"
@@ -846,19 +823,20 @@ export function createTelegramIngress(
             seenMemoryCallbackUpdates.add(updateId);
           };
 
-          if (choice.kind === "nav_back" || choice.kind === "nav_menu") {
-            try {
-              await ensureRouteSaved();
-              const ctrl = deps.getAutomationControlState
-                ? await deps.getAutomationControlState({ environment: resolved.environment, conversationId })
-                : { globalAutomationEnabled: true, conversationAutomationState: "auto" as const };
-              if (!ctrl.globalAutomationEnabled || ctrl.conversationAutomationState === "human") {
-                await recordCmd("callback_stopped", `nav_stop:${messageId}`);
+          // F2: Under human takeover OR global kill switch OFF:
+          //   - Explicit bot menu slash commands (/menu, /language, /status) are suppressed cleanly with
+          //     ZERO bot bubbles and ZERO bot keyboards (durable callback_stopped receipt for replay).
+          //   - Plain worker messages (e.g. "back", "menu", "solved", "other", or any button phrase)
+          //     and /human fall straight through to Staff Desk with verbatim text and ZERO bot replies!
+          if (automationPausedOrHuman) {
+            if (
+              isSlashCommand &&
+              (choice.kind === "nav_menu" || choice.kind === "cmd_language" || choice.kind === "cmd_status")
+            ) {
+              try {
+                await recordCmd("callback_stopped", `cmd_stop:${messageId}`);
                 return {
-                  kind: "bot_notice",
-                  text: APPROVED_TELEGRAM_CALLBACK_ACKS.takeover,
-                  idempotencyKey: `tg:takeover:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                  noticeKind: "stale_choice",
+                  kind: "done",
                   response: {
                     status: 200,
                     outcome: !ctrl.globalAutomationEnabled
@@ -867,171 +845,176 @@ export function createTelegramIngress(
                     disclosure_sent: false,
                   },
                 };
+              } catch {
+                return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
               }
-              if (deps.cancelPrecaseClarifySession) {
-                await deps.cancelPrecaseClarifySession({ conversationId, at: receivedAt });
-              }
-              await recordCmd("menu_command", `menu:${messageId}`);
-              return {
-                kind: "bot_notice",
-                text: TELEGRAM_MAIN_MENU_TEXT,
-                idempotencyKey: `tg:menu:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                noticeKind: "menu",
-                response: { status: 200, outcome: "menu_sent", disclosure_sent: false },
-              };
-            } catch {
-              return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
             }
-          }
-
-          if (choice.kind === "cmd_language") {
-            try {
-              await ensureRouteSaved();
-              const ctrl = deps.getAutomationControlState
-                ? await deps.getAutomationControlState({ environment: resolved.environment, conversationId })
-                : { globalAutomationEnabled: true, conversationAutomationState: "auto" as const };
-              await recordCmd("language_command", `lang:${messageId}`);
-              const pausedOrHuman = !ctrl.globalAutomationEnabled || ctrl.conversationAutomationState === "human";
+            // Fall through untouched to normal pipeline -> Staff Desk (0 bot bubbles, 0 bot keyboards).
+          } else {
+            const nowMs = now().getTime();
+            const lastTap = lastButtonTapByConv.get(conversationId);
+            const bypassDoubleTap = choice.kind === "route_text" && choice.allowDoubleTapBypass === true;
+            if (
+              !bypassDoubleTap &&
+              lastTap &&
+              lastTap.buttonKey === choice.buttonKey &&
+              nowMs - lastTap.atMs >= 0 &&
+              nowMs - lastTap.atMs < doubleTapWindowMs
+            ) {
+              seenMemoryCallbackUpdates.add(updateId);
               return {
-                kind: "bot_notice",
-                text: TELEGRAM_LANGUAGE_NOTICE_TEXT,
-                idempotencyKey: pausedOrHuman
-                  ? `tg:takeover:lang:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`
-                  : `tg:lang:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                noticeKind: "language",
-                response: { status: 200, outcome: "language_sent", disclosure_sent: false },
+                kind: "done",
+                response: { status: 200, outcome: "ignored_double_tap", disclosure_sent: false },
               };
-            } catch {
-              return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
             }
-          }
+            lastButtonTapByConv.set(conversationId, { buttonKey: choice.buttonKey, atMs: nowMs });
 
-          if (choice.kind === "cmd_status") {
-            try {
-              await ensureRouteSaved();
-              const summary = deps.getConversationStatusSummary
-                ? await deps.getConversationStatusSummary({
-                    environment: resolved.environment,
-                    inboxId: resolved.inboxId,
-                    conversationId,
-                  })
-                : { openCaseCount: 0, latestCaseState: null, automationState: "auto" as const, hasSolvedFeedback: false };
-              await recordCmd("status_command", `status:${messageId}`);
-              const hasOpen = summary.openCaseCount > 0;
-              const statusText = hasOpen
-                ? summary.latestCaseState === "claimed" || summary.automationState === "human"
-                  ? "Your request is open and with a colleague. You can reply here to add details."
-                  : "Your request is open and waiting for a colleague. You can reply here to add details."
-                : "You have no open request right now. Choose a topic below or write your question in one sentence.";
-              return {
-                kind: "bot_notice",
-                text: statusText,
-                idempotencyKey: hasOpen
-                  ? `tg:status:open:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`
-                  : `tg:status:idle:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                noticeKind: "status",
-                response: { status: 200, outcome: "status_sent", disclosure_sent: false },
-              };
-            } catch {
-              return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
-            }
-          }
-
-          if (choice.kind === "faq_solved") {
-            try {
-              await ensureRouteSaved();
-              if (deps.getAutomationControlState) {
-                const ctrl = await deps.getAutomationControlState({
-                  environment: resolved.environment,
-                  conversationId,
-                });
-                if (!ctrl.globalAutomationEnabled || ctrl.conversationAutomationState === "human") {
-                  await recordCmd("callback_stopped", `cb_stop:${messageId}`);
-                  return {
-                    kind: "bot_notice",
-                    text: APPROVED_TELEGRAM_CALLBACK_ACKS.takeover,
-                    idempotencyKey: `tg:takeover:solved:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                    noticeKind: "stale_choice",
-                    response: {
-                      status: 200,
-                      outcome: !ctrl.globalAutomationEnabled
-                        ? "ignored_callback_automation_off"
-                        : "ignored_callback_takeover",
-                      disclosure_sent: false,
-                    },
-                  };
-                }
-              }
-
-              if (deps.getCallbackFreshnessState) {
-                const freshness = await deps.getCallbackFreshnessState({
+            const ensureRouteSaved = async () => {
+              if (deps.onTelegramRoute) {
+                await deps.onTelegramRoute({
                   environment: resolved.environment,
                   inboxId: resolved.inboxId,
+                  workerRef,
                   conversationId,
+                  telegramChatId: rawChatId,
+                  telegramUserId: rawUserId,
                 });
-                const faqMs = freshness.latestRecentFaqMs ?? null;
-                const expired = faqMs === null || nowMs - faqMs > callbackTtlSeconds * 1000;
-                const supersededByState =
-                  faqMs !== null &&
-                  ((freshness.latestCallbackSolvedMs !== null && freshness.latestCallbackSolvedMs >= faqMs) ||
-                    (freshness.latestOpenCaseMs !== null && freshness.latestOpenCaseMs >= faqMs) ||
-                    (freshness.latestActiveIntakeMs !== null && freshness.latestActiveIntakeMs >= faqMs));
-                if (expired || supersededByState) {
-                  await recordCmd("stale_choice", `stale_solved:${messageId}`);
-                  return {
-                    kind: "bot_notice",
-                    text: supersededByState
-                      ? APPROVED_TELEGRAM_CALLBACK_ACKS.already_handled
-                      : APPROVED_TELEGRAM_CALLBACK_ACKS.expired,
-                    idempotencyKey: `tg:stale:solved:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                    noticeKind: "stale_choice",
-                    response: { status: 200, outcome: "ignored_callback_stale", disclosure_sent: false },
-                  };
-                }
               }
+            };
 
-              await recordCmd("callback_solved", `cb_solved:${messageId}`);
-              return {
-                kind: "bot_notice",
-                text: TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
-                idempotencyKey: `tg:cb_solved:${resolved.environment}:${resolved.inboxId}:${conversationId}:${messageId}`,
-                noticeKind: "callback_solved",
-                response: { status: 200, outcome: "callback_solved", disclosure_sent: false },
-              };
-            } catch {
-              return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
-            }
-          }
-
-          if (choice.kind === "other_choice") {
-            const ctrl = deps.getAutomationControlState
-              ? await deps.getAutomationControlState({ environment: resolved.environment, conversationId })
-              : { globalAutomationEnabled: true, conversationAutomationState: "auto" as const };
-            if (
-              ctrl.globalAutomationEnabled &&
-              ctrl.conversationAutomationState === "auto" &&
-              deps.hasActiveClarifySession &&
-              !(await deps.hasActiveClarifySession({ conversationId }))
-            ) {
+            if (choice.kind === "nav_back" || choice.kind === "nav_menu") {
               try {
                 await ensureRouteSaved();
-                await recordCmd("stale_choice", `stale_other:${messageId}`);
+                if (deps.cancelPrecaseClarifySession) {
+                  await deps.cancelPrecaseClarifySession({ conversationId, at: receivedAt });
+                }
+                await recordCmd("menu_command", `menu:${messageId}`);
                 return {
                   kind: "bot_notice",
-                  text: TELEGRAM_STALE_CHOICE_TEXT,
-                  idempotencyKey: `tg:stale:other:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
-                  noticeKind: "stale_choice",
-                  response: { status: 200, outcome: "ignored_stale_choice", disclosure_sent: false },
+                  text: TELEGRAM_MAIN_MENU_TEXT,
+                  idempotencyKey: `tg:menu:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
+                  noticeKind: "menu",
+                  response: { status: 200, outcome: "menu_sent", disclosure_sent: false },
                 };
               } catch {
                 return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
               }
             }
-            routingTextOverride = choice.routingText;
-          }
 
-          if (choice.kind === "route_text") {
-            routingTextOverride = choice.routingText;
+            if (choice.kind === "cmd_language") {
+              try {
+                await ensureRouteSaved();
+                await recordCmd("language_command", `lang:${messageId}`);
+                return {
+                  kind: "bot_notice",
+                  text: TELEGRAM_LANGUAGE_NOTICE_TEXT,
+                  idempotencyKey: `tg:lang:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
+                  noticeKind: "language",
+                  response: { status: 200, outcome: "language_sent", disclosure_sent: false },
+                };
+              } catch {
+                return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+              }
+            }
+
+            if (choice.kind === "cmd_status") {
+              try {
+                await ensureRouteSaved();
+                const summary = deps.getConversationStatusSummary
+                  ? await deps.getConversationStatusSummary({
+                      environment: resolved.environment,
+                      inboxId: resolved.inboxId,
+                      conversationId,
+                    })
+                  : { openCaseCount: 0, latestCaseState: null, automationState: "auto" as const, hasSolvedFeedback: false };
+                await recordCmd("status_command", `status:${messageId}`);
+                const hasOpen = summary.openCaseCount > 0;
+                const statusText = hasOpen
+                  ? summary.latestCaseState === "claimed" || summary.automationState === "human"
+                    ? "Your request is open and with a colleague. You can reply here to add details."
+                    : "Your request is open and waiting for a colleague. You can reply here to add details."
+                  : "You have no open request right now. Choose a topic below or write your question in one sentence.";
+                return {
+                  kind: "bot_notice",
+                  text: statusText,
+                  idempotencyKey: hasOpen
+                    ? `tg:status:open:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`
+                    : `tg:status:idle:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
+                  noticeKind: "status",
+                  response: { status: 200, outcome: "status_sent", disclosure_sent: false },
+                };
+              } catch {
+                return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+              }
+            }
+
+            if (choice.kind === "faq_solved") {
+              try {
+                await ensureRouteSaved();
+                if (deps.getCallbackFreshnessState) {
+                  const freshness = await deps.getCallbackFreshnessState({
+                    environment: resolved.environment,
+                    inboxId: resolved.inboxId,
+                    conversationId,
+                  });
+                  const faqMs = freshness.latestRecentFaqMs ?? null;
+                  const expired = faqMs === null || nowMs - faqMs > callbackTtlSeconds * 1000;
+                  // F6: Also check latestInboundEventMs > faqMs so any newer inbound worker turn supersedes Solved.
+                  const supersededByState =
+                    faqMs !== null &&
+                    ((freshness.latestCallbackSolvedMs !== null && freshness.latestCallbackSolvedMs >= faqMs) ||
+                      (freshness.latestOpenCaseMs !== null && freshness.latestOpenCaseMs >= faqMs) ||
+                      (freshness.latestActiveIntakeMs !== null && freshness.latestActiveIntakeMs >= faqMs) ||
+                      (freshness.latestInboundEventMs !== null && freshness.latestInboundEventMs > faqMs));
+                  if (expired || supersededByState) {
+                    await recordCmd("stale_choice", `stale_solved:${messageId}`);
+                    return {
+                      kind: "bot_notice",
+                      text: supersededByState
+                        ? APPROVED_TELEGRAM_CALLBACK_ACKS.already_handled
+                        : APPROVED_TELEGRAM_CALLBACK_ACKS.expired,
+                      idempotencyKey: `tg:stale:solved:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
+                      noticeKind: "stale_choice",
+                      response: { status: 200, outcome: "ignored_callback_stale", disclosure_sent: false },
+                    };
+                  }
+                }
+
+                await recordCmd("callback_solved", `cb_solved:${messageId}`);
+                return {
+                  kind: "bot_notice",
+                  text: TELEGRAM_FAQ_SOLVED_CLOSING_TEXT,
+                  idempotencyKey: `tg:cb_solved:${resolved.environment}:${resolved.inboxId}:${conversationId}:${messageId}`,
+                  noticeKind: "callback_solved",
+                  response: { status: 200, outcome: "callback_solved", disclosure_sent: false },
+                };
+              } catch {
+                return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+              }
+            }
+
+            if (choice.kind === "other_choice") {
+              if (deps.hasActiveClarifySession && !(await deps.hasActiveClarifySession({ conversationId }))) {
+                try {
+                  await ensureRouteSaved();
+                  await recordCmd("stale_choice", `stale_other:${messageId}`);
+                  return {
+                    kind: "bot_notice",
+                    text: TELEGRAM_STALE_CHOICE_TEXT,
+                    idempotencyKey: `tg:stale:other:${resolved.environment}:${resolved.inboxId}:${conversationId}:${updateId}`,
+                    noticeKind: "stale_choice",
+                    response: { status: 200, outcome: "ignored_stale_choice", disclosure_sent: false },
+                  };
+                } catch {
+                  return { kind: "done", response: { status: 503, outcome: "persistence_failed" } };
+                }
+              }
+              routingTextOverride = choice.routingText;
+            }
+
+            if (choice.kind === "route_text") {
+              routingTextOverride = choice.routingText;
+            }
           }
         }
       }

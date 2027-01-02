@@ -29,7 +29,7 @@ export const TELEGRAM_CALLBACK_DEFAULT_TTL_SECONDS = 15 * 60; // 15 minutes (mat
 export const TELEGRAM_MAX_BUTTONS_PER_ROW = 3;
 export const TELEGRAM_HOME_MAX_TOPICS = 6;
 export const TELEGRAM_DOUBLE_TAP_WINDOW_MS = 5_000;
-export const TELEGRAM_INPUT_PLACEHOLDER = "Tap a button, type, voice, or photo";
+export const TELEGRAM_INPUT_PLACEHOLDER = "Tap a button or type your question";
 
 export interface TelegramReplyKeyboardButton {
   text: string;
@@ -66,7 +66,7 @@ export const TELEGRAM_BOT_COMMANDS: readonly TelegramBotCommandDef[] = [
 ];
 
 export const TELEGRAM_MAIN_MENU_TEXT =
-  "Choose a topic below, or type, send a voice note, or send a photo. Tap Talk to a person anytime.";
+  "Choose a topic below or write your question in one sentence. Tap Talk to a person anytime.";
 
 export const TELEGRAM_STALE_CHOICE_TEXT =
   "That choice is no longer active. Choose a topic below or write your question in one sentence.";
@@ -756,6 +756,7 @@ export function buildTelegramReplyMarkupForOutbound(input: {
   kind: string;
   idempotencyKey: string;
   text: string;
+  faqCardId?: string | null;
 }): TelegramReplyKeyboardMarkup | TelegramReplyKeyboardRemove {
   if (input.kind === "human" || input.kind === "safety") {
     return buildRemoveReplyKeyboard();
@@ -764,6 +765,9 @@ export function buildTelegramReplyMarkupForOutbound(input: {
     return buildRemoveReplyKeyboard();
   }
   if (input.kind === "faq") {
+    if (input.faqCardId === "FAQ-WELCOME") {
+      return buildMainMenuReplyKeyboard();
+    }
     return buildAfterFaqReplyKeyboard();
   }
   if (input.kind === "follow_up" || input.kind === "acknowledgment") {
@@ -896,7 +900,21 @@ function emphasizeKeyTokens(escaped: string): string {
     .replace(/(€\s?\d+(?:[.,]\d{1,2})?)/g, "<b>$1</b>");
 }
 
-function resolveHeroLine(input: { text: string; kind: string; idempotencyKey: string }): string | null {
+/** Deterministic hero headings keyed strictly by approved FAQ card_id (all 9 EN cards + sick procedure, F4). */
+export const FAQ_HERO_BY_CARD_ID: Readonly<Record<string, string>> = {
+  "FAQ-WELCOME": "👋 <b>Welcome</b>",
+  "FAQ-PAY-DAY": "📅 <b>Pay day</b>",
+  "FAQ-PAYSLIP-LOCATION": "🧾 <b>Payslip</b>",
+  "FAQ-VAKANTIEGELD": "🌴 <b>Holiday pay</b>",
+  "FAQ-LOONHEFFINGSKORTING": "🏷️ <b>Tax discount</b>",
+  "FAQ-RESERVERINGEN": "💰 <b>Saved-up pay</b>",
+  "FAQ-FIRST-DAY": "🎒 <b>First day</b>",
+  "FAQ-BSN": "🪪 <b>BSN number</b>",
+  "FAQ-HOUSING-CHECKIN": "🔑 <b>Housing check-in</b>",
+  "FAQ-SICK-PROCEDURE": "🤒 <b>Sick leave procedure</b>",
+};
+
+function resolveHeroLine(input: { text: string; kind: string; idempotencyKey: string; faqCardId?: string | null }): string | null {
   const t = input.text.trim();
   const key = input.idempotencyKey;
   if (input.kind === "safety" || t === SAFETY_112_NOTICE_TEXT) {
@@ -921,15 +939,10 @@ function resolveHeroLine(input: { text: string; kind: string; idempotencyKey: st
     return "ℹ️ <b>Old choice</b>";
   }
   if (input.kind === "faq") {
-    const low = t.toLowerCase();
-    if (low.includes("payslip") || low.includes("documents")) return "🧾 <b>Payslip</b>";
-    if (low.includes("vakantiegeld") || low.includes("holiday allowance")) return "🌴 <b>Holiday pay</b>";
-    if (low.includes("loonheffingskorting") || low.includes("tax")) return "🏷️ <b>Tax discount</b>";
-    if (low.includes("reserveringen") || low.includes("saved")) return "💰 <b>Saved-up pay</b>";
-    if (low.includes("check-in") || low.includes("housing")) return "🔑 <b>Housing check-in</b>";
-    if (low.includes("first day")) return "🎒 <b>First day</b>";
-    if (low.includes("bsn")) return "🪪 <b>BSN number</b>";
-    if (low.includes("paid") || low.includes("pay")) return "📅 <b>Pay day</b>";
+    const cardId = typeof input.faqCardId === "string" ? input.faqCardId.trim() : "";
+    if (cardId && cardId in FAQ_HERO_BY_CARD_ID) {
+      return FAQ_HERO_BY_CARD_ID[cardId]!;
+    }
     return "✅ <b>Approved answer</b>";
   }
   if (input.kind === "follow_up" || resolveClarifyingCardIdFromPrompt(t)) {
@@ -962,6 +975,7 @@ export function formatTelegramWorkerMessage(input: {
   text: string;
   kind: string;
   idempotencyKey: string;
+  faqCardId?: string | null;
 }): FormattedTelegramMessage {
   const raw = String(input.text ?? "").trim();
   if (!raw) return { text: "" };

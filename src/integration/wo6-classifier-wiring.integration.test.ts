@@ -1014,4 +1014,52 @@ test("Spec 006 Slice 6B (T023 PG): 5-min recent-FAQ lookup across accepted/unkno
   const recSolved = await sinkSolved(makeMsg("conv-6b-solved", "worker:6b-solved", "6BSOLV000001", "when cash lands in bank", tPlus2m));
   assert.equal(solvedSeenCtx, null, "FAQ followed by callback_solved must NOT trigger recent-FAQ correction block");
   assert.equal(recSolved?.effect.kind, "reply");
+
+  // 6. ENG-04 F1: FAQ-WELCOME greeting within 5m MUST NOT trigger recent-FAQ correction block (hello -> pay FAQ succeeds, 0 cases)
+  await seedFaqEffect({
+    convId: "conv-6b-welcome",
+    workerRef: "worker:6b-welcome",
+    state: "accepted",
+    createdAt: t0,
+    cardId: "FAQ-WELCOME",
+    tag: "107",
+  });
+  let welcomeSeenCtx: unknown = "unset";
+  const sinkWelcome = createStage1InboundSink({
+    db,
+    cards: liveCards,
+    resolveContext: () => ({ locale: "en", automation: "auto", firstContact: false }),
+    classifier: {
+      mode: "on",
+      provider: {
+        name: "ollama:qwen3:8b",
+        async classify(input: Parameters<ModelProvider["classify"]>[0]) {
+          welcomeSeenCtx = (input as { recent_faq_context?: unknown }).recent_faq_context ?? null;
+          return {
+            type: "faq_question",
+            topic: "pay",
+            card_id: "FAQ-PAY-DAY",
+            needs_intake: false,
+            intake_question_id: null,
+            language: "en",
+            risk_flags: [],
+            reason_code: "matched_approved_card",
+            confidence: 0.96,
+          };
+        },
+      },
+    },
+    now: () => new Date(tPlus2m),
+  });
+  const recWelcome = await sinkWelcome(
+    makeMsg("conv-6b-welcome", "worker:6b-welcome", "6BWELC000001", "when payments will start comming", tPlus2m),
+  );
+  assert.equal(welcomeSeenCtx, null, "F1: FAQ-WELCOME greeting must NOT populate recent_faq_context");
+  assert.equal(recWelcome?.effect.kind, "reply", "F1: hello -> FAQ-WELCOME -> pay FAQ must serve reply cleanly");
+  const welcomeCases = await db
+    .selectFrom("persistence_cases")
+    .selectAll()
+    .where("conversation_id", "=", "conv-6b-welcome")
+    .execute();
+  assert.equal(welcomeCases.length, 0, "F1: hello -> FAQ-WELCOME -> pay FAQ must open 0 cases");
 });
