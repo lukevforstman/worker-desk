@@ -3426,10 +3426,9 @@ test("Spec 006 Slice 6B ENG-04 F1–F6 PG regressions: FAQ-WELCOME exclusion/key
       "F2 human takeover: 0 bot bubbles and 0 bot keyboards sent",
     );
     const c3Transcripts = await sql<{ body: string }>`
-      SELECT dt.body
-      FROM desk_transcripts dt
-      JOIN persistence_events pe ON pe.text_ref = dt.text_ref
-      WHERE pe.conversation_id = ${c3ConvId}
+      SELECT body
+      FROM desk_transcripts
+      WHERE conversation_id = ${c3ConvId}
     `.execute(db);
     const c3Bodies = c3Transcripts.rows.map((r) => r.body);
     assert.ok(c3Bodies.includes("back") && c3Bodies.includes("menu") && c3Bodies.includes("solved"));
@@ -3469,10 +3468,9 @@ test("Spec 006 Slice 6B ENG-04 F1–F6 PG regressions: FAQ-WELCOME exclusion/key
       "F2 kill switch OFF: 0 bot bubbles and 0 bot keyboards sent",
     );
     const c4Transcripts = await sql<{ body: string }>`
-      SELECT dt.body
-      FROM desk_transcripts dt
-      JOIN persistence_events pe ON pe.text_ref = dt.text_ref
-      WHERE pe.conversation_id = ${c4ConvId}
+      SELECT body
+      FROM desk_transcripts
+      WHERE conversation_id = ${c4ConvId}
     `.execute(db);
     const c4Bodies = c4Transcripts.rows.map((r) => r.body);
     assert.ok(c4Bodies.includes("back") && c4Bodies.includes("menu") && c4Bodies.includes("solved"));
